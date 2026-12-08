@@ -31,7 +31,7 @@ std::optional<std::string> resolve(std::string_view name)
 std::vector<Reference> find(std::string_view text, std::optional<std::string> bare = std::nullopt,
                             std::size_t limit = 5)
 {
-    return findReferences(text, resolve, "phosphor-works", bare, limit);
+    return findReferences(text, resolve, "phosphorworks", bare, limit);
 }
 
 } // namespace
@@ -44,7 +44,7 @@ TEST(References, RepositoryAndAlias)
 
 TEST(References, OwnerAndRepository)
 {
-    EXPECT_EQ(find("phosphor-works/phosphor-libs#8"), (std::vector<Reference>{{"phosphor-libs", 8}}));
+    EXPECT_EQ(find("phosphorworks/phosphor-libs#8"), (std::vector<Reference>{{"phosphor-libs", 8}}));
     EXPECT_TRUE(find("someone-else/phosphor-libs#8").empty());
 }
 
@@ -67,7 +67,7 @@ TEST(References, OtherHashesAreTalk)
 TEST(References, CodeAndLinksArePassedOver)
 {
     EXPECT_TRUE(find("`Afterglow#1` and ```\nAfterglow#2\n```").empty());
-    EXPECT_TRUE(find("https://github.com/phosphor-works/Afterglow/issues#3").empty());
+    EXPECT_TRUE(find("https://github.com/phosphorworks/Afterglow/issues#3").empty());
     EXPECT_EQ(find("`x` Afterglow#4"), (std::vector<Reference>{{"Afterglow", 4}}));
 }
 

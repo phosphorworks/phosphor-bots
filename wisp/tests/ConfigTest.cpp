@@ -31,7 +31,7 @@ TEST(Config, TheTokenIsNeeded)
 TEST(Config, Defaults)
 {
     const Config config = parseConfig({{"WISP_TOKEN", "t"}, {"HOME", "/x"}});
-    EXPECT_EQ(config.org, "phosphor-works");
+    EXPECT_EQ(config.org, "phosphorworks");
     EXPECT_TRUE(config.repos.empty());
     EXPECT_FALSE(config.cardsWanted());
     EXPECT_EQ(config.pollInterval, std::chrono::seconds(30));

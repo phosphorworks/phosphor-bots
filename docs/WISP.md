@@ -4,7 +4,7 @@
 # Wisp
 
 This page tells operators how Wisp works, how to set it up and how to install it. Wisp is the Discord bot of
-phosphor-works. Its avatar is the Wisp mascot of [branding](https://github.com/phosphor-works/branding)
+phosphor-works. Its avatar is the Wisp mascot of [branding](https://github.com/phosphorworks/branding)
 (`svg/mascot/avatar/wisp.svg`), and its messages use the Phosphor palette.
 
 ## Replies
@@ -15,7 +15,7 @@ When a message names an issue or a pull request, Wisp sends one reply, with a ca
 | --- | --- |
 | `Afterglow#87` | Issue or pull request 87 of Afterglow (in uppercase or lowercase) |
 | `pz#12` | An alias of `WISP_ALIASES` |
-| `phosphor-works/phosphor-libs#8` | The organization, then the repository |
+| `phosphorworks/phosphor-libs#8` | The organization, then the repository |
 | `#87` | The repository of the channel (`WISP_CHANNEL_REPOS`). If there is none, `WISP_DEFAULT_REPO`. If there is none, nothing. |
 
 Wisp ignores numbers in code (`` `...` `` and fenced blocks) and in links. A reply links a maximum of

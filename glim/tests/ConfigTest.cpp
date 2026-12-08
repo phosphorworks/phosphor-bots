@@ -43,7 +43,7 @@ TEST(GlimConfig, TheNeededKeys)
 TEST(GlimConfig, Defaults)
 {
     const Config config = parseConfig(base());
-    EXPECT_EQ(config.org, "phosphor-works");
+    EXPECT_EQ(config.org, "phosphorworks");
     EXPECT_EQ(config.solvedTag, "solved");
     EXPECT_EQ(config.pollInterval, std::chrono::seconds(300));
     EXPECT_EQ(config.forums.size(), 1u);

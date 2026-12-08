@@ -135,7 +135,7 @@ TEST(Discord, IdOfReadsTextAndNumbers)
 TEST(Discord, TheUserAgentNamesTheBot)
 {
     EXPECT_EQ(discordUserAgent("glim", "1.2.3"),
-              "DiscordBot (https://github.com/phosphor-works/phosphor-bots, 1.2.3) glim");
+              "DiscordBot (https://github.com/phosphorworks/phosphor-bots, 1.2.3) glim");
 }
 
 TEST(Discord, AnAvatarNeedsAUserAndAHash)

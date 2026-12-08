@@ -116,10 +116,12 @@ struct World
         const std::string path = r.url.substr(std::string("https://api.github.com").size());
         EXPECT_NE(std::find(r.headers.begin(), r.headers.end(), "Authorization: Bearer installation-token"),
                   r.headers.end());
-        if (path.starts_with("/orgs/phosphor-works/repos"))
+        if (path.starts_with("/orgs/phosphorworks/repos"))
             return json(Json::array({{{"name", "PlasmaZones"}}, {{"name", "Afterglow"}}, {{"name", "Lambent"}}}));
         if (r.method == "POST" && path.ends_with("/issues")) {
-            const std::string repo = path.substr(22, path.size() - 22 - 7);
+            const std::string_view prefix = "/repos/phosphorworks/";
+            const std::string_view suffix = "/issues";
+            const std::string repo = path.substr(prefix.size(), path.size() - prefix.size() - suffix.size());
             issues.emplace_back(repo, Json::parse(r.body));
             return {201,
                     {},

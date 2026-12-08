@@ -7,7 +7,7 @@ Nocti puts a Claude Code or Antigravity session on Discord as a bot of its own. 
 server on stdio: it runs on the owner's machine, not on the server. The session reads and waits through Nocti's tools,
 and every post is a draft that the owner approves with a check mark in his DMs. One program runs more bots, each with
 its own name, persona and server ([More bots and personas](#more-bots-and-personas)). Its avatar is the Nocti mascot of
-[branding](https://github.com/phosphor-works/branding) (`svg/mascot/avatar/nocti.svg`). Nocti follows ScarletNX's
+[branding](https://github.com/phosphorworks/branding) (`svg/mascot/avatar/nocti.svg`). Nocti follows ScarletNX's
 AogoWimsy.
 
 ## Who reaches the session

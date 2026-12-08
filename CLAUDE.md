@@ -72,7 +72,7 @@ clang and libc++, the tests and the packages. CI does not build with Clang on Li
   its `docs/` page and the `dist/freebsd/<bot>.env.sample` (Nocti's is `dist/nocti.env.sample`). The service reads
   the env file as shell, so a list separates its items with commas and no spaces.
 - A message's look follows the Phosphor brand. The colors are in `common/src/Brand.h`, from `palette/phosphor.toml`
-  of phosphor-works/branding.
+  of phosphorworks/branding.
 - `docs/*.md`, the package descriptions and `dist/*.persona.md` are user-facing text.
 - Nocti names itself with `m_config.name`, its command with `m_config.command` and its files with `m_config.bot`,
   never with a literal "Nocti". Its fixed lines come from the `Persona`.
