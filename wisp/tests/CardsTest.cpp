@@ -32,7 +32,7 @@ struct World
 
     Config config;
     State state;
-    GitHub github{"phosphor-works", "t", "test", [this](const HttpRequest& r) {
+    GitHub github{"phosphorworks", "t", "test", [this](const HttpRequest& r) {
                       return gitHub(r);
                   }};
     Discord discord{"t", "test",
@@ -61,8 +61,8 @@ struct World
     HttpResponse gitHub(const HttpRequest& request)
     {
         const std::string path = request.url.substr(std::string("https://api.github.com").size());
-        const std::string repo = "/repos/phosphor-works/Afterglow";
-        if (path.starts_with("/orgs/phosphor-works/repos"))
+        const std::string repo = "/repos/phosphorworks/Afterglow";
+        if (path.starts_with("/orgs/phosphorworks/repos"))
             return json(Json::array({{{"name", "Afterglow"}, {"default_branch", "main"}}}));
         if (path.starts_with(repo + "/issues?state=open"))
             return json(issues);

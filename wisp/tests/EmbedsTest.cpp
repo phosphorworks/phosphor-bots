@@ -10,7 +10,7 @@ using namespace Wisp::Embeds;
 
 namespace {
 
-const Look look{"phosphor-works", "https://example.org/wisp.png", "https://example.org/org.png"};
+const Look look{"phosphorworks", "https://example.org/wisp.png", "https://example.org/org.png"};
 
 Item pull()
 {
@@ -19,10 +19,10 @@ Item pull()
     item.number = 87;
     item.pull = true;
     item.title = "Port aglow to FreeBSD";
-    item.url = "https://github.com/phosphor-works/Afterglow/pull/87";
+    item.url = "https://github.com/phosphorworks/Afterglow/pull/87";
     item.state = "open";
     item.author = "someone";
-    item.headLabel = "phosphor-works:port/freebsd";
+    item.headLabel = "phosphorworks:port/freebsd";
     item.baseRef = "main";
     item.commits = 6;
     item.additions = 900;
@@ -72,9 +72,9 @@ TEST(Embeds, ACardCarriesTheBrand)
     const auto& embed = card["embeds"][0];
     EXPECT_EQ(embed["title"], "#87 · Port aglow to FreeBSD");
     EXPECT_EQ(embed["color"], KindColor::PullRequest);
-    EXPECT_EQ(embed["author"]["name"], "phosphor-works / Afterglow");
+    EXPECT_EQ(embed["author"]["name"], "phosphorworks / Afterglow");
     EXPECT_EQ(embed["author"]["icon_url"], "https://example.org/org.png");
-    EXPECT_EQ(embed["footer"]["text"], "Wisp · phosphor-works");
+    EXPECT_EQ(embed["footer"]["text"], "Wisp · phosphorworks");
     EXPECT_EQ(embed["footer"]["icon_url"], "https://example.org/wisp.png");
     EXPECT_EQ(embed["timestamp"], "2026-11-18T10:00:00Z");
     const std::string description = embed["description"];
@@ -86,7 +86,7 @@ TEST(Embeds, ACardCarriesTheBrand)
 
 TEST(Embeds, NoIconWithoutAnAddress)
 {
-    const auto card = itemCard({"phosphor-works", "", ""}, pull(), {});
+    const auto card = itemCard({"phosphorworks", "", ""}, pull(), {});
     EXPECT_FALSE(card["embeds"][0]["footer"].contains("icon_url"));
     EXPECT_FALSE(card["embeds"][0]["author"].contains("icon_url"));
 }
@@ -115,7 +115,7 @@ TEST(Embeds, APushCard)
     const auto embed = pushCard(look, push)["embeds"][0];
     EXPECT_EQ(embed["title"], "2 commits to main");
     EXPECT_EQ(embed["color"], KindColor::Push) << "a failed run shows in its icon";
-    EXPECT_EQ(embed["url"], "https://github.com/phosphor-works/Afterglow/compare/111111111111...222222222222");
+    EXPECT_EQ(embed["url"], "https://github.com/phosphorworks/Afterglow/compare/111111111111...222222222222");
     const std::string description = embed["description"];
     EXPECT_LT(description.find("Second"), description.find("First")) << "newest first";
 }

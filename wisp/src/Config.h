@@ -23,7 +23,7 @@ struct Config
 {
     std::string token; ///< WISP_TOKEN: the Discord bot's token
     std::string githubToken; ///< GITHUB_TOKEN: read-only, public repositories
-    std::string org = "phosphor-works"; ///< WISP_ORG
+    std::string org = "phosphorworks"; ///< WISP_ORG
     /// WISP_REPOS: the repositories it follows; empty: every public,
     /// unarchived repository of the organization.
     std::vector<std::string> repos;

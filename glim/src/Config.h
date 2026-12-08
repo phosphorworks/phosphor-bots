@@ -21,7 +21,7 @@ struct Config
     std::string token; ///< GLIM_TOKEN: the Discord bot's token
     std::string appId; ///< GLIM_APP_ID: the GitHub App's id
     std::string appKeyPath; ///< GLIM_APP_KEY: the file of the app's private key (PEM)
-    std::string org = "phosphor-works"; ///< GLIM_ORG
+    std::string org = "phosphorworks"; ///< GLIM_ORG
     std::set<Snowflake> forums; ///< GLIM_FORUMS: the forums whose posts it files
     /// GLIM_TAG_REPOS: a forum tag's name, lowercase, to its repository.
     std::map<std::string, std::string> tagRepos;

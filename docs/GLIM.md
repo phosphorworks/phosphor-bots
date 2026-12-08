@@ -5,7 +5,7 @@
 
 This page tells staff and operators how Glim works, how to set it up and how to install it. Glim files posts of the
 Discord help forum as GitHub issues. It does nothing until someone mentions it. Its avatar is the Glim mascot of
-[branding](https://github.com/phosphor-works/branding) (`svg/mascot/avatar/glim.svg`).
+[branding](https://github.com/phosphorworks/branding) (`svg/mascot/avatar/glim.svg`).
 
 ## Filing a post
 
@@ -81,7 +81,7 @@ Glim writes the data of the issues page into `GLIM_FILES_DIR/api/`:
 | `p/<post>.json` | One post with its files |
 
 The data holds the title of the issue and the id of the post, as the addresses of the files do. It holds no Discord
-name or id of a person. The website (phosphor-works/website) builds the page itself, and the page is served next to
+name or id of a person. The website (phosphorworks/website) builds the page itself, and the page is served next to
 the files.
 
 With `GLIM_STAFF_LISTEN`, Glim also answers its staff on `/staff/api/`:
@@ -140,7 +140,7 @@ In the settings of the organization, go to Developer settings, then GitHub Apps.
 
 1. Set the name to Phosphor Glim. App names are unique across GitHub, and "Glim" is taken. The issues of the app show
    as `phosphor-glim[bot]`.
-2. Set the Homepage URL to `https://github.com/phosphor-works/phosphor-bots`.
+2. Set the Homepage URL to `https://github.com/phosphorworks/phosphor-bots`.
 3. For the logo, render `svg/mascot/avatar/glim.svg` of branding to a PNG.
 4. Under Webhook, clear **Active**. Glim asks GitHub, and GitHub never calls Glim.
 5. Under Repository permissions, set **Issues: Read and write**. Metadata becomes read-only automatically. Give no

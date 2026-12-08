@@ -3,7 +3,7 @@
 
 # phosphor-bots
 
-phosphor-bots holds the bots of [phosphor-works](https://github.com/phosphor-works). They are FreeBSD packages for
+phosphor-bots holds the bots of [phosphor-works](https://github.com/phosphorworks). They are FreeBSD packages for
 jails.
 
 ## Features

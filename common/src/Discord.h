@@ -33,7 +33,7 @@ Snowflake idOf(const Json& object, const char* key);
 std::string avatarUrl(const Json& user);
 
 /// Where the bots' source lives: their user agents name it.
-inline constexpr const char* HomePage = "https://github.com/phosphor-works/phosphor-bots";
+inline constexpr const char* HomePage = "https://github.com/phosphorworks/phosphor-bots";
 
 /// The user agent Discord asks a bot for: "DiscordBot (URL, VERSION) BOT".
 std::string discordUserAgent(std::string_view bot, std::string_view version);

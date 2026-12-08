@@ -3,7 +3,7 @@
 
 #pragma once
 
-/// The Phosphor palette (phosphor-works/branding, palette/phosphor.toml): the
+/// The Phosphor palette (phosphorworks/branding, palette/phosphor.toml): the
 /// logo's cyan, blue, purple and rose, and the slate of its muted text. Every
 /// bot's messages are drawn in it.
 namespace Bots::Brand {

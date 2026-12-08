@@ -50,7 +50,7 @@ deps() {
 package() {
 	{
 		printf 'name: "%s"\nversion: "%s"\norigin: "local/%s"\n' "$1" "$version" "$1"
-		printf 'comment: "%s"\nwww: "https://github.com/phosphor-works/phosphor-bots"\n' "$2"
+		printf 'comment: "%s"\nwww: "https://github.com/phosphorworks/phosphor-bots"\n' "$2"
 		printf 'maintainer: "noreply@phosphor-works.org"\nprefix: "/usr/local"\n'
 		printf 'licenselogic: "single"\nlicenses: ["GPLv3+"]\n'
 		printf 'desc: <<EOD\n'

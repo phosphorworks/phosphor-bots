@@ -13,7 +13,7 @@ TEST(GlimState, RoundTrip)
     PostRecord record;
     record.repo = "PlasmaZones";
     record.number = 145;
-    record.url = "https://github.com/phosphor-works/PlasmaZones/issues/145";
+    record.url = "https://github.com/phosphorworks/PlasmaZones/issues/145";
     record.lastMessage = 1572712569028874534ULL;
     record.participants.reporter = 205390473609609217ULL;
     record.participants.members = {{1526341393050763326ULL, 1}, {1572706815177793569ULL, 2}};

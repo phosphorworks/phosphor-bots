@@ -95,7 +95,7 @@ TEST(GitHubApp, ATokenIsFetchedOnceAndRenewedBeforeItEnds)
     std::vector<std::string> calls;
     int tokens = 0;
     GitHubApp app(
-        "1", key.pem(), "phosphor-works", "test",
+        "1", key.pem(), "phosphorworks", "test",
         [&](const HttpRequest& r) {
             calls.push_back(r.method + " " + r.url.substr(22));
             EXPECT_NE(std::find_if(r.headers.begin(), r.headers.end(),
@@ -117,9 +117,9 @@ TEST(GitHubApp, ATokenIsFetchedOnceAndRenewedBeforeItEnds)
         });
     EXPECT_EQ(app.token(), "ghs_1");
     EXPECT_EQ(app.token(), "ghs_1");
-    EXPECT_EQ(calls,
-              (std::vector<std::string>{"GET /orgs/phosphor-works/installation",
-                                        "POST /app/installations/77/access_tokens"}));
+    EXPECT_EQ(
+        calls,
+        (std::vector<std::string>{"GET /orgs/phosphorworks/installation", "POST /app/installations/77/access_tokens"}));
     now += 3600 - 9 * 60; // 9 minutes before it ends
     EXPECT_EQ(app.token(), "ghs_2");
     EXPECT_EQ(calls.size(), 3u) << "the installation is known";
