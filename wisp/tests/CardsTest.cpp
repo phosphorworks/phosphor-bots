@@ -5,6 +5,8 @@
 
 #include <gtest/gtest.h>
 
+#include <set>
+
 using namespace Wisp;
 
 namespace {
@@ -23,6 +25,7 @@ struct World
     Json runs = {{"workflow_runs", Json::array()}};
     Json comments = Json::array();
     std::string head = "a1";
+    std::set<int> unseen; ///< items that GitHub answers 404 for, as when the token cannot see them
     Json releases = Json::array();
     // Discord
     std::map<Snowflake, std::pair<Snowflake, Json>> messages; ///< id -> channel, body
@@ -70,7 +73,10 @@ struct World
             return json(comments);
         if (path.starts_with(repo + "/issues/")) {
             const int n = std::stoi(path.substr(repo.size() + 8));
-            return items.contains(n) ? json(items[n]) : HttpResponse{404, {}, "{}", {}};
+            if (unseen.contains(n))
+                return HttpResponse{404, {}, R"({"message": "Not Found"})", {}};
+            // GitHub answers 410 for a deleted issue.
+            return items.contains(n) ? json(items[n]) : HttpResponse{410, {}, "{}", {}};
         }
         if (path.starts_with(repo + "/pulls/"))
             return json(pulls[std::stoi(path.substr(repo.size() + 7))]);
@@ -248,6 +254,18 @@ TEST(Cards, ADeletedItemsCardGoes)
     w.issues = Json::array();
     w.cards.round();
     EXPECT_TRUE(w.inChannel(Pulls).empty());
+}
+
+TEST(Cards, ACardStaysWhenGitHubDoesNotShowItsItem)
+{
+    World w;
+    w.openPull(1, "s1");
+    w.cards.round();
+    w.unseen.insert(1);
+    w.issues = Json::array();
+    w.cards.round();
+    EXPECT_FALSE(w.inChannel(Pulls).empty()) << "404 is not deleted";
+    EXPECT_TRUE(w.state.cards.contains("pr:Afterglow#1"));
 }
 
 TEST(Cards, ACardSomeoneDeletedIsPostedAgain)

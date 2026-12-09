@@ -40,6 +40,7 @@ struct World
     std::vector<Json> comments;
     std::string issueState = "open";
     std::string stateReason;
+    long issueStatus = 200; ///< what GitHub answers for the issue: 404 when it cannot see it, 410 when deleted
     Snowflake nextId = Post;
 
     Config config;
@@ -132,6 +133,8 @@ struct World
             comments.push_back(Json::parse(r.body));
             return {201, {}, Json{{"html_url", "https://github.com/i/145#c"}}.dump(), {}};
         }
+        if (r.method == "GET" && path.ends_with("/issues/145") && issueStatus != 200)
+            return {issueStatus, {}, R"({"message": "Not Found"})", {}};
         if (r.method == "GET" && path.ends_with("/issues/145"))
             return json({{"number", 145},
                          {"state", issueState},
@@ -297,6 +300,33 @@ TEST(Glim, OutsideTheForumItPointsThere)
     w.say(Owner, "<@999>");
     EXPECT_TRUE(w.issues.empty());
     EXPECT_NE(w.lastReply().find("I file posts of <#10>"), std::string::npos);
+}
+
+TEST(Glim, AnIssueThatGitHubDoesNotShowStaysFollowed)
+{
+    World w;
+    w.say(Owner, "It crashes");
+    w.say(Owner, "<@999>");
+    // 404: GitHub also answers it when the token cannot see the repository,
+    // as after a failed sign-in or a move of the organization.
+    w.issueStatus = 404;
+    w.bot->round();
+    EXPECT_TRUE(w.bot->state().posts.contains(Post)) << "404 is not deleted";
+    w.issueStatus = 200;
+    w.issueState = "closed";
+    w.stateReason = "completed";
+    w.bot->round();
+    EXPECT_NE(w.lastReply().find("PlasmaZones#145 was closed"), std::string::npos) << "followed all along";
+}
+
+TEST(Glim, ADeletedIssueIsNoLongerFollowed)
+{
+    World w;
+    w.say(Owner, "It crashes");
+    w.say(Owner, "<@999>");
+    w.issueStatus = 410;
+    w.bot->round();
+    EXPECT_FALSE(w.bot->state().posts.contains(Post));
 }
 
 TEST(Glim, AClosedIssueIsToldAndTagged)
