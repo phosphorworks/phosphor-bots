@@ -28,14 +28,33 @@ TEST(GitHub, AnUnchangedAnswerComesFromItsETag)
     EXPECT_NE(std::find(headers.begin(), headers.end(), "Authorization: Bearer TOKEN"), headers.end());
 }
 
-TEST(GitHub, AnItemThatMovedIsGone)
+TEST(GitHub, AnItemThatMovedOrWasDeletedIsGone)
 {
-    GitHub github("org", "", "test/1", [](const HttpRequest&) {
-        return HttpResponse{404, {}, "{}", {}};
+    for (const long status : {301L, 410L}) {
+        GitHub github("org", "", "test/1", [status](const HttpRequest&) {
+            return HttpResponse{status, {}, "{}", {}};
+        });
+        bool gone = false;
+        EXPECT_FALSE(github.item("Afterglow", 5, &gone));
+        EXPECT_TRUE(gone) << status;
+    }
+
+    // Another repository's issue under the number asked for: it moved.
+    GitHub moved("org", "", "test/1", [](const HttpRequest&) {
+        return HttpResponse{200, {}, R"({"number": 9, "title": "Moved", "state": "open"})", {}};
     });
     bool gone = false;
-    EXPECT_FALSE(github.item("Afterglow", 5, &gone));
-    EXPECT_TRUE(gone);
+    EXPECT_FALSE(moved.item("Afterglow", 5, &gone));
+    EXPECT_TRUE(gone) << "a different number";
+
+    // GitHub answers 404 also when the token cannot see the repository: after
+    // a failed sign-in, or when the organization moved. The item stays.
+    GitHub hidden("org", "", "test/1", [](const HttpRequest&) {
+        return HttpResponse{404, {}, R"({"message": "Not Found"})", {}};
+    });
+    gone = true;
+    EXPECT_FALSE(hidden.item("Afterglow", 5, &gone));
+    EXPECT_FALSE(gone) << "404 is not gone";
 
     GitHub down("org", "", "test/1", [](const HttpRequest&) {
         return HttpResponse{0, {}, "", "timeout"};

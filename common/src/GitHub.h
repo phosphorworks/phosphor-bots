@@ -151,7 +151,9 @@ public:
     /// The organization's avatar, as a PNG address of GitHub's.
     std::optional<std::string> avatarUrl();
     /// One issue or pull request, with a pull request's own fields. @p gone
-    /// is set when GitHub has it no more (deleted, or moved to another repository).
+    /// is set when GitHub has it no more: deleted (410), or moved to another
+    /// repository. A 404 does not set it, because GitHub also answers 404 when
+    /// the token cannot see the repository.
     std::optional<Item> item(const std::string& repo, int number, bool* gone = nullptr);
     /// The open issues and pull requests (pull requests without their own fields).
     std::optional<std::vector<Item>> openItems(const std::string& repo);

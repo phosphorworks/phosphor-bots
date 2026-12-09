@@ -329,8 +329,10 @@ std::optional<Item> GitHub::item(const std::string& repo, int number, bool* gone
 {
     long status = 0;
     const auto issue = get(std::format("/repos/{}/{}/issues/{}", m_org, repo, number), &status);
+    // 404 is not gone: GitHub also answers it when the token cannot see the
+    // repository, as after a failed sign-in or a move of the organization.
     if (gone)
-        *gone = status == 404 || status == 410 || status == 301;
+        *gone = status == 410 || status == 301;
     if (!issue || !issue->is_object())
         return std::nullopt;
     Item out = parseItem(repo, *issue);
