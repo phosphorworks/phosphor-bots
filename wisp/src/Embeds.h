@@ -16,7 +16,7 @@
 /// what GitHub says, so that a card is edited only when its drawing changes.
 namespace Wisp::Embeds {
 
-/// Each kind of message has its colour of the palette, so that a channel
+/// Each kind of message has its color of the palette, so that a channel
 /// tells them apart at a glance; the text and the CI icons say the state.
 namespace KindColor {
 inline constexpr int PullRequest = Brand::Blue;
@@ -62,7 +62,7 @@ nlohmann::json itemCard(const Look& look, const Item& item, const CardExtras& ex
 nlohmann::json pushCard(const Look& look, const Push& push);
 nlohmann::json releaseCard(const Look& look, const std::string& repo, const Release& release);
 
-/// The colour of an item: its kind's while it is open, Finished once it is a
+/// The color of an item: its kind's while it is open, Finished once it is a
 /// draft, closed or merged.
 int itemColor(const Item& item);
 /// The words for an item's state: "open pull request", "merged pull request"...
