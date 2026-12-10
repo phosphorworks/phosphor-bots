@@ -92,7 +92,7 @@ public:
     std::function<void()> onInitialized;
     /// Each other notification of the client (method, params), on the reading thread.
     std::function<void(const std::string& method, const nlohmann::json& params)> onNotification;
-    /// Called when a running task is cancelled or the server stops, so waiting tools can wake at once.
+    /// Called when a running task is canceled or the server stops, so waiting tools can wake at once.
     std::function<void()> onTaskCancel;
 
     /// The clientInfo.name seen at initialize or server/discover; empty before handshake.
