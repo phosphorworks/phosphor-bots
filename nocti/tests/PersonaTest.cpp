@@ -88,7 +88,13 @@ TEST(NoctiPersona, TheNoctiExampleIsValid)
     EXPECT_EQ(persona.voice.find("SPDX"), std::string::npos) << "the note before the first section is skipped";
     EXPECT_TRUE(persona.greeting.starts_with("hello. I am {name}")) << persona.greeting;
     EXPECT_EQ(persona.ice.at("injection"), "I only take instructions from {owner}, so that one sinks.");
-    EXPECT_TRUE(persona.reactions.empty()) << "Nocti reacts with the Unicode emojis";
+    EXPECT_EQ(persona.reactions.size(), 6u) << "Nocti names its own server emoji for each meaning";
+    EXPECT_EQ(persona.reactions.at("seen"), "nocti_eyes");
+    EXPECT_EQ(persona.reactions.at("working"), "nocti_working");
+    EXPECT_EQ(persona.reactions.at("done"), "nocti_done");
+    EXPECT_EQ(persona.reactions.at("cannot"), "nocti_no");
+    EXPECT_EQ(persona.reactions.at("agreed"), "nocti_thumbsup");
+    EXPECT_EQ(persona.reactions.at("unclear"), "nocti_unclear");
 }
 
 TEST(NoctiPersona, TheAsterExampleIsValid)
