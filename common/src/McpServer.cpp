@@ -630,7 +630,7 @@ void McpServer::taskResult(const Json& id, const Json& params)
         } else if (status == "failed") {
             fail(id, errorCode ? errorCode : InternalError, errorMessage.empty() ? "task failed" : errorMessage);
         } else {
-            fail(id, InvalidRequest, "task " + task->id + " was cancelled");
+            fail(id, InvalidRequest, "task " + task->id + " was canceled");
         }
     });
 }
