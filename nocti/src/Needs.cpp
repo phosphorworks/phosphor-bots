@@ -75,6 +75,7 @@ Json needsOwner(TaskList& list, const std::string& program)
                          {"command", ask.command},
                          {"session", ask.session},
                          {"call", ask.call},
+                         {"agent", ask.agent},
                          {"directory", ask.directory},
                          {"actions", Json::array()}});
     // The third verifier run in a row with a goal not met: the bot did not get there, and the owner decides.

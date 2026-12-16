@@ -13,10 +13,16 @@
 
 namespace Nocti {
 
+/// The folders of the value @p path of PATH that are absolute paths, in their order. An empty folder and a
+/// relative folder go. Such a folder names files of the directory where a program runs, and that directory
+/// can be the checkout of a task.
+std::string absoluteFolders(const std::string& path);
+
 /// Runs a command with no terminal input, and waits for it for at most @p seconds. Gives its standard output,
 /// or nothing when it could not start, ended with a status other than 0 or took too long. A command that takes
 /// too long is stopped, with the processes that it started.
-/// The command line is an argument list: no shell reads it.
+/// The command line is an argument list: no shell reads it. A program that the list names with no slash is
+/// found only in the absolute folders of PATH, and not at all when PATH is not set.
 std::optional<std::string> runCommand(const std::vector<std::string>& argv, int seconds = 5);
 
 /// For the tests of runCommand itself: while it lives, the programs @p programs (as the first argument names
@@ -38,7 +44,8 @@ private:
 /// of the user (aglow, afterglow, the tools of the workspace).
 using CommandRunner = std::function<std::optional<std::string>(const std::vector<std::string>& argv)>;
 
-/// One start of a program that reads its standard input and prints an answer: the verifier.
+/// One start of a program that reads its standard input and prints an answer: the verifier, and the `git` and
+/// `gh` commands of its evidence.
 struct ProcessRequest
 {
     std::vector<std::string> argv; ///< an argument list: no shell reads it
@@ -63,7 +70,7 @@ struct ProcessResult
 /// stopped, with the processes that it started. Under the test marker only a stub of the test run starts.
 ProcessResult runProcess(const ProcessRequest& request);
 
-/// How the verifier starts its program. The tests give their own.
+/// How the verifier starts `claude`, `git` and `gh`. The tests give their own.
 using ProcessRunner = std::function<ProcessResult(const ProcessRequest& request)>;
 
 /// What the bot tells Agent Fleet of the Afterglow window that shows its pane. Each call runs

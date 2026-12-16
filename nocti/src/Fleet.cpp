@@ -22,6 +22,7 @@
 
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #if defined(__linux__)
 #include <sys/prctl.h>
@@ -40,26 +41,42 @@ std::set<std::string>& allowedForTests()
     return programs;
 }
 
-/// The file that execvp would start for @p program: the name itself with a slash in it, else the first
-/// file of PATH with that name that the user may run. Empty when there is none.
+/// The file that starts for @p program. That is the name itself when it has a slash. Else it is the first
+/// file with that name that the user may run, of the absolute folders of PATH. Empty when there is none.
 std::string programPath(const std::string& program)
 {
     if (program.find('/') != std::string::npos)
         return program;
     const char* path = std::getenv("PATH");
-    std::string_view rest = path ? path : "";
+    const std::string folders = absoluteFolders(path ? path : "");
+    std::string_view rest = folders;
     while (!rest.empty()) {
         const auto colon = rest.find(':');
-        const std::string folder(rest.substr(0, colon));
+        const std::string file = std::string(rest.substr(0, colon)) + "/" + program;
         rest = colon == std::string_view::npos ? std::string_view() : rest.substr(colon + 1);
-        const std::string file = (folder.empty() ? std::string(".") : folder) + "/" + program;
-        if (::access(file.c_str(), X_OK) == 0)
+        // A folder with that name is no program.
+        struct stat found{};
+        if (::access(file.c_str(), X_OK) == 0 && ::stat(file.c_str(), &found) == 0 && S_ISREG(found.st_mode))
             return file;
     }
     return {};
 }
 
 } // namespace
+
+std::string absoluteFolders(const std::string& path)
+{
+    std::string out;
+    std::string_view rest = path;
+    while (!rest.empty()) {
+        const auto colon = rest.find(':');
+        const std::string_view folder = rest.substr(0, colon);
+        rest = colon == std::string_view::npos ? std::string_view() : rest.substr(colon + 1);
+        if (!folder.empty() && folder.front() == '/')
+            out += (out.empty() ? "" : ":") + std::string(folder);
+    }
+    return out;
+}
 
 AllowCommandsUnderTest::AllowCommandsUnderTest(std::vector<std::string> programs)
     : m_programs(std::move(programs))
@@ -77,14 +94,17 @@ std::optional<std::string> runCommand(const std::vector<std::string>& argv, int 
 {
     if (argv.empty())
         return std::nullopt;
+    // The file is found here, among the absolute folders of PATH, and not by the system at the start.
+    const std::string program = programPath(argv[0]);
     if (Bots::underTest()) {
         // A test gives its own runner. Only the stubs of the test run may start here.
-        const std::string program = programPath(argv[0]);
         const std::string problem = Bots::sandboxProblem();
         if (!problem.empty() || (!Bots::programAllowedUnderTest(program) && !allowedForTests().contains(argv[0])))
             Bots::refuseUnderTest("the command " + argv[0] + (argv.size() > 1 ? " " + argv[1] : std::string())
                                   + (problem.empty() ? std::string() : " (" + problem + ")"));
     }
+    if (program.empty())
+        return std::nullopt;
     int out[2];
     if (::pipe2(out, O_CLOEXEC) != 0)
         return std::nullopt;
@@ -114,7 +134,7 @@ std::optional<std::string> runCommand(const std::vector<std::string>& argv, int 
                 ::close(null);
         }
         ::dup2(out[1], STDOUT_FILENO);
-        ::execvp(args[0], args.data());
+        ::execv(program.c_str(), args.data());
         ::_exit(127);
     }
     ::close(out[1]);

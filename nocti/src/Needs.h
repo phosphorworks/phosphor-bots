@@ -17,12 +17,11 @@ namespace Nocti {
 /// line), `since` and `actions`. An action is a `label` and an `argv`, the command line that does it, as a list
 /// with no shell.
 ///
-/// | kind       | What                                             | More keys                                   |
-/// | question   | an open question of a task (task_ask)            | question, options, answer_argv              |
-/// | slot       | a build slot that one run holds over 15 minutes  | slot, key                                   |
-/// | ask        | a call that a rule of the ask hook stopped       | reason, command, session, call, directory   |
-/// | verify     | a task with 3 verifier runs in a row not met     | streak, not_met (goal, text, note), reason,
-/// request |
+/// | kind     | What                                            | More keys                                           |
+/// | question | an open question of a task (task_ask)           | question, options, answer_argv                      |
+/// | slot     | a build slot that one run holds over 15 minutes | slot, key                                           |
+/// | ask      | a call that a rule of the ask hook stopped      | reason, command, session, call, agent, directory    |
+/// | verify   | a task with 3 verifier runs in a row not met    | streak, not_met (goal, text, note), reason, request |
 ///
 /// A question has one action for each of its options. `answer_argv` is the command line of an answer in other
 /// words: the view adds the words of the answer to it. The `bot` of a question is the bot that has the task now,

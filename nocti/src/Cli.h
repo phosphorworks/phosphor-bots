@@ -43,7 +43,8 @@ struct CliEnv
 ///   nocti fleet tasks [--all|--active|--today|--id T-N] [--db FILE]   the task list of the `bots` package
 ///   nocti check DIR AGENT [--root DIR] [--json]
 ///   nocti ask-hook [--rules FILE] [--bot ID] [--db FILE]   a PreToolUse hook: the call on standard input. With
-///                                                  --bot, also a PostToolUse, PostToolUseFailure and Stop hook
+///                                                  --bot, also a PostToolUse, PostToolUseFailure, Stop,
+///                                                  SubagentStop and SessionEnd hook
 ///   nocti usage record --bot ID [--agy] [--state DIR]   the status line JSON on standard input
 ///   nocti usage show --bot ID [--state DIR] [--json]
 ///   nocti cooldown --bot ID [--clear] [--seconds N] [--state DIR] [--db FILE]   a StopFailure hook

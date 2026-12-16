@@ -541,10 +541,13 @@ TEST(TaskTools, TheVerifierRunsAfterTheReportAndTheBotHearsTheVerdict)
     VerifierSources sources;
     sources.run = [&](const ProcessRequest& request) {
         const std::lock_guard lock(mutex);
-        requests.push_back(request);
         ProcessResult result;
         result.started = true;
         result.status = 0;
+        // The commands of the evidence (git, gh) print nothing here.
+        if (request.argv.at(0) != "claude")
+            return result;
+        requests.push_back(request);
         result.output = output;
         return result;
     };
@@ -623,13 +626,18 @@ TEST(TaskTools, AVerifierRunThatStillRunsStopsWithTheTools)
         TaskTools::Options options = world.optionsOf("nocti", "claude-1");
         VerifierSources sources;
         sources.run = [&](const ProcessRequest& request) {
+            ProcessResult result;
+            result.started = true;
+            // The commands of the evidence end at once. The run of the verifier goes on.
+            if (request.argv.at(0) != "claude") {
+                result.status = 0;
+                return result;
+            }
             running = true;
             // As the real runner does: it ends when the cancel flag is set.
             while (!request.cancel->load())
                 std::this_thread::yield();
             stopped = true;
-            ProcessResult result;
-            result.started = true;
             result.late = true;
             return result;
         };
@@ -647,6 +655,49 @@ TEST(TaskTools, AVerifierRunThatStillRunsStopsWithTheTools)
     }
     EXPECT_TRUE(stopped);
     // A stop is no check: nothing is written, and the next session of the bot runs the verifier.
+    EXPECT_EQ(world.list->get(1)->verifyState, "");
+    EXPECT_EQ(world.list->verifyDue("nocti").size(), 1U);
+}
+
+TEST(TaskTools, AStopWhileTheEvidenceIsReadStartsNoVerifier)
+{
+    World world;
+    world.list->registerBot({"phee", "claude-2", "claude", "", "", "", 0, {}, 0, DefaultConfigDir});
+    std::atomic<bool> reading{false};
+    std::mutex mutex;
+    std::vector<std::string> programs;
+    {
+        TaskTools::Options options = world.optionsOf("nocti", "claude-1");
+        VerifierSources sources;
+        sources.run = [&](const ProcessRequest& request) {
+            {
+                const std::lock_guard lock(mutex);
+                programs.push_back(request.argv.at(0));
+            }
+            reading = true;
+            // A command of the evidence that still runs when the tools go.
+            while (!request.cancel->load())
+                std::this_thread::yield();
+            ProcessResult result;
+            result.started = true;
+            result.late = true;
+            return result;
+        };
+        options.verifier = sources;
+        TaskTools tools(options, world.opener(), nullptr);
+        tools.open({{"request", "add the parser"}, {"directory", world.worktree}});
+        tools.goal({{"task", "T-1"}, {"goals", {"it builds"}}, {"verify", true}});
+        tools.report({{"task", "T-1"}, {"text", "Done."}});
+        ASSERT_TRUE(tools.startVerifier());
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!reading && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::yield();
+        ASSERT_TRUE(reading) << "the run did not reach its first command";
+    }
+    const std::lock_guard lock(mutex);
+    ASSERT_FALSE(programs.empty());
+    for (const auto& program : programs)
+        EXPECT_NE(program, "claude");
     EXPECT_EQ(world.list->get(1)->verifyState, "");
     EXPECT_EQ(world.list->verifyDue("nocti").size(), 1U);
 }

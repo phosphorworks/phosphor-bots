@@ -33,7 +33,7 @@ the bots of Nocti in Agent Fleet of Afterglow.
 | `common/` | `bots_common`, namespace `Bots`: HTTP through libcurl (plain HTTP only to this computer), the guard of a test run (`TestGuard`, with the sandbox of the test binaries in `tests/TestSandbox.cpp` and `tests/sandbox.sh`), Discord's REST API and gateway, GitHub's REST API with ETags and as a GitHub App, Cloudflare Access JWTs, a small HTTP server, logging, the brand colors (`Brand.h`). Also what more bots need: settings from the environment (`Settings`), the state file (`JsonFile`), the service bot's thread (`EventLoop`) and `main()` (`serviceMain()` in `Service.h`), repository names and aliases (`RepoNames`), the clock (`Time`), `idOf()` and the user agents (`Discord.h`) |
 | `wisp/` | `wisp`, namespace `Wisp`: links the issues and pull requests a message names, keeps a card for each open pull request and issue, and posts pushes to a default branch and releases |
 | `glim/` | `glim`: files a help forum post as a GitHub issue when someone mentions it, adds what is new on the next mention, says in the post when the issue closes, and serves the staff API |
-| `nocti/` | `nocti`: a Claude Code or Antigravity session on Discord as a bot, an MCP server on stdio with MCP Tasks. `Persona` holds a bot's voice and fixed lines, `Config` its settings and folders, and `Bot` the gateway, the tools and the drafts. `Tasks` is the shared task list in SQLite, and `TaskTools` has its MCP tools. `Cli` has the command modes with no bot (`nocti tasks`, `status`, `fleet`, `check`, `ask-hook`, `usage`, `cooldown`). `DirCheck` checks the directory of a task. `Usage` holds the usage file and the cooldown end. `AskRules` holds the rule table of the ask hook. `Status` gathers the facts of `nocti status`. `Needs` lists what waits for the owner as data for a view. `Rows` makes the rows of `nocti fleet` from both, for Agent Fleet of Afterglow and for the `bots` package. `Fleet` makes the calls to Agent Fleet of Afterglow and sets the header fields of the bot's pane. `Route` holds the steps of the route, the choice of a bot and the client of the local model, and `Tavi` is the router bot (`--daemon`). `SlotWatch` is the router's watcher of the build slots. `Verifier` runs the opt-in check of a task's goals: Claude Code in print mode on another account, with four built-in tools and a short allow list. `tests/data/route_val.json` holds the synthetic messages of the route with their recorded answers |
+| `nocti/` | `nocti`: a Claude Code or Antigravity session on Discord as a bot, an MCP server on stdio with MCP Tasks. `Persona` holds a bot's voice and fixed lines, `Config` its settings and folders, and `Bot` the gateway, the tools and the drafts. `Tasks` is the shared task list in SQLite, and `TaskTools` has its MCP tools. `Cli` has the command modes with no bot (`nocti tasks`, `status`, `fleet`, `check`, `ask-hook`, `usage`, `cooldown`). `DirCheck` checks the directory of a task. `Usage` holds the usage file and the cooldown end. `AskRules` holds the rule table of the ask hook. `Status` gathers the facts of `nocti status`. `Needs` lists what waits for the owner as data for a view. `Rows` makes the rows of `nocti fleet` from both, for Agent Fleet of Afterglow and for the `bots` package. `Fleet` makes the calls to Agent Fleet of Afterglow and sets the header fields of the bot's pane. `Route` holds the steps of the route, the choice of a bot and the client of the local model, and `Tavi` is the router bot (`--daemon`). `SlotWatch` is the router's watcher of the build slots. `Verifier` runs the opt-in check of a task's goals: Claude Code in print mode on another account, with three built-in tools that only read files. `nocti` collects the history and the pull requests for it before the run, with fixed `git` and `gh` command lines. `tests/data/route_val.json` holds the synthetic messages of the route with their recorded answers |
 | `afterglow/` | `bots/` is the `bots` package for Afterglow, in Luau: the bottom panel, the request line of a pane, the task list, the palette commands and the spawn steps. `init.luau` has the events, the commands and the effects, and `view.luau` what the package shows, as values. `tests/package_test.py` tests the package in an Afterglow of its own |
 | `dist/` | `nocti.env.sample`, `tavi.env.sample` and `tavi.service` (a router bot), `nocti-statusline.sh`, `nocti-agy-stop.sh`, `afterglow.config.sample.json` (the options of Agent Fleet and of the `bots` package), and the example personas `nocti.persona.md`, `phee.persona.md`, `aster.persona.md`, `tavi.persona.md` and `cande.persona.md` |
 | `dist/freebsd/` | `build.sh`; `bot.rc.in` and `bot.post-install.in`, which `build.sh` fills in for each bot; and for each bot its package description and env sample |
@@ -78,15 +78,15 @@ clang and libc++, the tests and the packages. CI does not build with Clang on Li
   machine where you build. Every test binary links `common/tests/TestSandbox.cpp` (`bots_test_sandbox()` in the root
   `CMakeLists.txt`). It sets `BOTS_TEST=1`, a `HOME`, XDG folders and a `TMPDIR` of its own, an `AFTERGLOW_SOCKET`, a
   `WAYLAND_DISPLAY` and a session bus address where nothing listens, and stub programs first on `PATH` for `aglow`,
-  `afterglow`, `agy`, `claude`, `ollama`, `systemctl` and `systemd-run`. Under that marker, the real command runner,
-  the real HTTP transport and the gateway connection stop the process and name the call (`common/src/TestGuard.h`).
-  They also stop it when `HOME`, `XDG_STATE_HOME`, `XDG_CONFIG_HOME`, `XDG_RUNTIME_DIR`, `AFTERGLOW_SOCKET` or
-  `WAYLAND_DISPLAY` is not set, when one of the last three is outside the sandbox, or when the stubs are not first on
-  `PATH`. A test gives its own runner and transport. A new test binary calls `bots_test_sandbox()`. Run every built
-  bot by hand through `common/tests/sandbox.sh COMMAND...`, which sets the same. It does not change a path that the
-  command line names (`--env`, `--db`, `--state`). Only the measurement of the route model needs the real Ollama: run
-  it with `BOTS_SANDBOX_OLLAMA=1 common/tests/sandbox.sh build/nocti/nocti route eval FILE`, with `FILE` outside the
-  repository for real messages.
+  `afterglow`, `agy`, `claude`, `gh`, `git`, `ollama`, `systemctl` and `systemd-run`. Under that marker, the real
+  command runner, the real HTTP transport and the gateway connection stop the process and name the call
+  (`common/src/TestGuard.h`). They also stop it when `HOME`, `XDG_STATE_HOME`, `XDG_CONFIG_HOME`, `XDG_RUNTIME_DIR`,
+  `AFTERGLOW_SOCKET` or `WAYLAND_DISPLAY` is not set, when one of the last three is outside the sandbox, or when the
+  stubs are not first on `PATH`. A test gives its own runner and transport. A new test binary calls
+  `bots_test_sandbox()`. Run every built bot by hand through `common/tests/sandbox.sh COMMAND...`, which sets the
+  same. It does not change a path that the command line names (`--env`, `--db`, `--state`). Only the measurement of
+  the route model needs the real Ollama: run it with `BOTS_SANDBOX_OLLAMA=1 common/tests/sandbox.sh build/nocti/nocti
+  route eval FILE`, with `FILE` outside the repository for real messages.
 - `afterglow/tests/package_test.py` is no test binary, so it has a sandbox of its own. It runs on the private
   session bus and in the private environment of Afterglow's `nested_desktop.py`, and stops when its home, its
   runtime directory or its display is not private. It takes the variables of the bots out of its environment, and
@@ -105,8 +105,8 @@ clang and libc++, the tests and the packages. CI does not build with Clang on Li
   never with a literal "Nocti". Its fixed lines come from the `Persona`.
 - A test of Nocti starts no program of the user (`aglow`, `afterglow`, the tools of the workspace) and reaches no
   file of the user. Code that starts a command takes a `CommandRunner`, and a test gives its own. The verifier takes a
-  `ProcessRunner`. No test starts a real `claude`: a test gives its own runner, or writes a fake `claude` into the
-  stub folder of the test run. A test opens its task list in a temporary folder.
+  `ProcessRunner`. No test starts a real `claude`, `git` or `gh`. A test gives its own runner, or it writes a
+  fake program into the stub folder of the test run. A test opens its task list in a temporary folder.
 - Only `Tasks.cpp` reads and writes the task list. Every change there is one transaction. A change of a task's
   state, bot or route writes its line of the event log in that transaction.
 - A change of the task list says what the row must be, so that a repeated call changes nothing.

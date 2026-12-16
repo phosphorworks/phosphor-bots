@@ -17,8 +17,9 @@
 #   CLAUDE_CONFIG_DIR;
 # - an AFTERGLOW_SOCKET, a WAYLAND_DISPLAY and a DBUS_SESSION_BUS_ADDRESS in
 #   that folder, where nothing listens;
-# - stub programs first on PATH for aglow, afterglow, agy, claude, ollama,
-#   systemctl and systemd-run. A stub writes its call to calls.log and fails;
+# - stub programs first on PATH for aglow, afterglow, agy, claude, gh, git,
+#   ollama, systemctl and systemd-run. A stub writes its call to calls.log and
+#   fails;
 # - BOTS_TEST=1. Under it the program stops (abort) at an HTTP request, at a
 #   gateway connection and at a command that is no stub. It also stops when
 #   HOME, XDG_STATE_HOME, XDG_CONFIG_HOME, XDG_RUNTIME_DIR, AFTERGLOW_SOCKET
@@ -36,7 +37,7 @@ set -eu
 
 make_stubs() {
     mkdir -p "$1"
-    for program in aglow afterglow agy claude ollama systemctl systemd-run; do
+    for program in aglow afterglow agy claude gh git ollama systemctl systemd-run; do
         cat >"$1/$program" <<'STUB'
 #!/bin/sh
 echo "$(basename "$0") $*" >>"$(dirname "$0")/calls.log"

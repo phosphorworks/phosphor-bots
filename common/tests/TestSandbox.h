@@ -9,7 +9,7 @@
 // The sandbox of a test binary (TestSandbox.cpp), which every test binary of the repository links: a HOME
 // and XDG folders of its own, no variable of a bot, of the user's Afterglow or of a token, an
 // AFTERGLOW_SOCKET, a WAYLAND_DISPLAY and a session bus address where nothing listens, BOTS_TEST=1, and stub
-// programs first on PATH for aglow, afterglow, agy, claude, ollama, systemctl and systemd-run. A sandbox that
+// programs first on PATH for aglow, afterglow, agy, claude, gh, git, ollama, systemctl and systemd-run. A sandbox that
 // is not whole stops the run before the first test. A test that leaves a call of a stub fails the run.
 
 /// The calls that the stubs got since the last take ("aglow run agent-fleet refresh"), for a test that
