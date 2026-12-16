@@ -813,6 +813,216 @@ TEST(Tasks, AListOfTheFormat1GetsTheNewTablesAndKeepsItsRows)
     EXPECT_EQ(formatOf(path), 999);
 }
 
+namespace {
+
+/// What the format 2 added to the format 1, as phosphor-bots#7 merged it, with rows of that format.
+constexpr const char* FormatTwoMore = R"sql(
+CREATE TABLE asks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    bot TEXT NOT NULL DEFAULT '',
+    session TEXT NOT NULL DEFAULT '',
+    directory TEXT NOT NULL DEFAULT '',
+    command TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL,
+    call TEXT NOT NULL DEFAULT '',
+    created INTEGER NOT NULL,
+    closed INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO bots (bot, account, agent, state_dir, seen) VALUES ('aster', 'agy', 'agy', '/state/aster', 5);
+INSERT INTO goals (task, position, text, verdict, note) VALUES (1, 1, 'it builds', 'not met', 'a warning');
+INSERT INTO reports (task, text, bot, updated) VALUES (1, 'the report', 'aster', 20);
+UPDATE tasks SET verify = 1, not_met_streak = 2, verify_run = 'run-2' WHERE id = 1;
+PRAGMA user_version = 2;
+)sql";
+
+} // namespace
+
+TEST(Tasks, AListOfTheFormat2GetsTheVerifierColumnsAndKeepsItsRows)
+{
+    const TestDir dir("tasks");
+    const std::string path = dir.file("tasks.db");
+    runSql(path, FormatOne);
+    runSql(path, FormatTwoMore);
+    ASSERT_EQ(formatOf(path), 2);
+    {
+        TaskList list(path, [] {
+            return 100;
+        });
+        const Task task = *list.get(1);
+        EXPECT_EQ(task.request, "a task of the old format");
+        EXPECT_TRUE(task.verify);
+        EXPECT_EQ(task.notMetStreak, 2);
+        EXPECT_EQ(task.verifyRun, "run-2");
+        // A run of the old format has no result to tell, and its state is not known.
+        EXPECT_EQ(task.verifyState, "");
+        EXPECT_TRUE(list.pendingVerdicts("aster").empty());
+        EXPECT_EQ(list.goals(1)[0].note, "a warning");
+        EXPECT_EQ(list.report(1)->text, "the report");
+        ASSERT_TRUE(list.bot("aster"));
+        EXPECT_EQ(list.bot("aster")->configDir, "");
+        EXPECT_EQ(list.bot("aster")->stateDir, "/state/aster");
+        // What the new format adds works on the old rows: the third run in a row waits for the owner.
+        const Task after = list.setVerdicts(1, "run-3", {{1, "", "not met", "still a warning"}}, "phee");
+        EXPECT_EQ(after.notMetStreak, 3);
+        EXPECT_TRUE(after.needsOwner);
+        EXPECT_EQ(after.verifyState, "not met");
+        EXPECT_EQ(after.verifyBot, "phee");
+        EXPECT_EQ(after.verifyAt, 100);
+        list.registerBot({"phee", "claude-2", "claude", "", "", "", 0, {}, 0, "/home/owner/.claude-phee"});
+        EXPECT_EQ(list.bot("phee")->configDir, "/home/owner/.claude-phee");
+    }
+    const int current = formatOf(path);
+    EXPECT_EQ(current, 3);
+    // The step is safe to repeat: with the old number, the columns that are there stay, with their values.
+    runSql(path, "PRAGMA user_version = 2");
+    {
+        TaskList list(path);
+        EXPECT_EQ(list.get(1)->verifyState, "not met");
+        EXPECT_EQ(list.bot("phee")->configDir, "/home/owner/.claude-phee");
+    }
+    EXPECT_EQ(formatOf(path), current);
+    // From the format 1 in one open, too.
+    const std::string old = dir.file("old.db");
+    runSql(old, FormatOne);
+    {
+        TaskList list(old);
+        EXPECT_EQ(list.get(1)->verifyState, "");
+        EXPECT_TRUE(list.asks().empty());
+    }
+    EXPECT_EQ(formatOf(old), current);
+}
+
+TEST(Tasks, AFailedCheckIsNoVerdictAndTheBotHearsOfEachRunOnce)
+{
+    const TestDir dir("tasks");
+    std::int64_t clock = 50;
+    TaskList list(dir.file("tasks.db"), [&] {
+        return clock;
+    });
+    NewTask opted = request("a task");
+    opted.verify = true;
+    list.add(opted);
+    list.claim(1, "nocti", "claude-1");
+    // Not due: no goals, then no report.
+    EXPECT_TRUE(list.verifyDue("nocti").empty());
+    list.setGoals(1, {"it builds", "it has a test"});
+    EXPECT_TRUE(list.verifyDue("nocti").empty());
+    list.setReport(1, "nocti", "done");
+    ASSERT_EQ(list.verifyDue("nocti").size(), 1U);
+    EXPECT_TRUE(list.verifyDue("phee").empty());
+    EXPECT_TRUE(list.verifyDue("").empty());
+    const std::string run = TaskList::runOf(*list.report(1));
+    EXPECT_EQ(run, "report-50");
+
+    // A failed check: no goal has a verdict, the count of the runs in a row stays, and the report is checked.
+    // What the run read: these goals, and this report.
+    RunBasis basis{{"it builds", "it has a test"}, list.report(1)->updated};
+    Task task = list.failVerification(1, run, "the verifier ended with the exit status 1", "phee", &basis);
+    EXPECT_EQ(task.verifyState, "failed");
+    EXPECT_EQ(task.verifyReason, "the verifier ended with the exit status 1");
+    EXPECT_EQ(task.verifyBot, "phee");
+    EXPECT_EQ(task.notMetStreak, 0);
+    EXPECT_FALSE(task.needsOwner);
+    EXPECT_EQ(list.goals(1)[0].verdict, "");
+    EXPECT_TRUE(list.verifyDue("nocti").empty());
+    const std::size_t events = list.events(1).size();
+    list.failVerification(1, run, "another reason", "phee"); // a repeat
+    EXPECT_EQ(list.get(1)->verifyReason, "the verifier ended with the exit status 1");
+    EXPECT_EQ(list.events(1).size(), events);
+    EXPECT_THROW(list.failVerification(1, "", "x"), TaskError);
+
+    // The bot hears of the run once. A newer run stays to be told.
+    ASSERT_EQ(list.pendingVerdicts("nocti").size(), 1U);
+    EXPECT_TRUE(list.pendingVerdicts("phee").empty());
+    list.setVerdicts(1, "run-b", {{1, "", "met", ""}, {2, "", "not met", "no test"}}, "phee");
+    list.markVerdictTold(1, run);
+    ASSERT_EQ(list.pendingVerdicts("nocti").size(), 1U) << "the told run is not the last one";
+    list.markVerdictTold(1, "run-b");
+    list.markVerdictTold(1, "run-b");
+    EXPECT_TRUE(list.pendingVerdicts("nocti").empty());
+
+    // The same report text again is not due. A new text is, and so is the old report after new goals.
+    clock = 60;
+    list.setReport(1, "nocti", "done");
+    EXPECT_TRUE(list.verifyDue("nocti").empty());
+    list.setReport(1, "nocti", "done, with the test");
+    EXPECT_EQ(list.verifyDue("nocti").size(), 1U);
+    // A new text in the same second is newer too: a run that read the text before it does not count for it.
+    const std::int64_t written = list.report(1)->updated;
+    list.setReport(1, "nocti", "done, with the test and the docs");
+    EXPECT_GT(list.report(1)->updated, written);
+    basis.reportAt = list.report(1)->updated;
+    list.setVerdicts(1, TaskList::runOf(*list.report(1)), {{1, "", "met", ""}, {2, "", "met", ""}}, "phee", &basis);
+    EXPECT_TRUE(list.verifyDue("nocti").empty());
+    // A run that read other goals writes nothing.
+    const RunBasis other{{"it builds"}, basis.reportAt};
+    EXPECT_NE(list.setVerdicts(1, "run-x", {{1, "", "not met", ""}}, "phee", &other).verifyRun, "run-x");
+    EXPECT_NE(list.failVerification(1, "run-y", "x", "phee", &other).verifyRun, "run-y");
+    EXPECT_EQ(list.get(1)->verifyState, "met");
+    list.setGoals(1, {"it builds", "it has a test", "the docs name it"});
+    EXPECT_EQ(list.verifyDue("nocti").size(), 1U);
+    // A task that ended as failed, and a task that left the verifier, are not checked.
+    list.setVerify(1, false);
+    EXPECT_TRUE(list.verifyDue("nocti").empty());
+    list.setVerify(1, true);
+    list.finish(1, "nocti", "done");
+    EXPECT_EQ(list.verifyDue("nocti").size(), 1U) << "a task that is done is still checked";
+}
+
+TEST(Tasks, NewGoalsAndLeavingTheVerifierEndTheWaitForTheOwner)
+{
+    const TestDir dir("tasks");
+    TaskList list(dir.file("tasks.db"));
+    NewTask opted = request("a task");
+    opted.verify = true;
+    list.add(opted);
+    list.claim(1, "nocti", "claude-1");
+    list.setGoals(1, {"it builds"});
+    const std::vector<Goal> bad = {{1, "", "not met", "a warning"}};
+    list.setVerdicts(1, "run-1", bad);
+    list.setVerdicts(1, "run-2", bad);
+    EXPECT_TRUE(list.setVerdicts(1, "run-3", bad).needsOwner);
+    // A task that failed does not wait for the owner because of a run that ends after it.
+    {
+        NewTask second = request("a second task");
+        second.verify = true;
+        list.add(second);
+        list.claim(2, "phee", "claude-2");
+        list.setGoals(2, {"it builds"});
+        list.setVerdicts(2, "run-1", bad);
+        list.setVerdicts(2, "run-2", bad);
+        list.finish(2, "phee", "failed", "no time");
+        const Task ended = list.setVerdicts(2, "run-3", bad);
+        EXPECT_EQ(ended.notMetStreak, 3);
+        EXPECT_FALSE(ended.needsOwner);
+        EXPECT_TRUE(list.notMetTasks().size() == 1U && list.notMetTasks()[0].id == 1);
+    }
+    // The task leaves the verifier: it does not wait because of it. It can opt in again.
+    Task task = list.setVerify(1, false);
+    EXPECT_FALSE(task.verify);
+    EXPECT_FALSE(task.needsOwner);
+    EXPECT_EQ(task.notMetStreak, 0);
+    const std::size_t events = list.events(1).size();
+    list.setVerify(1, false); // a repeat
+    EXPECT_EQ(list.events(1).size(), events);
+    EXPECT_TRUE(list.setVerify(1, true).verify);
+    list.setVerdicts(1, "run-4", bad);
+    list.setVerdicts(1, "run-5", bad);
+    EXPECT_TRUE(list.setVerdicts(1, "run-6", bad).needsOwner);
+    // New goals have no verdict and no run. An open question still waits.
+    list.ask(1, "nocti", "Which one?", {});
+    list.setGoals(1, {"it builds", "it has a test"});
+    task = *list.get(1);
+    EXPECT_EQ(task.notMetStreak, 0);
+    EXPECT_EQ(task.verifyState, "");
+    EXPECT_EQ(task.verifyRun, "");
+    EXPECT_TRUE(task.needsOwner);
+    EXPECT_TRUE(list.pendingVerdicts("nocti").empty());
+    list.answerQuestion(1, "this one");
+    EXPECT_FALSE(list.get(1)->needsOwner);
+    EXPECT_THROW(list.setVerify(9, true), TaskError);
+}
+
 TEST(Tasks, ThreeRunsWithAGoalNotMetWaitForTheOwner)
 {
     const TestDir dir("tasks");
@@ -845,7 +1055,7 @@ TEST(Tasks, BotsKeepTheirCooldownOverASessionStart)
         return clock;
     });
     list.setCooldown("phee", 900, "a rate limit");
-    list.registerBot({"phee", "claude-2", "claude", "worker", "worker=opus", "/state/phee", 0, {}, 0});
+    list.registerBot({"phee", "claude-2", "claude", "worker", "worker=opus", "/state/phee", 0, {}, 0, {}});
     const BotRow row = *list.bot("phee");
     EXPECT_EQ(row.account, "claude-2");
     EXPECT_EQ(row.cooldownUntil, 900);

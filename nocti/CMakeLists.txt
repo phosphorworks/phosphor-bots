@@ -27,6 +27,7 @@ add_library(nocti_core STATIC
     src/Tasks.cpp
     src/Tavi.cpp
     src/Usage.cpp
+    src/Verifier.cpp
 )
 target_include_directories(nocti_core PUBLIC src ${CMAKE_CURRENT_BINARY_DIR}/generated)
 target_link_libraries(nocti_core PUBLIC bots_common SQLite::SQLite3)
@@ -61,6 +62,7 @@ if(BUILD_TESTING)
         tests/TasksTest.cpp
         tests/TaviTest.cpp
         tests/UsageTest.cpp
+        tests/VerifierTest.cpp
     )
     target_link_libraries(nocti_tests PRIVATE nocti_core GTest::gtest_main)
     # The example persona of dist/ is checked as the bot reads it.

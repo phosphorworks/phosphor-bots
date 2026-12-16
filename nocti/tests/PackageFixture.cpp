@@ -32,9 +32,9 @@ int main(int argc, char** argv)
         for (const char* bot : {"tavi", "nocti", "phee"})
             std::filesystem::create_directories(dir + "/state/" + bot);
         TaskList list(dir + "/tasks.db");
-        list.registerBot({"tavi", "", "router", "lead", "", dir + "/state/tavi", 0, {}, 0});
-        list.registerBot({"nocti", "claude-1", "claude", "worker", "", dir + "/state/nocti", 0, {}, 0});
-        list.registerBot({"phee", "claude-2", "claude", "worker", "", dir + "/state/phee", 0, {}, 0});
+        list.registerBot({"tavi", "", "router", "lead", "", dir + "/state/tavi", 0, {}, 0, {}});
+        list.registerBot({"nocti", "claude-1", "claude", "worker", "", dir + "/state/nocti", 0, {}, 0, {}});
+        list.registerBot({"phee", "claude-2", "claude", "worker", "", dir + "/state/phee", 0, {}, 0, {}});
         std::ofstream(dir + "/state/tavi/router.json")
             << nlohmann::json{{"format", 1},         {"bot", "tavi"},          {"model", "qwen3-route:8b"},
                               {"since", now - 3600}, {"updated", now},         {"messages", 40},

@@ -81,6 +81,66 @@ TEST(Needs, AQuestionHasOneActionForEachOption)
     EXPECT_TRUE(needsOwner(list).empty());
 }
 
+TEST(Needs, ThreeRunsInARowWithAGoalNotMetAreAnItemWithTheReason)
+{
+    const TestDir dir("needs");
+    std::int64_t clock = 100;
+    TaskList list(dir.file("tasks.db"), [&] {
+        return clock;
+    });
+    NewTask opted = request("add the parser");
+    opted.verify = true;
+    list.add(opted);
+    list.claim(1, "nocti", "claude-1");
+    list.setGoals(1, {"it builds", "the parser has a test", "the docs name the key"});
+    // The card data before a report and a run.
+    Json card = taskCard(list, *list.get(1));
+    EXPECT_EQ(card["report_sent"], false);
+    EXPECT_EQ(card["goals_total"], 3);
+    EXPECT_EQ(card["goals_met"], 0);
+    EXPECT_EQ(card["verify_line"], "");
+    list.setReport(1, "nocti", "done");
+    const std::vector<Goal> bad = {{1, "", "met", ""}, {2, "", "not met", "no test covers it"}, {3, "", "not met", ""}};
+    list.setVerdicts(1, "run-1", bad, "phee");
+    list.setVerdicts(1, "run-2", bad, "phee");
+    EXPECT_TRUE(needsOwner(list).empty()) << "two runs do not ask the owner";
+    card = taskCard(list, *list.get(1));
+    EXPECT_EQ(card["report_sent"], true);
+    EXPECT_EQ(card["report_at"], 100);
+    EXPECT_EQ(card["goals_met"], 1);
+    EXPECT_EQ(card["verify_line"], "1/3 goals met · nocti did the work");
+    EXPECT_EQ(card["verify_bot"], "phee");
+    clock = 200;
+    list.setVerdicts(1, "run-3", bad, "phee");
+    const Json needs = needsOwner(list);
+    ASSERT_EQ(needs.size(), 1U);
+    EXPECT_EQ(needs[0]["kind"], "verify");
+    EXPECT_EQ(needs[0]["bot"], "nocti");
+    EXPECT_EQ(needs[0]["task"], "T-1");
+    EXPECT_EQ(needs[0]["since"], 200);
+    EXPECT_EQ(needs[0]["streak"], 3);
+    EXPECT_EQ(needs[0]["reason"], "goal 2: no test covers it, goal 3");
+    EXPECT_EQ(needs[0]["text"], "3 verifier runs in a row with a goal not met: goal 2: no test covers it, goal 3");
+    EXPECT_EQ(needs[0]["not_met"],
+              (Json::array({{{"goal", 2}, {"text", "the parser has a test"}, {"note", "no test covers it"}},
+                            {{"goal", 3}, {"text", "the docs name the key"}, {"note", ""}}})));
+    EXPECT_EQ(needs[0]["actions"], (Json::array({{{"label", "Show"}, {"argv", {"nocti", "tasks", "show", "T-1"}}}})));
+    EXPECT_NE(needsText(needs).find("verify nocti T-1: 3 verifier runs in a row"), std::string::npos);
+    // A failed check shows on the card, and is no item: it is no verdict.
+    list.failVerification(1, "run-4", "the verifier printed no verdict", "phee");
+    EXPECT_EQ(taskCard(list, *list.get(1))["verify_line"], "check failed: the verifier printed no verdict");
+    EXPECT_EQ(needsOwner(list).size(), 1U);
+    // A task that its bot ended as done is still checked, and waits for the owner in the same way.
+    list.finish(1, "nocti", "done");
+    ASSERT_EQ(needsOwner(list).size(), 1U);
+    EXPECT_EQ(needsOwner(list)[0]["kind"], "verify");
+    EXPECT_EQ(taskCard(list, *list.get(1))["needs_owner"], true);
+    // A run with every goal met ends the wait.
+    list.setVerdicts(1, "run-5", {{1, "", "met", ""}, {2, "", "met", ""}, {3, "", "met", ""}}, "phee");
+    EXPECT_TRUE(needsOwner(list).empty());
+    EXPECT_EQ(taskCard(list, *list.get(1))["verify_line"], "3/3 goals met · nocti did the work");
+}
+
 TEST(Needs, ASlotNoticeAndAStoppedCallAreItemsOfTheBotsTask)
 {
     const TestDir dir("needs");

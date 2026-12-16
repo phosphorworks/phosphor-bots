@@ -446,7 +446,7 @@ void Tavi::process(const GatewayEvent& event)
         Log::info(m_config.bot, "up as {}; {} bots get tasks", m_me.load(), m_config.routeBots.size());
         // The list knows the router as a bot with the agent "router", and where its state file is.
         m_sources.tasks->registerBot(
-            {m_config.bot, m_config.account, "router", {}, m_config.routeModel, m_config.stateDir, 0, {}, 0});
+            {m_config.bot, m_config.account, "router", {}, m_config.routeModel, m_config.stateDir, 0, {}, 0, {}});
         writeState();
         // The roles of the worker bots come with the servers: the list of the missed messages waits for them.
         m_missedPending = true;

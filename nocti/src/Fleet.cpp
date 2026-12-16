@@ -10,6 +10,8 @@
 #include <cerrno>
 #include <chrono>
 #include <csignal>
+#include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <map>
 #include <memory>
@@ -21,6 +23,11 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/wait.h>
+#if defined(__linux__)
+#include <sys/prctl.h>
+#elif defined(__FreeBSD__)
+#include <sys/procctl.h>
+#endif
 #include <unistd.h>
 
 namespace Nocti {
@@ -150,6 +157,169 @@ std::optional<std::string> runCommand(const std::vector<std::string>& argv, int 
     if (late || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
         return std::nullopt;
     return text;
+}
+
+ProcessResult runProcess(const ProcessRequest& request)
+{
+    ProcessResult result;
+    if (request.argv.empty())
+        return result;
+    const std::string program = programPath(request.argv[0]);
+    if (Bots::underTest()) {
+        const std::string problem = Bots::sandboxProblem();
+        if (!problem.empty()
+            || (!Bots::programAllowedUnderTest(program) && !allowedForTests().contains(request.argv[0])))
+            Bots::refuseUnderTest("the command " + request.argv[0]
+                                  + (request.argv.size() > 1 ? " " + request.argv[1] : std::string())
+                                  + (problem.empty() ? std::string() : " (" + problem + ")"));
+    }
+    if (program.empty())
+        return result;
+    // The input is a file with no name, so that a long prompt never fills a pipe that nobody reads yet.
+    const char* folder = std::getenv("TMPDIR");
+    std::string name = std::string(folder && *folder ? folder : "/tmp") + "/nocti-input-XXXXXX";
+    // Close-on-exec from its start: no other program that this process starts gets the file of the prompt.
+    int inputFd = ::mkostemp(name.data(), O_CLOEXEC);
+    if (inputFd < 0 && folder && *folder) {
+        // TMPDIR can name a folder that is gone.
+        name = "/tmp/nocti-input-XXXXXX";
+        inputFd = ::mkostemp(name.data(), O_CLOEXEC);
+    }
+    if (inputFd < 0)
+        return result;
+    ::unlink(name.c_str());
+    bool written = true;
+    for (std::size_t done = 0; written && done < request.input.size();) {
+        const ssize_t count = ::write(inputFd, request.input.data() + done, request.input.size() - done);
+        if (count < 0 && errno == EINTR)
+            continue;
+        written = count > 0;
+        if (written)
+            done += std::size_t(count);
+    }
+    written = written && ::lseek(inputFd, 0, SEEK_SET) == 0;
+    int out[2];
+    // A second pipe says whether the program started: exec closes it, and a failure writes one byte.
+    int started[2];
+    if (!written || ::pipe2(out, O_CLOEXEC) != 0) {
+        ::close(inputFd);
+        return result;
+    }
+    if (::pipe2(started, O_CLOEXEC) != 0) {
+        ::close(out[0]);
+        ::close(out[1]);
+        ::close(inputFd);
+        return result;
+    }
+    std::vector<char*> args;
+    for (const auto& argument : request.argv)
+        args.push_back(const_cast<char*>(argument.c_str()));
+    args.push_back(nullptr);
+    std::vector<char*> environment;
+    for (const auto& entry : request.environment)
+        environment.push_back(const_cast<char*>(entry.c_str()));
+    environment.push_back(nullptr);
+    const pid_t self = ::getpid();
+    const pid_t child = ::fork();
+    if (child < 0) {
+        for (const int fd : {out[0], out[1], started[0], started[1]})
+            ::close(fd);
+        ::close(inputFd);
+        return result;
+    }
+    if (child == 0) {
+        // Only async-signal-safe calls from here: the bot has other threads.
+        ::setpgid(0, 0);
+        // The program does not outlive this process: it is in a group of its own, so a signal to the bot or
+        // to the terminal does not reach it, and its time limit is in the parent.
+#if defined(__linux__)
+        ::prctl(PR_SET_PDEATHSIG, SIGKILL);
+#elif defined(__FreeBSD__)
+        int deathSignal = SIGKILL;
+        ::procctl(P_PID, 0, PROC_PDEATHSIG_CTL, &deathSignal);
+#endif
+        if (::getppid() != self)
+            ::_exit(127);
+        sigset_t none;
+        sigemptyset(&none);
+        sigprocmask(SIG_SETMASK, &none, nullptr);
+        const int null = ::open("/dev/null", O_WRONLY);
+        if (null >= 0) {
+            ::dup2(null, STDERR_FILENO);
+            if (null > STDERR_FILENO)
+                ::close(null);
+        }
+        ::dup2(inputFd, STDIN_FILENO);
+        if (inputFd > STDERR_FILENO)
+            ::close(inputFd);
+        ::dup2(out[1], STDOUT_FILENO);
+        if (request.directory.empty() || ::chdir(request.directory.c_str()) == 0)
+            ::execve(program.c_str(), args.data(), environment.data());
+        const char failed = 1;
+        (void)!::write(started[1], &failed, 1);
+        ::_exit(127);
+    }
+    ::close(out[1]);
+    ::close(started[1]);
+    ::close(inputFd);
+    char failed = 0;
+    ssize_t got = 0;
+    while ((got = ::read(started[0], &failed, 1)) < 0 && errno == EINTR) { }
+    ::close(started[0]);
+    result.started = got == 0;
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(request.seconds);
+    while (result.started) {
+        const auto left =
+            std::chrono::duration_cast<std::chrono::milliseconds>(end - std::chrono::steady_clock::now()).count();
+        if (left <= 0 || (request.cancel && request.cancel->load())) {
+            result.late = true;
+            break;
+        }
+        // A short wait, so that a stop of the bot ends the program soon.
+        pollfd waiting{out[0], POLLIN, 0};
+        const int ready = ::poll(&waiting, 1, int(std::min<long long>(left, 200)));
+        if (ready < 0 && errno != EINTR) {
+            result.late = true;
+            break;
+        }
+        if (ready <= 0)
+            continue;
+        char buffer[4096];
+        const ssize_t count = ::read(out[0], buffer, sizeof buffer);
+        if (count < 0 && errno == EINTR)
+            continue;
+        if (count <= 0)
+            break;
+        if (result.output.size() < (1U << 20))
+            result.output.append(buffer, size_t(count));
+        else
+            result.truncated = true;
+    }
+    ::close(out[0]);
+    // The output ended. A program that closed it and stays gets the rest of its time, and no more.
+    int status = 0;
+    bool reaped = false;
+    while (result.started && !result.late) {
+        const pid_t done = ::waitpid(child, &status, WNOHANG);
+        if (done == child || (done < 0 && errno != EINTR)) {
+            reaped = done == child;
+            break;
+        }
+        if (std::chrono::steady_clock::now() >= end || (request.cancel && request.cancel->load())) {
+            result.late = true;
+            break;
+        }
+        ::poll(nullptr, 0, 20);
+    }
+    if (!reaped) {
+        // Also what the program started, by its process group. A program that did not start ended already.
+        if (::kill(-child, SIGKILL) != 0)
+            ::kill(child, SIGKILL);
+        while (::waitpid(child, &status, 0) < 0 && errno == EINTR) { }
+    }
+    if (result.started && !result.late && reaped && WIFEXITED(status))
+        result.status = WEXITSTATUS(status);
+    return result;
 }
 
 struct Fleet::Calls

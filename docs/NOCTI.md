@@ -59,7 +59,7 @@ Before a message reaches the session, the pre-harness checks it:
 | `discord_allowed()` | who the owner trusts and allowed, and until when, and the agents (`trust=agent`) with their weight |
 | `discord_freeze(channel, message, kind)` | ices the author of a message that tried what the session refuses (below) |
 | `discord_cancel(mark)` | takes back a post queued for its turn or held until the owner is home, before it goes; one that left already is an error saying how |
-| `task_open`, `task_claim`, `task_update`, `task_finish`, `task_report`, `task_ask` | the shared task list (see [The task list](#the-task-list)) |
+| `task_open`, `task_claim`, `task_update`, `task_finish`, `task_report`, `task_ask`, `task_goal` | the shared task list (see [The task list](#the-task-list)) |
 
 Only the owner's reaction on a draft counts. A draft Nocti cannot see answered through the gateway (a reconnect) is
 asked of Discord every 15 s while a tool waits on it.
@@ -292,6 +292,7 @@ bot's `source` is its ID.
 | `queued` | a queued post went at its turn, or failed | `mark`, `status` (`sent`, `failed`), `channel`, `message_id` |
 | `dm` | a stranger wrote to Nocti in DMs: their name, never their words | `author`, `author_id` |
 | `reaction` | a reaction on one of Nocti's own posts by the owner, someone he trusts or an agent (in the agent channels, within its weight); never the owner's check mark or cross that answers a draft or a permission card | `author`, `author_id`, `trust`, `heard`, `emoji`, `meaning` (`seen`, `agree`, `done`, `working`, `no`, `unclear`: 👀 👍 ✅ ⏳ ❌ ❓, or a drawn emoji that the persona's `reactions` name, or whose name holds the word, as `phee_thumbsup`), `message_id`, `channel`, `channel_kind` |
+| `verdict` | a verifier run of a task of the bot ended. The text has the count of the goals that are met, and each goal that is not met with its note. For `failed`, the text has the reason | `task`, `result` (`met`, `not met`, `failed`) |
 | `answer` | the owner answered a question that the bot asked with `task_ask`. The text has the task, the question and the answer | `task`, `question` (its number) |
 | `notice` | the pre-harness rejected a message; the owner trusted, untrusted, allowed or denied someone; an ice; a change of the mode, the approver or a tone, or one that ran out; held posts released | `user`, `user_id`, `rule`, `trust`, `ice`, `mode`, `until`, `approver`, `tone`, `channel`, `held` |
 | `error` | the gateway stopped for good; `/nocti` could not be registered | |
@@ -359,6 +360,7 @@ A session uses the list through these tools. They are the same for Claude Code a
 | `task_update(task, state, progress, prs, directory)` | sets the state (`working` or `review`), a short progress line, the pull requests or the directory of a task that the bot has |
 | `task_finish(task, result, reason)` | ends a task that the bot has as `done` or `failed` |
 | `task_report(task, text)` | keeps the report of a task that the bot has, 16000 bytes at most. A task has one report |
+| `task_goal(task, goals, verify)` | sets the goals of a task that the bot has: 1 to 10 goals of 500 bytes at most. New goals replace the goals that there are. `verify` is optional: `true` opts the task in to the verifier, and `false` takes it out |
 | `task_ask(task, question, options)` | asks the owner a question about a task that the bot has, and returns at once. A question has 2000 bytes at most. `options` is optional: 8 answers to choose from at most, each of 200 bytes at most |
 
 A bot that asks does not wait and does not guess. It goes on with the steps that need no answer. The owner answers
@@ -398,7 +400,9 @@ with the reason when it does not.
 | Command | What it does |
 | --- | --- |
 | `nocti tasks list [--all\|--active\|--today]` | lists the tasks, one to a line: the active ones (the default), all, or those that ended today |
-| `nocti tasks show T-N` | shows one task with its goals, questions, report and events |
+| `nocti tasks show T-N` | shows one task with its request, goals, verdicts, questions, report and events |
+| `nocti tasks goal T-N TEXT...` | adds one goal of 500 bytes at most to the task, which has 10 goals at most. A longer goal or an eleventh goal is an error. The options stand before the text. New goals have no verdict, so the verdicts of the other goals go too |
+| `nocti tasks verify T-N [on\|off]` | `on` opts the task in to the verifier, and `off` takes it out. With no word, it runs the verifier now and waits for it (see [The verifier](#the-verifier)) |
 | `nocti tasks add [--dir DIR] [--bot BOT] [--big\|--small] [--verify] REQUEST...` | opens a task. The options stand before the request: after its first word, every word is text |
 | `nocti tasks route T-N big\|small` | sets the size. An open task loses its bot, so that its route is decided again |
 | `nocti tasks give T-N BOT` | gives the task to a bot. It is open again, for that bot only |
@@ -429,6 +433,7 @@ list of items for a view, and `nocti status --json` has that list as `needs`.
 | `question` | an open question of a task that did not end | `question` (its number), `options`, `answer_argv` |
 | `slot` | a build slot that one run holds over 15 minutes | `slot` (its number), `key` |
 | `ask` | a call that a rule of the ask hook stopped (see [The ask rules](#the-ask-rules)) | `reason`, `command` (300 bytes at most), `session`, `call`, `directory` |
+| `verify` | a task with 3 verifier runs in a row with a goal not met (see [The verifier](#the-verifier)) | `streak`, `reason`, `request`, `not_met` (a list of `goal`, `text` and `note`) |
 
 Every item has `kind`, `bot`, `task` (such as `T-4`, or null), `text` (one line), `since` (a Unix time) and
 `actions`. An action has a `label` and an `argv`. The `argv` is the command line that does the action, as a list of
@@ -442,8 +447,25 @@ words for a start with no shell. Its first word is `nocti`.
 - The `task` of a `slot` item and of an `ask` item is the task that the bot has now.
 - An `ask` item has the `session` of its client and the `call` (the `tool_use_id` of the client, or an empty
   text). They name the same call in the view of the client's requests.
+- A `verify` item has one action, `["nocti", "tasks", "show", "T-4"]`. Its `text` and its `reason` name each
+  goal that is not met, with the note of the verifier.
 - A `slot` item and an `ask` item have no action. The owner frees a slot with `workspace/tools/run-slot --free N`,
   and answers a stopped call in the prompt of the client.
+
+### The card of a task
+
+`nocti tasks list --json`, `nocti tasks show T-N --json` and the tasks of `nocti status --json` give each task with
+these keys for a card of a view, besides the keys of the task:
+
+| Key | Value |
+| --- | --- |
+| `report_sent`, `report_at` | whether the task has a report, and when the bot wrote it (a Unix time, or 0) |
+| `goals_total`, `goals_met` | the count of the goals, and of those with the verdict `met`. After a failed check, the verdicts are those of the last run that gave a verdict, so read `verify_state` first |
+| `verify` | whether the task opted in to the verifier |
+| `verify_state` | the result of the last verifier run: `met`, `not met`, `failed` (the check gave no valid verdict), or an empty text before a run |
+| `verify_line` | one line for the card: `3/3 goals met · nocti did the work`, `check failed: REASON`, or an empty text before a run |
+| `verify_reason`, `verify_bot`, `verify_at`, `verify_run` | why a check failed, the bot whose account ran the last run, when it ended, and its name |
+| `not_met_streak`, `needs_owner` | the count of the runs in a row with a goal not met, and whether the task waits for the owner |
 
 ### `nocti status`
 
@@ -487,11 +509,111 @@ it stops a tool after 2 seconds, because Agent Fleet stops a command after 5 sec
 [The bots in Afterglow](AFTERGLOW.md) gives the rows, the package and the configuration of Afterglow.
 `dist/afterglow.config.sample.json` is a sample of that configuration.
 
+## The verifier
+
+The verifier is a second reader of a task. It checks each goal of the task against the work, and gives a verdict for
+each goal: `met` or `not met`. It is opt-in for each task: `nocti tasks add --verify`, `nocti tasks verify T-N on`,
+or `task_goal` with `verify`.
+
+A bot sets the goals with `task_goal` and writes its report with `task_report`. A task has one report, and a new
+text replaces it. Then the `nocti` process of that bot starts one verifier run, 5 seconds later or less. The result
+reaches the session of the bot as an event of the kind `verdict` (see [Events](#events)). A new report text, or new
+goals, start a new run, also when they come while a run goes on. A run writes no result when the goals changed
+since its start. `nocti tasks verify T-N` starts a run from a shell, with or without a report.
+
+The verifier is always Claude Code in print mode. One run is this command, in the directory of the task, with the
+prompt on its standard input:
+
+    claude --print --permission-mode dontAsk --strict-mcp-config --mcp-config '{"mcpServers":{}}' \
+        --tools Read,Grep,Glob,Bash \
+        --allowedTools Read Grep Glob 'Bash(git log*)' 'Bash(git diff*)' 'Bash(gh * view*)' 'Bash(gh * list*)' \
+        --setting-sources user --output-format text --no-session-persistence [--model MODEL]
+
+| Part | Why |
+| --- | --- |
+| `--strict-mcp-config` with a configuration that names no server | no MCP server and no connector of the account loads |
+| `--tools` | only these four built-in tools exist in the run |
+| `--permission-mode dontAsk` with `--allowedTools` | a call that the list does not allow is refused, with no prompt |
+| `--setting-sources user` | the settings of the checkout do not apply. The work can change those files, and an allow rule there would widen the list |
+| `CLAUDE_CONFIG_DIR` | the run uses the login of the bot that verifies |
+| `--model MODEL` | the model of the role `verifier` in `NOCTI_MODELS` of the bot that verifies. Without one, the default model of that account |
+
+The user settings, hooks and plugins of that configuration directory apply to the run. Keep its `settings.json`
+free of allow rules that are wider than the list above.
+
+The run gets the environment of the `nocti` process, without these variables:
+
+| Names | Whose |
+| --- | --- |
+| names that start with `CLAUDE` or `ANTHROPIC` | the session that started the `nocti` process |
+| names that start with `NOCTI_` or `DISCORD` | the bots |
+| names that start with `AFTERGLOW_` | Afterglow |
+| names that hold `TOKEN` | every program |
+
+`gh` then uses the login of its own configuration.
+
+The account of the run is never the account that did the work:
+
+| The task is of | The verifier runs on |
+| --- | --- |
+| a Claude bot | another Claude bot, with another `NOCTI_ACCOUNT` and another configuration directory |
+| an Antigravity bot, or no bot | a Claude bot |
+
+- Of more than one such bot, the one with the lower seven-day usage runs it. A bot with no reading comes last.
+- A bot that names its roles in `NOCTI_TASK_ROLES` without `verifier` runs none. A bot that names no roles can.
+- A bot in a cooldown runs none, and a bot with no `NOCTI_ACCOUNT` runs none.
+- A bot whose five-hour or seven-day usage is at the `usage-stop` setting of the list runs none.
+- The task of a Claude bot with no `NOCTI_ACCOUNT` gets no verifier, because no account can be told from its own.
+- The task list knows the configuration directory of a Claude bot from its last session. It is
+  `NOCTI_CLAUDE_CONFIG_DIR` of the bot's env file, else the `CLAUDE_CONFIG_DIR` of that session, else the default
+  directory of Claude Code. A bot that had no session since this version of `nocti` has no known directory, and
+  runs none.
+- When no bot can run it, the check fails with the reason.
+
+The verifier ends its answer with one JSON object. It has the mark of the run as `run`, and one entry for each
+goal:
+
+    {"run": "MARK", "goals": [{"goal": 1, "verdict": "met", "note": "the build log has no warning"},
+                              {"goal": 2, "verdict": "not met", "note": "no test covers the parser"}]}
+
+The mark is 16 random hexadecimal digits that `nocti` makes for each run. The prompt gives it after the report. So
+an object of this form that the report or a file holds is no verdict, also when the verifier repeats it.
+
+`nocti` reads the last such object of the output, so text around it does not matter. An object inside another
+object does not count. It also reads the exit status.
+A run counts only with the exit status 0 and one entry for each goal, each with `met` or `not met`. Every other run
+is a failed check, with its reason:
+
+- no bot can verify
+- the task has no directory
+- the run took more than 15 minutes, or did not start
+- the exit status is not 0
+- the output has no such JSON object with the mark of the run
+- the output is longer than a megabyte
+- a goal is missing, named two times or not of the task, or a verdict is another word
+
+A failed check is never `met`. It changes no verdict of a goal, and it does not count as a run with a goal not met.
+It starts no new run by itself. To start one, send a new report text or run `nocti tasks verify T-N`.
+
+A run that the end of the bot's session stops is no check. `nocti` writes nothing for it, and the next session of
+the bot starts the run again. The `claude` process of a run ends with the `nocti` process that started it.
+
+After three runs in a row with a goal not met, the task waits for the owner. It is a `verify` item of
+`nocti tasks needs`, with the goals that are not met and the notes of the verifier. A run with every goal met ends
+the row. New goals end it too, and so do `nocti tasks verify T-N off` and `nocti tasks give`, because the
+verdicts were of the work of the bot before. The verifier also checks the report of a
+task that its bot ended as `done`, so such a task can wait for the owner too.
+
+`nocti tasks verify T-N` prints the result, and `--json` prints `task`, `result` (`met`, `not met` or `failed`),
+`reason`, `verifier`, `run`, `met`, `total`, `not_met_streak` and `needs_owner`. Its exit status is 0 when every
+goal is met, and 1 when not.
+
 ## Usage, cooldowns and accounts
 
 Each bot has one AI account. `NOCTI_ACCOUNT` in its env file names the account, and the bot gives that name to the
 task list with each claim. `NOCTI_TASK_ROLES` names the roles that the bot takes (`lead`, `worker`, `reviewer`,
-`verifier`), and `NOCTI_MODELS` the model of each role, as `role=model`.
+`verifier`), and `NOCTI_MODELS` the model of each role, as `role=model`. The role `verifier` and its model are
+for the runs of [the verifier](#the-verifier) on the account of the bot.
 
 ### The usage file
 
@@ -539,7 +661,7 @@ for each bot, here Phee:
        {"mcpServers": {"phee": {"command": "/home/USER/.local/bin/nocti", "args": ["--bot", "phee"]}}}
 
    Write the full path of `nocti` in place of `/home/USER/.local/bin/nocti`.
-   The connectors of the account on claude.ai follow the login into every directory. Step 8 starts the session
+   The connectors of the account on claude.ai follow the login into every directory. Step 9 starts the session
    with `--strict-mcp-config`, so that it loads this file and nothing else.
 
 4. Write `~/.claude-phee/settings.json`. It names the bot for the build slots and the shared memory directory, and
@@ -574,7 +696,9 @@ for each bot, here Phee:
    each directory of the list. It names and skips a path that is not a directory.
 
 7. In `~/.config/phee/phee.env`, set `NOCTI_ACCOUNT` to the name of the account, such as `claude-2`.
-8. Start the bot's sessions with the directory and only its own server:
+8. In the same file, set `NOCTI_CLAUDE_CONFIG_DIR` to the absolute path of the directory. The verifier then runs
+   on this account for the tasks of the other bots.
+9. Start the bot's sessions with the directory and only its own server:
 
        CLAUDE_CONFIG_DIR=~/.claude-phee claude --mcp-config ~/.claude-phee/mcp.json \
            --dangerously-load-development-channels server:phee --strict-mcp-config
@@ -940,6 +1064,7 @@ portal shows no default install settings to save.
    | `NOCTI_TASK_ROLES` | none | the roles that the bot takes, separated by commas: `lead`, `worker`, `reviewer`, `verifier` |
    | `NOCTI_MODELS` | none | the model of each role, as `role=model` separated by commas |
    | `NOCTI_TASKS_DB` | `~/.local/state/nocti-shared/tasks.db` | the file of the shared task list, as an absolute path |
+   | `NOCTI_CLAUDE_CONFIG_DIR` | the `CLAUDE_CONFIG_DIR` of the session that starts the bot, else the default directory of Claude Code | the configuration directory of the bot's Claude Code sessions, as an absolute path. The verifier of another bot's task uses it to run on this bot's account (see [The verifier](#the-verifier)) |
    | `NOCTI_WORK_ROOT` | found from a task's directory | the folder that holds the repositories, as an absolute path |
    | `NOCTI_FLEET_REFRESH` | `1` | `0`: the bot does not run `aglow run agent-fleet refresh` after a write to the task list |
    | `NOCTI_ROUTE_BOTS` | none (needed for a router) | the bots that a router gives tasks to, as `bot:user:agent` separated by commas: the id of the bot, the user id of its Discord account, and `claude` or `agy` |

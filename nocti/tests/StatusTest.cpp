@@ -77,8 +77,8 @@ TEST(Status, GathersTheBotsTasksSlotsWaitsSessionsAndNotices)
     TaskList list(dir.file("tasks.db"), [] {
         return Now - 50;
     });
-    list.registerBot({"nocti", "claude-1", "claude", "worker", "", dir.dir("state/nocti"), 0, {}, 0});
-    list.registerBot({"phee", "claude-2", "claude", "", "", dir.dir("state/phee"), 0, {}, 0});
+    list.registerBot({"nocti", "claude-1", "claude", "worker", "", dir.dir("state/nocti"), 0, {}, 0, {}});
+    list.registerBot({"phee", "claude-2", "claude", "", "", dir.dir("state/phee"), 0, {}, 0, {}});
     list.setCooldown("phee", Now + 3600, "a rate limit");
     list.add({"check the OBS rebuild of 3.6.2", "/pw/workspace", "", "", "", {}, "cli", "", false});
     list.add({"a task that waits", "", "", "", "", {}, "cli", "", false});

@@ -43,6 +43,11 @@ struct Task
     bool verify = false; ///< the verifier checks its goals
     int notMetStreak = 0; ///< verifier runs in a row with a goal not met
     bool needsOwner = false; ///< it waits for the owner
+    std::string verifyRun; ///< the name of the last verifier run
+    std::string verifyState; ///< of the last run: met, not met, failed (no valid verdict), or empty before a run
+    std::string verifyReason; ///< for failed: why the check gave no verdict
+    std::string verifyBot; ///< the bot whose account ran the last run
+    std::int64_t verifyAt = 0; ///< when the last run ended
     std::int64_t created = 0;
     std::int64_t updated = 0;
     std::int64_t claimed = 0;
@@ -68,6 +73,9 @@ struct BotRow
     std::int64_t cooldownUntil = 0;
     std::string cooldownReason;
     std::int64_t seen = 0; ///< when a session of it last started
+    /// The configuration directory of its Claude Code sessions, for a verifier run on its account. It is a
+    /// path, or `default` for the default directory of Claude Code. Empty when no session recorded it yet.
+    std::string configDir;
 };
 
 struct Question
@@ -112,6 +120,14 @@ struct Goal
     std::string text;
     std::string verdict; ///< met, not met, or empty before a verifier run
     std::string note;
+};
+
+/// What a verifier run read at its start. The list takes the result of the run only when the task still has
+/// these goals and still opts in. So a run never gives the goals of another set a verdict.
+struct RunBasis
+{
+    std::vector<std::string> goals; ///< the texts of the goals, by position
+    std::int64_t reportAt = 0; ///< Report::updated of the report that it read. 0 with no report.
 };
 
 struct Report
@@ -251,14 +267,39 @@ public:
     void markDelivered(std::int64_t question);
 
     // Goals, the report and the verifier's verdicts.
-    void setGoals(std::int64_t id, const std::vector<std::string>& goals);
+    /// With @p verify, the task also opts in to the verifier or leaves it (setVerify), in the same transaction.
+    void setGoals(std::int64_t id, const std::vector<std::string>& goals, std::optional<bool> verify = {});
     std::vector<Goal> goals(std::int64_t id);
     void setReport(std::int64_t id, const std::string& bot, const std::string& text);
     std::optional<Report> report(std::int64_t id);
     /// One verifier run, named @p run: a verdict (met or not met) and a note for each goal, by position. Counts
     /// the runs in a row with a goal not met, and at NotMetAsk of them the task waits for the owner. The same
     /// @p run again changes nothing. Returns the task.
-    Task setVerdicts(std::int64_t id, const std::string& run, const std::vector<Goal>& verdicts);
+    /// @p verifier is the bot whose account ran it. With @p basis, the run writes nothing when the goals changed
+    /// since it read them, or when the task left the verifier. The task then comes back as it is, with another
+    /// Task::verifyRun than @p run.
+    Task setVerdicts(std::int64_t id, const std::string& run, const std::vector<Goal>& verdicts,
+                     const std::string& verifier = {}, const RunBasis* basis = nullptr);
+    /// The run @p run gave no valid verdict, for @p reason: a failed check. It is never `met`: the verdicts of the
+    /// goals and the count of the runs in a row stay as they are. The same @p run again changes nothing.
+    /// @p basis as for setVerdicts.
+    Task failVerification(std::int64_t id, const std::string& run, const std::string& reason,
+                          const std::string& verifier = {}, const RunBasis* basis = nullptr);
+    /// Whether the verifier checks the goals of the task (opt-in). A repeat changes nothing.
+    Task setVerify(std::int64_t id, bool verify);
+    /// The name of the verifier run that checks @p report: one run for each report text.
+    static std::string runOf(const Report& report);
+    /// The tasks of @p bot that the verifier must check now. Such a task opted in, has goals and a report, and
+    /// did not fail. Its report is newer than the report that the last run read. New goals make the report due
+    /// again.
+    std::vector<Task> verifyDue(const std::string& bot);
+    /// The tasks that wait for the owner because NotMetAsk verifier runs in a row had a goal not met. A task
+    /// that is done counts too, because the verifier also checks the report of a task that its bot ended.
+    std::vector<Task> notMetTasks();
+    /// The tasks of @p bot whose last verifier run its session did not hear of yet.
+    std::vector<Task> pendingVerdicts(const std::string& bot);
+    /// The session heard of the run @p run of the task. A newer run stays to be told.
+    void markVerdictTold(std::int64_t id, const std::string& run);
     /// The count of verifier runs in a row with a goal not met at which a task waits for the owner.
     static constexpr int NotMetAsk = 3;
 
@@ -313,6 +354,12 @@ private:
     void exec(const char* sql);
     void log(std::int64_t task, const std::string& bot, const std::string& kind, const std::string& detail);
     Task require(std::int64_t id);
+    /// Adds @p column to @p table when the table does not have it. Inside the transaction of a migration.
+    void addColumn(const std::string& table, const std::string& column, const std::string& definition);
+    /// Whether a run that read @p basis may still write its result to the task @p id. Inside a transaction.
+    bool basisHolds(std::int64_t id, const RunBasis& basis);
+    /// The change of setVerify, with its line of the event log. Inside a transaction.
+    void writeVerify(std::int64_t id, bool verify);
     /// answerQuestion(). With @p oldest and no @p question, the oldest of more than one open question.
     AnswerOutcome answerIn(std::int64_t id, const std::string& text, std::int64_t question, bool oldest);
     /// Closes the notices that say why the task @p id waits. Inside the transaction of the change.

@@ -15,6 +15,7 @@
 #include "Time.h"
 #include "Usage.h"
 
+#include <algorithm>
 #include <charconv>
 #include <cstdlib>
 #include <ctime>
@@ -122,7 +123,7 @@ std::string taskLine(const Task& task)
 
 Json fullTask(TaskList& list, const Task& task)
 {
-    Json out = toJson(task);
+    Json out = taskCard(list, task);
     out["goals"] = Json::array();
     for (const auto& goal : list.goals(task.id))
         out["goals"].push_back(toJson(goal));
@@ -169,8 +170,20 @@ std::string taskText(const Json& task)
         out += "Goals:\n";
         for (const auto& goal : task["goals"]) {
             const std::string verdict = goal["verdict"].get<std::string>();
-            out += std::format("  {}. {}{}\n", goal["position"].get<int>(), goal["text"].get<std::string>(),
-                               verdict.empty() ? "" : " [" + verdict + "]");
+            const std::string note = goal["note"].get<std::string>();
+            out += std::format("  {}. {}{}{}\n", goal["position"].get<int>(), goal["text"].get<std::string>(),
+                               verdict.empty() ? "" : " [" + verdict + "]", note.empty() ? "" : ": " + note);
+        }
+    }
+    if (task["verify"].get<bool>() || !task["verify_state"].get<std::string>().empty()) {
+        out += std::format("Verifier: {}\n", task["verify"].get<bool>() ? "on" : "off");
+        if (const std::string line = task["verify_line"].get<std::string>(); !line.empty()) {
+            out += std::format("Verdict: {}", line);
+            if (!task["verify_bot"].get<std::string>().empty())
+                out += std::format(", checked on the account of {}", task["verify_bot"].get<std::string>());
+            out += std::format(" at {}\n", clockText(task["verify_at"].get<std::int64_t>()));
+            if (const int streak = task["not_met_streak"].get<int>(); streak > 0)
+                out += std::format("  {} {} in a row with a goal not met\n", streak, streak == 1 ? "run" : "runs");
         }
     }
     for (const auto& question : task["questions"]) {
@@ -236,15 +249,16 @@ void tellFleet(const CliEnv& env)
 
 int tasksMode(const std::vector<std::string>& args, std::ostream& out, const CliEnv& env, std::int64_t now)
 {
-    // The options of `add` and `answer` stand before the text: after its first word, all is text.
+    // The options of `add`, `answer` and `goal` stand before the text: after its first word, all is text.
     const Arguments arguments(args, 1, {"--json", "--all", "--active", "--today", "--big", "--small", "--verify"},
-                              {"--db", "--dir", "--bot", "--question"}, {{"add", 2}, {"answer", 3}});
+                              {"--db", "--dir", "--bot", "--question"}, {{"add", 2}, {"answer", 3}, {"goal", 3}});
     const bool json = arguments.has("--json");
     const std::string verb = arguments.words.empty() ? "list" : arguments.words[0];
-    static const std::set<std::string> verbs = {"list",   "show",   "add", "route", "give",
-                                                "cancel", "answer", "set", "needs"};
+    static const std::set<std::string> verbs = {"list",   "show", "add",   "route", "give",  "cancel",
+                                                "answer", "set",  "needs", "goal",  "verify"};
     if (!verbs.contains(verb))
-        throw UsageError(std::format("\"{}\" is not list, show, add, route, give, cancel, answer, set or needs", verb));
+        throw UsageError(std::format(
+            "\"{}\" is not list, show, add, route, give, cancel, answer, set, needs, goal or verify", verb));
     if (arguments.has("--question") && verb != "answer")
         throw UsageError("--question is an option of answer");
     TaskList list(dbPath(arguments), env.now);
@@ -260,7 +274,7 @@ int tasksMode(const std::vector<std::string>& args, std::ostream& out, const Cli
         if (json) {
             Json rows = Json::array();
             for (const auto& task : tasks)
-                rows.push_back(toJson(task));
+                rows.push_back(taskCard(list, task));
             out << rows.dump(2) << "\n";
         } else if (tasks.empty()) {
             out << "no tasks\n";
@@ -348,6 +362,65 @@ int tasksMode(const std::vector<std::string>& args, std::ostream& out, const Cli
             out << outcome.reason << "\n";
         if (outcome.result != "answered")
             return 0;
+    } else if (verb == "goal") {
+        const std::int64_t id = taskId(arguments, 1);
+        const std::string text = joined(arguments.words, 2);
+        if (text.empty())
+            throw UsageError("goal needs the text of the goal");
+        if (text.size() > 500)
+            throw UsageError("a goal has 500 bytes at most");
+        // One more goal. New goals have no verdict, so the verdicts of the others go too.
+        std::vector<std::string> goals;
+        for (const auto& goal : list.goals(id))
+            goals.push_back(goal.text);
+        if (goals.size() >= 10)
+            throw TaskError(std::format("T-{} has 10 goals already", id));
+        if (std::find(goals.begin(), goals.end(), text) == goals.end())
+            goals.push_back(text);
+        list.setGoals(id, goals);
+        const auto task = list.get(id);
+        if (!task)
+            throw TaskError(std::format("T-{} is not in the task list", id));
+        if (json)
+            out << fullTask(list, *task).dump(2) << "\n";
+        else
+            out << std::format("T-{}: {} {}\n", id, goals.size(), goals.size() == 1 ? "goal" : "goals");
+    } else if (verb == "verify") {
+        const std::int64_t id = taskId(arguments, 1);
+        if (arguments.words.size() > 3
+            || (arguments.words.size() == 3 && arguments.words[2] != "on" && arguments.words[2] != "off"))
+            throw UsageError("verify takes a task, then on or off, or nothing to run the verifier now");
+        if (arguments.words.size() == 3) {
+            show(list.setVerify(id, arguments.words[2] == "on"));
+        } else {
+            // One run now, in this process: the command waits for it. Its name has the time and a random
+            // part, so each call is a new run, also two in one second.
+            VerifierSources sources = env.verifier;
+            if (!sources.now)
+                sources.now = now;
+            const VerifyOutcome outcome =
+                runVerifier(list, id, std::format("manual-{}-{}", now, verifierToken()), sources);
+            if (json)
+                out << Json{{"task", std::format("T-{}", id)},
+                            {"result", outcome.result},
+                            {"reason", outcome.reason},
+                            {"verifier", outcome.verifier},
+                            {"run", outcome.run},
+                            {"met", outcome.met},
+                            {"total", outcome.total},
+                            {"not_met_streak", outcome.task.notMetStreak},
+                            {"needs_owner", outcome.task.needsOwner}}
+                           .dump(2)
+                    << "\n";
+            else if (outcome.result == "failed" || outcome.result == "stopped")
+                out << std::format("T-{}: the check failed: {}\n", id, outcome.reason);
+            else
+                out << std::format("T-{}: {} of {} goals met, checked on the account of {}{}\n", id, outcome.met,
+                                   outcome.total, outcome.verifier,
+                                   outcome.reason.empty() ? "" : "\nNot met: " + outcome.reason);
+            tellFleet(env);
+            return outcome.result == "met" ? 0 : 1;
+        }
     } else if (verb == "set") {
         if (arguments.words.size() > 3)
             throw UsageError("set takes a key and a value");

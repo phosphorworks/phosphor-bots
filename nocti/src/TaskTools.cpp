@@ -81,6 +81,13 @@ TaskTools::TaskTools(Options options, std::function<std::shared_ptr<TaskList>()>
 {
 }
 
+TaskTools::~TaskTools()
+{
+    m_stopVerifier = true;
+    if (m_verifier.joinable())
+        m_verifier.join();
+}
+
 TaskList& TaskTools::list()
 {
     const std::lock_guard lock(m_mutex);
@@ -235,7 +242,17 @@ Json TaskTools::report(const Json& arguments)
     const std::int64_t id = taskOf(arguments);
     list().setReport(id, m_options.bot, text);
     wrote();
-    return {{"task", std::format("T-{}", id)}, {"report", "kept"}};
+    Json answer = {{"task", std::format("T-{}", id)}, {"report", "kept"}};
+    if (const auto task = list().get(id); task && task->verify && !list().goals(id).empty()) {
+        bool due = false;
+        for (const auto& one : list().verifyDue(m_options.bot))
+            due = due || one.id == id;
+        answer["next"] = due ? "The verifier checks the goals against the work. Its result comes as an event of the "
+                               "kind verdict. A new check needs a new report text."
+                             : "The verifier checked this report text already, so no new check starts. A new check "
+                               "needs a new report text.";
+    }
+    return answer;
 }
 
 Json TaskTools::ask(const Json& arguments)
@@ -267,6 +284,131 @@ Json TaskTools::ask(const Json& arguments)
             {"next",
              "Do not wait for the answer. Go on with the steps that do not need it. The answer comes as "
              "an event of the kind answer with this task and question."}};
+}
+
+Json TaskTools::goal(const Json& arguments)
+{
+    const auto it = arguments.find("goals");
+    if (it == arguments.end() || !it->is_array() || it->empty())
+        throw ToolError("goals is needed: a list of what must be true when the task is done");
+    if (it->size() > MaxGoals)
+        throw ToolError(std::format("a task has {} goals at most", MaxGoals));
+    std::vector<std::string> goals;
+    for (const auto& one : *it) {
+        if (!one.is_string() || one.get<std::string>().empty() || one.get<std::string>().size() > GoalBytes)
+            throw ToolError(std::format("a goal is a text of 1 to {} bytes", GoalBytes));
+        goals.push_back(one.get<std::string>());
+    }
+    const auto verify = arguments.find("verify");
+    if (verify != arguments.end() && !verify->is_null() && !verify->is_boolean())
+        throw ToolError("verify is true or false");
+    const std::int64_t id = taskOf(arguments);
+    const auto task = list().get(id);
+    if (!task)
+        throw ToolError(std::format("T-{} is not in the task list", id));
+    if (task->bot != m_options.bot || task->state == "open" || !task->active())
+        throw ToolError(std::format("{} does not have {}", m_options.bot, task->name()));
+    list().setGoals(id, goals,
+                    verify != arguments.end() && verify->is_boolean() ? std::optional<bool>(verify->get<bool>())
+                                                                      : std::nullopt);
+    wrote();
+    return {{"task", task->name()}, {"goals", goals.size()}, {"verify", list().get(id)->verify}};
+}
+
+bool TaskTools::startVerifier()
+{
+    if (!m_options.verifier || m_verifying.load() || m_stopVerifier.load())
+        return false;
+    std::vector<Task> due;
+    try {
+        due = list().verifyDue(m_options.bot);
+    } catch (const std::exception&) {
+        return false; // deliverAnswers logs a list that cannot open
+    }
+    if (due.empty())
+        return false;
+    if (m_verifier.joinable())
+        m_verifier.join();
+    const std::int64_t id = due.front().id;
+    m_verifying = true;
+    try {
+        m_verifier = std::thread([this, id] {
+            runDueVerifier(id);
+        });
+    } catch (const std::exception& problem) {
+        // No thread now: the next tick tries again.
+        m_verifying = false;
+        Bots::Log::info(m_options.bot, "the verifier of T-{} did not start: {}", id, problem.what());
+        return false;
+    }
+    return true;
+}
+
+void TaskTools::runDueVerifier(std::int64_t id)
+{
+    try {
+        // The report can change between the tick and here: the run has the name of the report that it reads.
+        const auto report = list().report(id);
+        if (report) {
+            VerifierSources sources = *m_options.verifier;
+            sources.cancel = &m_stopVerifier;
+            const VerifyOutcome outcome = runVerifier(list(), id, TaskList::runOf(*report), sources);
+            // What ran, never what was said: the reason of a failed check names no text of the task.
+            Bots::Log::info(m_options.bot, "the verifier of T-{}: {}{}", id, outcome.result,
+                            outcome.result == "failed" ? " (" + outcome.reason + ")" : std::string());
+            if (outcome.result != "stopped")
+                wrote();
+        }
+    } catch (const std::exception& problem) {
+        Bots::Log::info(m_options.bot, "the verifier of T-{} did not run: {}", id, problem.what());
+    }
+    m_verifying = false;
+}
+
+void TaskTools::joinVerifier()
+{
+    if (m_verifier.joinable())
+        m_verifier.join();
+}
+
+int TaskTools::deliverVerdicts(const Tell& tell)
+{
+    if (!tell)
+        return 0;
+    try {
+        int count = 0;
+        for (const auto& task : list().pendingVerdicts(m_options.bot)) {
+            const auto goals = list().goals(task.id);
+            int met = 0;
+            std::string notMet;
+            for (const auto& goal : goals) {
+                if (goal.verdict == "met")
+                    ++met;
+                else if (goal.verdict == "not met")
+                    notMet += std::format("{}goal {}{}", notMet.empty() ? "" : ", ", goal.position,
+                                          goal.note.empty() ? "" : " (" + goal.note + ")");
+            }
+            std::string text;
+            if (task.verifyState == "failed") {
+                text = std::format("The verifier could not check {}: {}. No goal counts as met.", task.name(),
+                                   task.verifyReason);
+            } else {
+                text = std::format("The verifier checked {}: {} of {} goals are met.", task.name(), met, goals.size());
+                if (!notMet.empty())
+                    text +=
+                        std::format(" Not met: {}. Correct the work, then send a new report with task_report.", notMet);
+                if (task.notMetStreak >= TaskList::NotMetAsk)
+                    text += std::format(" This is run {} in a row with a goal not met: the task waits for the owner.",
+                                        task.notMetStreak);
+            }
+            tell(text, {{"kind", "verdict"}, {"task", task.name()}, {"result", task.verifyState}});
+            list().markVerdictTold(task.id, task.verifyRun);
+            ++count;
+        }
+        return count;
+    } catch (const std::exception&) {
+        return 0; // deliverAnswers logs a list that cannot open
+    }
 }
 
 int TaskTools::deliverAnswers(const Tell& tell)
@@ -369,6 +511,24 @@ void TaskTools::registerTools(McpServer& mcp)
                   {"properties", {{"task", task}, {"text", {{"type", "string"}}}}},
                   {"required", {"task", "text"}}},
                  wrap(&TaskTools::report)});
+    mcp.addTool(
+        {"task_goal",
+         "Sets the goals of a task this bot has. A goal says what must be true when the task is done, in one "
+         "sentence that a reader can check against the work. New goals replace the goals that there are. With verify "
+         "true, a verifier on another account checks each goal after task_report, and its result comes as an "
+         "event of the kind verdict.",
+         {{"type", "object"},
+          {"properties",
+           {{"task", task},
+            {"goals",
+             {{"type", "array"},
+              {"items", {{"type", "string"}}},
+              {"description", "1 to 10 goals, each of 500 bytes at most"}}},
+            {"verify",
+             {{"type", "boolean"},
+              {"description", "true: the verifier checks the goals. false: it does not. Leave it out to keep it"}}}}},
+          {"required", {"task", "goals"}}},
+         wrap(&TaskTools::goal)});
     mcp.addTool(
         {"task_ask",
          "Asks the owner a question about a task this bot has, and returns at once. The question shows in the "

@@ -31,7 +31,7 @@ struct World : TestDir
             return clock;
         })
     {
-        list.registerBot({"nocti", "claude-1", "claude", "", "", "", 0, {}, 0});
+        list.registerBot({"nocti", "claude-1", "claude", "", "", "", 0, {}, 0, {}});
     }
     CommandRunner runner()
     {

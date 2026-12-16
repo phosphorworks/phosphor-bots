@@ -311,6 +311,12 @@ Row botCard(const FleetFacts& facts, const Json& bot)
             notes.push_back("waits for you");
         if (facts.reports.contains(fieldText(task, "id")))
             notes.push_back("report sent");
+        // The last verifier run: the count of the goals that are met, or that the check failed.
+        if (const std::string verdict = fieldText(task, "verify_state"); verdict == "failed")
+            notes.push_back("check failed");
+        else if (!verdict.empty())
+            notes.push_back(
+                std::format("{}/{} goals met", fieldNumber(task, "goals_met"), fieldNumber(task, "goals_total")));
         notes.push_back(fieldText(task, "progress"));
     }
     row.lines.push_back(joined(notes, " · "));
@@ -392,15 +398,33 @@ std::string checksText(const Json& pr)
 void tasksThatWait(const FleetFacts& facts, std::vector<Row>& rows)
 {
     const Json& tasks = part(facts.status, "tasks");
-    if (!tasks.is_array())
-        return;
-    // The tasks that have the row of a question (ownerItems), from the same items as those rows.
+    // The tasks that have the row of a question (ownerItems), from the same items as those rows. And the
+    // item of each task that waits after verifier runs with a goal not met: the goals, with the notes.
     std::set<std::string> asked;
+    std::map<std::string, Json> notMet;
     if (const Json& items = part(facts.status, "needs"); items.is_array())
-        for (const auto& item : items)
+        for (const auto& item : items) {
             if (fieldText(item, "kind") == "question")
                 asked.insert(fieldText(item, "task"));
+            else if (fieldText(item, "kind") == "verify")
+                notMet[fieldText(item, "task")] = item;
+        }
+    // One row for each such task, also for a task that its bot ended as done: that one is not among the
+    // active tasks, and the verifier still checks its report.
+    for (const auto& [id, item] : notMet) {
+        Row row;
+        row.title = id + " waits for you";
+        row.state = "blocked";
+        row.lines = {cleanText(fieldText(item, "request"), 200), cleanText(fieldText(item, "text"), 200)};
+        row.varName = "agent_x_task";
+        row.varValue = id;
+        rows.push_back(std::move(row));
+    }
+    if (!tasks.is_array())
+        return;
     for (const auto& task : tasks) {
+        if (notMet.contains(fieldText(task, "id")))
+            continue;
         // A task waits for the owner for a question, or after verifier runs with a goal not met. One that
         // waits only for its question has the row of the question.
         const bool verifier = fieldNumber(task, "not_met_streak") >= TaskList::NotMetAsk;
@@ -410,6 +434,41 @@ void tasksThatWait(const FleetFacts& facts, std::vector<Row>& rows)
         row.title = fieldText(task, "id") + " waits for you";
         row.state = "blocked";
         row.lines = {cleanText(fieldText(task, "request"), 200), fieldText(task, "reason")};
+        row.varName = "agent_x_task";
+        row.varValue = fieldText(task, "id");
+        rows.push_back(std::move(row));
+    }
+}
+
+/// The last verifier run of an active task, when it needs no work of the bot: every goal is met ("3/3 goals
+/// met · nocti did the work"), or the check failed with its reason. A run with a goal not met is the bot's to
+/// correct, and after three in a row the task waits for the owner (tasksThatWait).
+void verifierChecks(const FleetFacts& facts, std::vector<Row>& rows)
+{
+    const Json& tasks = part(facts.status, "tasks");
+    if (!tasks.is_array())
+        return;
+    // A task that waits for the owner after its runs has its row already (tasksThatWait).
+    std::set<std::string> waits;
+    if (const Json& items = part(facts.status, "needs"); items.is_array())
+        for (const auto& item : items)
+            if (fieldText(item, "kind") == "verify")
+                waits.insert(fieldText(item, "task"));
+    for (const auto& task : tasks) {
+        const std::string state = fieldText(task, "verify_state");
+        if ((state != "met" && state != "failed") || fieldText(task, "state") == "open"
+            || waits.contains(fieldText(task, "id")))
+            continue;
+        Row row;
+        row.title = std::format("{}: {}", fieldText(task, "id"), cleanText(fieldText(task, "verify_line"), 100));
+        row.state = state == "met" ? "done" : "error";
+        row.lines = {
+            cleanText(fieldText(task, "request"), 200),
+            joined({"verifier",
+                    fieldText(task, "verify_bot").empty() ? std::string()
+                                                          : "on the account of " + fieldText(task, "verify_bot"),
+                    clockText(fieldNumber(task, "verify_at"))},
+                   " · ")};
         row.varName = "agent_x_task";
         row.varValue = fieldText(task, "id");
         rows.push_back(std::move(row));
@@ -630,6 +689,11 @@ Json boardTab(const FleetFacts& facts)
                 add(std::format("{:<6} asks: {}", "", cleanText(question->second, 160)), "blocked");
             if (facts.reports.contains(id))
                 add(std::format("{:<6} report sent", ""), "done");
+            if (const std::string line = fieldText(task, "verify_line"); !line.empty())
+                add(std::format("{:<6} verifier: {}", "", cleanText(line, 160)),
+                    fieldText(task, "verify_state") == "met"          ? "done"
+                        : fieldText(task, "verify_state") == "failed" ? "error"
+                                                                      : "blocked");
         }
     return {{"label", std::format("Board {}", count)},
             {"header", std::format("{:<6} {:<8} {:<10} {}", "Task", "State", "Bot", "Request")},
@@ -869,7 +933,8 @@ std::vector<Row> topbarRows(const FleetFacts& facts)
 
 const std::vector<RowSource>& needsSources()
 {
-    static const std::vector<RowSource> sources = {tasksThatWait, ownerItems, tasksThatStayOpen, pullResults, notices};
+    static const std::vector<RowSource> sources = {tasksThatWait,     ownerItems,  verifierChecks,
+                                                   tasksThatStayOpen, pullResults, notices};
     return sources;
 }
 
