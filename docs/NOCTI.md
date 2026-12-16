@@ -404,6 +404,9 @@ recorded for the bot. A line with `▲` is a warning, and the check still passes
 | `ACCOUNT 7d at 88%, stop at 95%` | a usage window of the bot is at 80% or more |
 | `ID cools down until HH:MM` | the bot is in a cooldown |
 
+`--color` adds the colors of a terminal: a green `✓`, a yellow `▲`, a muted last line, or a red reason. The text
+stays the same.
+
 ### `nocti tasks`
 
 `nocti tasks` reads and changes the list from a shell. It reads no env file and needs no bot.
@@ -411,7 +414,7 @@ recorded for the bot. A line with `▲` is a warning, and the check still passes
 | Command | What it does |
 | --- | --- |
 | `nocti tasks list [--all\|--active\|--today]` | lists the tasks, one to a line: the active ones (the default), all, or those that ended today |
-| `nocti tasks show T-N` | shows one task with its request, goals, verdicts, questions, report and events |
+| `nocti tasks show T-N [--width N] [--color]` | shows one task with its request, goals, verdicts, questions, report and events (see below) |
 | `nocti tasks goal T-N TEXT...` | adds one goal of 500 bytes at most to the task, which has 10 goals at most. A longer goal or an eleventh goal is an error. The options stand before the text. New goals have no verdict, so the verdicts of the other goals go too |
 | `nocti tasks verify T-N [on\|off]` | `on` opts the task in to the verifier, and `off` takes it out. With no word, it runs the verifier now and waits for it (see [The verifier](#the-verifier)) |
 | `nocti tasks add [--dir DIR] [--bot BOT] [--big\|--small] [--verify] REQUEST...` | opens a task. The options stand before the request: after its first word, every word is text |
@@ -424,6 +427,13 @@ recorded for the bot. A line with `▲` is a warning, and the check still passes
 
 `--json` prints JSON in place of text, and `--db FILE` names another list. Give both before the text of `add` and
 `answer`.
+
+`nocti tasks show` takes two options for a pager such as `less -R`:
+
+| Option | Effect |
+| --- | --- |
+| `--width N` | The width of the terminal, 20 to 1000 cells. At 88 cells or more, the goals and the verifier stand in a right column beside the fields and the events. Each column wraps its text inside its half of the width, less a gap of 4 cells. Below 88 cells, the text is the same as without the option |
+| `--color` | Adds the colors of a terminal: muted labels, the task ID in bold, the state and each verdict in its color. A control character in the text of the task prints as a space |
 
 With `--json`, `nocti tasks answer` prints `task`, `result`, `reason` and `question`. The `result` is `answered`,
 `repeat` or `gone`, and `question` is null for `gone`.
@@ -871,7 +881,7 @@ A merge does not ask: `gh pr merge` and `tools/pr-wait --merge` match no rule.
   nothing of the answer of the hook.
 
 `nocti config ID` prints what the list and the rule table say of one bot. `--rules FILE` reads the rules of the
-bot's hook, as for `nocti ask-hook`. `--db FILE` names another list.
+bot's hook, as for `nocti ask-hook`. `--db FILE` names another list. `--color` shows the labels muted.
 
 | Field | What it shows |
 | --- | --- |

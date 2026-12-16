@@ -475,6 +475,105 @@ TEST(Cli, CheckWithABotReadsItsConfigurationDirectoryAndItsUsage)
     EXPECT_TRUE(run.out.ends_with("aster is no bot of the task list\n")) << run.out;
 }
 
+namespace {
+
+/// The cells of @p line in a terminal: each UTF-8 character one cell (the text of these tests has no wide one).
+std::size_t cellsOf(const std::string& line)
+{
+    std::size_t cells = 0;
+    for (const char c : line)
+        cells += (static_cast<unsigned char>(c) & 0xC0) != 0x80;
+    return cells;
+}
+
+std::vector<std::string> linesOf(const std::string& text)
+{
+    std::vector<std::string> lines;
+    std::size_t start = 0;
+    for (std::size_t end = text.find('\n'); end != std::string::npos; end = text.find('\n', start)) {
+        lines.push_back(text.substr(start, end - start));
+        start = end + 1;
+    }
+    return lines;
+}
+
+} // namespace
+
+TEST(Cli, ShowPutsTheGoalsBesideTheFieldsInAWideTerminal)
+{
+    Shell shell;
+    shell.run({"tasks", "add",     "--verify", "--small", "check", "the", "rebuild", "of",
+               "the",   "example", "package,", "and",     "fail",  "the", "job",     "when",
+               "the",   "rebuild", "fails",    "on",      "any",   "of",  "its",     "targets"});
+    shell.run({"tasks", "goal", "T-1", "the job fails when the rebuild fails"});
+    shell.run({"tasks", "goal", "T-1", "a green rebuild still passes"});
+    const std::string narrow = shell.run({"tasks", "show", "T-1"}).out;
+    // Below 88 cells, the text is the one of no width.
+    EXPECT_EQ(shell.run({"tasks", "show", "T-1", "--width", "80"}).out, narrow);
+    EXPECT_NE(narrow.find("\ngoals      verifier: on for this task\n"), std::string::npos) << narrow;
+
+    const std::string wide = shell.run({"tasks", "show", "T-1", "--width", "100"}).out;
+    const auto lines = linesOf(wide);
+    ASSERT_FALSE(lines.empty());
+    for (const auto& line : lines)
+        EXPECT_LE(cellsOf(line), 100U) << line;
+    // The first line has the task at the left and the goals at the right, at cell 52 (48 cells and the gap).
+    EXPECT_TRUE(lines[0].starts_with("task       T-1  open")) << wide;
+    const std::size_t goals = lines[0].find("goals      verifier: on for this task");
+    ASSERT_NE(goals, std::string::npos) << wide;
+    EXPECT_EQ(cellsOf(lines[0].substr(0, goals)), 52U);
+    // The request wraps under its value, inside the left column.
+    EXPECT_TRUE(lines[1].starts_with("request    check the rebuild")) << wide;
+    EXPECT_TRUE(lines[2].starts_with("           ")) << wide;
+    EXPECT_NE(wide.find("  open     the job fails when the rebuild fails"), std::string::npos) << wide;
+    EXPECT_EQ(wide.find('\x1b'), std::string::npos);
+
+    // A width out of range is a usage error, and the options are only for show.
+    EXPECT_EQ(shell.run({"tasks", "show", "T-1", "--width", "5"}).status, 2);
+    EXPECT_EQ(shell.run({"tasks", "show", "T-1", "--width", "wide"}).status, 2);
+    EXPECT_EQ(shell.run({"tasks", "list", "--color"}).status, 2);
+}
+
+TEST(Cli, ColorsAreOnlyThereWithTheColorOption)
+{
+    Shell shell;
+    shell.write("pw/workspace/workspace.repos", "");
+    shell.write("pw/workspace/.claude/settings.json", "{}");
+    {
+        TaskList list(shell.file("tasks.db"));
+        list.registerBot({"phee", "claude-2", "claude", "worker", "", shell.dir("state/phee"), 0, {}, 0, "/c/phee"});
+    }
+    // A request that holds a sequence of its own: the colored text has it as a space, never as ESC.
+    shell.run({"tasks", "add", "--verify", "the", "build\x1b[31m", "passes"});
+    shell.run({"tasks", "goal", "T-1", "no warning"});
+    const std::string plain = shell.run({"tasks", "show", "T-1"}).out;
+    const std::string colored = shell.run({"tasks", "show", "T-1", "--color"}).out;
+    EXPECT_NE(colored.find("\x1b[90mtask       \x1b[0m\x1b[1mT-1\x1b[0m  \x1b[90mopen\x1b[0m"), std::string::npos)
+        << colored;
+    EXPECT_NE(colored.find("  \x1b[90mopen     \x1b[0mno warning"), std::string::npos) << colored;
+    EXPECT_NE(colored.find("build [31m passes"), std::string::npos) << colored;
+    EXPECT_EQ(colored.find("build\x1b[31m"), std::string::npos);
+    // The wide text has colors too.
+    EXPECT_NE(shell.run({"tasks", "show", "T-1", "--color", "--width", "120"}).out.find("\x1b[1mT-1\x1b[0m"),
+              std::string::npos);
+    // Without the option, the text is as the task has it.
+    EXPECT_NE(plain.find("build\x1b[31m passes"), std::string::npos);
+
+    const std::string config = shell.run({"config", "phee", "--color"}).out;
+    EXPECT_NE(config.find("\x1b[90mroles       \x1b[0mworker\n"), std::string::npos) << config;
+    EXPECT_EQ(shell.run({"config", "phee"}).out.find('\x1b'), std::string::npos);
+
+    const std::string workspace = shell.file("pw/workspace");
+    const Outcome check = shell.run({"check", workspace, "claude", "--color"});
+    EXPECT_EQ(check.status, 0) << check.err;
+    EXPECT_NE(check.out.find("\x1b[32m✓\x1b[0m "), std::string::npos) << check.out;
+    EXPECT_NE(check.out.find("\x1b[90mok: "), std::string::npos) << check.out;
+    EXPECT_EQ(shell.run({"check", workspace, "claude"}).out.find('\x1b'), std::string::npos);
+    const Outcome refused = shell.run({"check", shell.dir("elsewhere"), "claude", "--color"});
+    EXPECT_EQ(refused.status, 1);
+    EXPECT_TRUE(refused.out.starts_with("\x1b[31m")) << refused.out;
+}
+
 TEST(Cli, ConfigPrintsTheRolesTheVerifierAndTheAskRulesOfABot)
 {
     Shell shell;
