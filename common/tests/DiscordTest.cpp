@@ -44,6 +44,11 @@ TEST(Discord, RouteKeysKeepTheMajorParameters)
     EXPECT_EQ(Discord::routeKey("DELETE", "/channels/123/messages/456"), "DELETE /channels/123/messages/{id}#delete");
     EXPECT_EQ(Discord::routeKey("GET", "/channels/9/messages?limit=100"), "GET /channels/9/messages");
     EXPECT_EQ(Discord::routeKey("GET", "/gateway/bot"), "GET /gateway/bot");
+    // The token of an interaction or of a webhook is in no key, because a log line names the key.
+    EXPECT_EQ(Discord::routeKey("POST", "/interactions/77/SECRET-token/callback"),
+              "POST /interactions/{id}/{token}/callback");
+    EXPECT_EQ(Discord::routeKey("POST", "/webhooks/77/SECRET-token/messages/@original"),
+              "POST /webhooks/77/{token}/messages/@original");
 }
 
 TEST(Discord, ARepliesPingsNoOne)
