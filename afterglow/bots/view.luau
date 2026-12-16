@@ -5,7 +5,12 @@
 -- request block of a pane, the rows of the dialogs, the menu of a task and
 -- the commands of the palette. No function here has an effect, so each one
 -- gives the same answer for the same input. `init.luau` applies the values.
+local theme = require("theme")
+
 local M = {}
+
+-- The colors of a window, from its theme (theme.luau).
+export type Colors = theme.Colors
 
 -- The tabs of the bottom panel, in their order, with the names that
 -- `nocti fleet panel` gives them.
@@ -16,14 +21,26 @@ M.DataRows = 6
 -- the manifest, the package stays under the 64 commands of a script.
 M.MaxRuntimeCommands = 24
 
--- The palette colors of the row states. A state with no color has the
--- foreground of the theme.
-local StateColors: { [string]: number } = { working = 4, blocked = 3, done = 2, error = 1 }
-local Dim = 8
--- The palette colors of the tones of `nocti fleet panel`. `strong` is bold.
-local ToneColors: { [string]: number } = {
-    muted = Dim, accent = 6, working = 4, blocked = 3, done = 2, error = 1, idle = Dim, violet = 5,
-}
+-- The color of the state of a row: working, blocked, done or error. Another
+-- state has none (nil), and the caller gives the text color of the theme.
+local function stateColor(colors: Colors, state: any): string?
+    if state == "working" or state == "blocked" or state == "done" or state == "error" then
+        return colors.states[state].text
+    end
+    return nil
+end
+
+-- The color of a tone of `nocti fleet panel`, as Agent Fleet colors it. `strong` is bold, in the foreground.
+local function toneColor(colors: Colors, tone: any): string?
+    if tone == "muted" or tone == "idle" then
+        return colors.roles.text_muted
+    elseif tone == "accent" then
+        return colors.roles.accent
+    elseif tone == "violet" then
+        return colors.roles.violet
+    end
+    return stateColor(colors, tone)
+end
 
 -- @p value as one line of text with no control character, cut to @p limit
 -- bytes at a character. Another value than a string is an empty text.
@@ -155,7 +172,7 @@ function M.columnWidths(columns: { any }, cols: number, reserve: number?): { num
 end
 
 -- The runs of one cell: its spans with their tones, cut and padded to @p width.
-local function cellRuns(cell: any, width: number, rowColor: number?, item: string?): { any }
+local function cellRuns(colors: Colors, cell: any, width: number, rowColor: string?, item: string?): { any }
     local runs = {}
     local used = 0
     if type(cell) == "table" then
@@ -165,7 +182,7 @@ local function cellRuns(cell: any, width: number, rowColor: number?, item: strin
                 if text ~= "" then
                     used += cells(text)
                     local tone = if type(span.tone) == "string" then span.tone else nil
-                    table.insert(runs, { text = text, fg = (tone and ToneColors[tone]) or rowColor, bold = if tone == "strong" then true else nil, item = item })
+                    table.insert(runs, { text = text, fg = toneColor(colors, tone) or rowColor, bold = if tone == "strong" then true else nil, item = item })
                 end
             end
         end
@@ -189,22 +206,25 @@ end
 -- @p cols cells. @p problem is why nocti gave no state, or nil. Each tab is an
 -- item "tab:NAME", each data row an item "row:N" with its place in the tab
 -- from 1, the button of a row "button:N", and the buttons of the panel are
--- "refresh" and "hide".
-function M.panelLines(panel: any, active: string, scroll: number, problem: string?, cols: number?): { { any } }
+-- "refresh" and "hide". @p colors are those of the window (theme.derive).
+function M.panelLines(panel: any, active: string, scroll: number, problem: string?, cols: number?, colors: Colors): { { any } }
+    local roles = colors.roles
+    local muted = roles.text_muted
     local width = if type(cols) == "number" and cols >= 40 then math.floor(cols) else 160
     local tabsLine: { any } = {}
     for _, name in ipairs(M.Tabs) do
         local tab = M.tab(panel, name)
         local label = if tab.name ~= "" then tab.name elseif tab.label ~= "" then tab.label else DefaultLabels[name]
-        local countColor = (tab.count_tone and ToneColors[tab.count_tone]) or Dim
+        local countColor = toneColor(colors, tab.count_tone) or muted
         if name == active then
-            table.insert(tabsLine, { text = " " .. label, fg = 0, bg = 4, bold = true, item = "tab:" .. name })
-            table.insert(tabsLine, { text = if tab.count ~= "" then " " .. tab.count .. " " else " ", fg = 0, bg = 4, item = "tab:" .. name })
+            local lit = colors.states.working
+            table.insert(tabsLine, { text = " " .. label, fg = lit.solid_fg, bg = lit.solid_bg, bold = true, item = "tab:" .. name })
+            table.insert(tabsLine, { text = if tab.count ~= "" then " " .. tab.count .. " " else " ", fg = lit.solid_fg, bg = lit.solid_bg, item = "tab:" .. name })
         else
-            table.insert(tabsLine, { text = " " .. label, item = "tab:" .. name })
+            table.insert(tabsLine, { text = " " .. label, fg = roles.text, item = "tab:" .. name })
             table.insert(tabsLine, { text = if tab.count ~= "" then " " .. tab.count .. " " else " ", fg = countColor, item = "tab:" .. name })
         end
-        table.insert(tabsLine, { text = "│", fg = Dim })
+        table.insert(tabsLine, { text = "│", fg = roles.border })
     end
     local tab = M.tab(panel, active)
     local count = #tab.rows
@@ -214,11 +234,11 @@ function M.panelLines(panel: any, active: string, scroll: number, problem: strin
     if count > M.DataRows then
         table.insert(tail, {
             text = string.format(" %d-%d of %d ", first + 1, math.min(first + M.DataRows, count), count),
-            fg = Dim,
+            fg = muted,
         })
     end
-    table.insert(tail, { text = " ↻ ", item = "refresh" })
-    table.insert(tail, { text = " × ", item = "hide" })
+    table.insert(tail, { text = " ↻ ", fg = roles.text, item = "refresh" })
+    table.insert(tail, { text = " × ", fg = roles.text, item = "hide" })
     -- The hint takes what the tabs and the buttons leave, so the buttons always show. A hint with fewer
     -- than 10 cells left does not show.
     if tab.hint ~= "" then
@@ -231,7 +251,7 @@ function M.panelLines(panel: any, active: string, scroll: number, problem: strin
         end
         local room = width - used - 2
         if room >= 10 then
-            table.insert(tabsLine, { text = M.fit(tab.hint, room) .. "  ", fg = Dim, italic = true })
+            table.insert(tabsLine, { text = M.fit(tab.hint, room) .. "  ", fg = muted, italic = true })
         end
     end
     for _, run in ipairs(tail) do
@@ -249,26 +269,26 @@ function M.panelLines(panel: any, active: string, scroll: number, problem: strin
     local widths = M.columnWidths(tab.columns, width, reserve)
     local lines: { { any } } = { tabsLine }
     if problem then
-        table.insert(lines, { { text = " " .. M.clean(problem, 240), fg = StateColors.error } })
+        table.insert(lines, { { text = " " .. M.clean(problem, 240), fg = colors.states.error.text } })
     elseif #tab.columns > 0 then
         local header: { any } = { { text = " " } }
         for index, column in ipairs(tab.columns) do
-            table.insert(header, { text = M.fit(column.title, widths[index]) .. string.rep(" ", math.max(0, widths[index] - cells(M.fit(column.title, widths[index]))) + 1), fg = Dim, bold = true })
+            table.insert(header, { text = M.fit(column.title, widths[index]) .. string.rep(" ", math.max(0, widths[index] - cells(M.fit(column.title, widths[index]))) + 1), fg = muted, bold = true })
         end
         table.insert(lines, header)
     else
-        table.insert(lines, { { text = " " .. tab.header, fg = Dim, bold = true } })
+        table.insert(lines, { { text = " " .. tab.header, fg = muted, bold = true } })
     end
     for offset = 1, M.DataRows do
         local index = first + offset
         local row = tab.rows[index]
         if row then
             local item = "row:" .. tostring(index)
-            local rowColor = (type(row.tone) == "string" and ToneColors[row.tone]) or nil
+            local rowColor = toneColor(colors, row.tone) or roles.text
             if type(row.cells) == "table" and #tab.columns > 0 then
                 local runs: { any } = { { text = " ", item = item } }
                 for column = 1, #tab.columns do
-                    for _, run in ipairs(cellRuns(row.cells[column], widths[column], rowColor, item)) do
+                    for _, run in ipairs(cellRuns(colors, row.cells[column], widths[column], rowColor, item)) do
                         table.insert(runs, run)
                     end
                     table.insert(runs, { text = " ", item = item })
@@ -276,17 +296,17 @@ function M.panelLines(panel: any, active: string, scroll: number, problem: strin
                 table.insert(runs, { spacer = true })
                 local button = M.clean(row.button, 24)
                 if button ~= "" then
-                    table.insert(runs, { text = " " .. button .. " ", fg = 4, bold = true, underline = true, item = "button:" .. tostring(index) })
+                    table.insert(runs, { text = " " .. button .. " ", fg = roles.accent, bold = true, underline = true, item = "button:" .. tostring(index) })
                     table.insert(runs, { text = " " })
                 end
                 table.insert(lines, runs)
             else
                 table.insert(lines, {
-                    { text = " " .. M.clean(row.text, 240), fg = StateColors[row.state], item = item },
+                    { text = " " .. M.clean(row.text, 240), fg = stateColor(colors, row.state) or roles.text, item = item },
                 })
             end
         elseif offset == 1 and count == 0 and not problem then
-            table.insert(lines, { { text = " nothing here", fg = Dim } })
+            table.insert(lines, { { text = " nothing here", fg = muted } })
         else
             table.insert(lines, {})
         end
@@ -319,33 +339,34 @@ function M.request(panel: any, task: string): any
     return { line = M.clean(request.line, 160), text = M.clean(request.text, 400), state = M.clean(request.state, 24) }
 end
 
--- The palette color of the state words of a request ("needs you", "asks", "working").
-local function requestColor(state: string): number
+-- The color of the state words of a request ("needs you", "asks", "working").
+local function requestColor(colors: Colors, state: string): string
     if state == "needs you" or state == "asks" then
-        return StateColors.blocked
+        return colors.states.blocked.text
     elseif state == "review" or state == "done" then
-        return StateColors.done
+        return colors.states.done.text
     elseif state == "failed" then
-        return StateColors.error
+        return colors.states.error.text
     end
-    return StateColors.working
+    return colors.states.working.text
 end
 
 -- The request block of a pane, as two lines: a stripe in the color of the
 -- state of the task, who gave the task to whom, its size and id, then the
--- request itself. Each line is the item "task".
-function M.requestLines(task: string, request: any): { { any } }
-    local color = requestColor(request.state)
+-- request itself. Each line is the item "task". @p colors are those of the
+-- window of the pane.
+function M.requestLines(task: string, request: any, colors: Colors): { { any } }
+    local color = requestColor(colors, request.state)
     return {
         {
             { text = "▌", fg = color, item = "task" },
-            { text = " " .. request.line .. " ", fg = Dim, item = "task" },
+            { text = " " .. request.line .. " ", fg = colors.roles.text_muted, item = "task" },
             { spacer = true },
             { text = if request.state ~= "" then " " .. request.state .. " " else "", fg = color, bold = true, item = "task" },
         },
         {
             { text = "▌", fg = color, item = "task" },
-            { text = " " .. request.text, item = "task" },
+            { text = " " .. request.text, fg = colors.roles.text, item = "task" },
         },
     }
 end

@@ -16,6 +16,7 @@ palette.
 | `init.luau` | The entry module: the events, the commands and every effect |
 | `view.luau` | What the package shows, as values with no effect: the lines of the panel, the menu of a task, the commands of the palette, the checks of the options |
 | `json.luau` | The JSON reader, from the Agent Fleet package of Afterglow |
+| `theme.luau` | The colors of a window from its theme, from the Agent Fleet package of Afterglow |
 
 ## Use
 

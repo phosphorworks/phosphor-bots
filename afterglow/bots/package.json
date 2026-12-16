@@ -8,6 +8,7 @@
   "modules": {
     "main": "init.luau",
     "view": "view.luau",
+    "theme": "theme.luau",
     "json": "json.luau"
   },
   "permissions": {

@@ -9,6 +9,7 @@
 -- https://github.com/phosphorworks/Afterglow/blob/main/docs/PACKAGES.md
 -- https://github.com/phosphorworks/Afterglow/blob/main/docs/SCRIPTING.md
 local json = require("json")
+local theme = require("theme")
 local view = require("view")
 
 local script = {}
@@ -167,18 +168,23 @@ local function redraw(terminal: any, resend: boolean?): { any }
         return out
     end
     local liveWindows: { [number]: boolean } = {}
+    -- The colors of each window, from its theme.
+    local colorsOf: { [number]: view.Colors } = {}
     for _, window in ipairs(terminal.windows) do
         liveWindows[window.id] = true
+        colorsOf[window.id] = theme.derive(window.theme)
     end
     for _, window in ipairs(terminal.windows) do
         local pane = windowPane(terminal, window)
+        local colors = colorsOf[window.id]
         -- The columns of the tab fit the width of each window.
-        local lines = view.panelLines(panel, activeTab, scrolls[activeTab] or 0, problem, window.cols)
-        local key = json.encode(lines)
+        local lines = view.panelLines(panel, activeTab, scrolls[activeTab] or 0, problem, window.cols, colors)
+        local fill = colors.roles.bar_bg
+        local key = fill .. json.encode(lines)
         if #out >= MaxDraw then
             break
         elseif pane and shown and (resend or docked[window.id] ~= key) then
-            add(out, afterglow.dock(pane, { id = PanelDock, edge = "bottom", size = 2 + view.DataRows, lines = lines }))
+            add(out, afterglow.dock(pane, { id = PanelDock, edge = "bottom", size = 2 + view.DataRows, fill = fill, lines = lines }))
             docked[window.id] = key
         elseif pane and not shown and docked[window.id] ~= nil and (resend or docked[window.id] ~= "") then
             add(out, afterglow.undock(pane, PanelDock))
@@ -207,7 +213,8 @@ local function redraw(terminal: any, resend: boolean?): { any }
             livePanes[pane.id] = true
             local task = taskPanes[pane.id]
             local request = if config.request_lines and task then view.request(panel, task) else nil
-            local wanted = if request then task .. "\1" .. request.line .. "\1" .. request.text .. "\1" .. request.state else nil
+            local colors = colorsOf[pane.window] or theme.derive(nil)
+            local wanted = if request then task .. "\1" .. request.line .. "\1" .. request.text .. "\1" .. request.state .. "\1" .. colors.key else nil
             local due = if pass == 1 then wanted ~= lined[pane.id] else resend and wanted == lined[pane.id] and (request ~= nil or hadLine[pane.id] == true)
             if due and not drawn[pane.id] and #out < MaxDraw then
                 drawn[pane.id] = true
@@ -215,7 +222,7 @@ local function redraw(terminal: any, resend: boolean?): { any }
                     resendFrom = index
                 end
                 if request then
-                    add(out, afterglow.dock(pane, { id = RequestDock, edge = "top", scope = "pane", size = 2, lines = view.requestLines(task, request) }))
+                    add(out, afterglow.dock(pane, { id = RequestDock, edge = "top", scope = "pane", size = 2, fill = colors.roles.header_bg, lines = view.requestLines(task, request, colors) }))
                     hadLine[pane.id] = true
                 else
                     add(out, afterglow.undock(pane, RequestDock, "pane"))
@@ -1253,6 +1260,11 @@ end
 function script.on_pane_created(ev: any): any
     -- A new window gets the panel.
     prune(ev.terminal)
+    return redraw(ev.terminal)
+end
+
+-- Another theme, or a profile with other colors: the panel and the request blocks of the window take its colors.
+function script.on_theme_changed(ev: any): any
     return redraw(ev.terminal)
 end
 

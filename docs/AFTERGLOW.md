@@ -217,6 +217,9 @@ Do not put a secret in `env`. The values are in the configuration file, and they
 
 The panel is a dock of 8 rows at the bottom of each window: 1 row of tabs, 1 row of column titles and 6 data rows.
 The row of tabs shows the count of each tab and the hint of the active tab. The columns fit the width of the window.
+The panel and the request block take their colors from the theme of their window, as Agent Fleet does
+([colors](https://github.com/phosphorworks/Afterglow/blob/main/docs/AGENT-FLEET.md#colors)). Gray is the muted text
+of the theme. When the theme of a window changes, they change color at once.
 
 | Tab | Columns | Hint |
 | --- | --- | --- |
