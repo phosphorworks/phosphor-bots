@@ -91,10 +91,10 @@ end
 local function run(name: string, argv: { string }, options: any?): (any, string?, any)
     local data, err, event
     -- Afterglow applies 20 effects of a script in each second. A run past them waits for the next second.
-    for _ = 1, 4 do
+    for attempt = 1, 4 do
         serial += 1
         data, err, event = afterglow.await(afterglow.exec("bots-" .. name .. ":" .. tostring(serial), argv, options or { timeout_ms = NoctiMs }))
-        if data or not err or err.code ~= "rate_limited" then
+        if data or not err or err.code ~= "rate_limited" or attempt == 4 then
             break
         end
         afterglow.sleep(1100)
@@ -462,6 +462,11 @@ local function taskAction(ev: any, task: any, action: string, argument: string?)
         return out, why
     end
     say(out, ev, data.stdout)
+    -- nocti says what an answer did: "answered", or why it changed nothing (the question has an answer
+    -- already, or is gone). A run with no client drops its output, so a notice tells it.
+    if action == "answer" and not hasClient(ev) then
+        add(out, afterglow.notify(task.id, string.match(view.clean(data.stdout, 400), "^%s*(.-)%s*$") or "", pane))
+    end
     for _, effect in ipairs(changed(terminal or ev.terminal)) do
         add(out, effect)
     end
@@ -784,8 +789,17 @@ local function spawn(ev: any): ({ any }, string?)
     env.AFTERGLOW_AGENT_NAME = botId :: string
     local argv = view.startArgv(preset, prompt)
     local options = { cwd = directory, env = env }
-    local effect = if preset.open == "split" then afterglow.split(pane, "right", argv, options) else afterglow.new_tab(pane, directory, argv, options)
-    local created, err, event = afterglow.await(effect)
+    -- Afterglow applies 20 effects of a script in a second, and 3 new panes in 10 seconds. A start past a
+    -- limit waits and goes again, because the task is given to the bot already.
+    local created, err, event
+    for attempt = 1, 5 do
+        local effect = if preset.open == "split" then afterglow.split(pane, "right", argv, options) else afterglow.new_tab(pane, directory, argv, options)
+        created, err, event = afterglow.await(effect)
+        if created or not err or err.code ~= "rate_limited" or attempt == 5 then
+            break
+        end
+        afterglow.sleep(2500)
+    end
     local out = changed(event and event.terminal or ev.terminal)
     if not created then
         return out, "the bot did not start: " .. view.clean(err and err.message or "no result", 200) .. (if task then string.format(". %s is given to %s already", task, botId :: string) else "")

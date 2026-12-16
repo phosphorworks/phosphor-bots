@@ -6,7 +6,7 @@
 //   nocti_package_fixture DIR ROOT
 //
 // DIR gets tasks.db and the state folders of the bots. ROOT is the folder of the repositories of the test.
-// The list has a router, two bots, a task that a bot works on, with a question, and two open tasks. Only Tasks.cpp
+// The list has a router, two bots, a task that a bot works on, with three questions, and two open tasks. Only Tasks.cpp
 // writes a task list, so the test makes its list through it, not with SQL.
 
 #include "Tasks.h"
@@ -60,6 +60,8 @@ int main(int argc, char** argv)
         change.prs = {"packaging#70"};
         list.update(1, "nocti", change);
         list.ask(1, "nocti", "which branch is the base?", {"main", "v3.6"});
+        list.ask(1, "nocti", "which name has the option?", {});
+        list.ask(1, "nocti", "does the old name stay?", {"yes", "no"});
         list.add({"a second task", "", "", "", "", {}, "cli", "", false}); // T-2
         list.add({"a third task", "", "", "", "", {}, "cli", "", false}); // T-3
         list.notice("route", "the model of the route gives no answer", 0, {}, "model-down");

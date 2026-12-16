@@ -17,6 +17,7 @@ The tools of the workspace (run-slot, pr-wait, change), aglow and afterglow are 
 under the folder of the repositories of the test. Each stub writes its call to a log.
 """
 import argparse
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -229,8 +230,67 @@ with HeadlessDesktop(root) as desktop:
         s.run("bots", "task", "T-1", "answer", "the", "branch", "--json", "v3.6")
         answered = nocti_json("tasks", "show", "T-1")["questions"][0]
         check(answered["answer"] == "the branch --json v3.6", answered)
-        refused = s.run("bots", "task", "T-1", "answer", "again", check_status=False)
+
+        # "Answer the question…" of the task menu asks for the answer in a prompt. The keys go through the
+        # emulated keyboard of the nested KWin.
+        def questions():
+            return nocti_json("tasks", "show", "T-1")["questions"]
+
+        def prompt_open():
+            """Whether the window shows a prompt: a keybind action fails while it does."""
+            probe = subprocess.run([str(binary), "ctl", "action", "scroll_bottom", "--pane", str(first)], env=env,
+                                   capture_output=True, text=True, timeout=5)
+            return probe.returncode != 0 and "unavailable" in probe.stderr
+
+        def ask_answer():
+            """Starts the action with no answer, and waits for its prompt."""
+            run = subprocess.Popen([s.aglow, "run", "--pane", str(first), "bots", "task", "T-1", "answer"], env=env,
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   text=True)
+            s.wait(prompt_open, timeout=20)
+            return run
+
+        def ended(run):
+            out, err = run.communicate(timeout=30)
+            check(run.returncode == 0, f"the run exited {run.returncode}: {err}")
+            s.wait(lambda: not prompt_open())
+            return out
+
+        s.ctl("focus", "--pane", first)
+        desktop.activate()
+        check(not prompt_open(), "a prompt is open before the test opens one")
+        # A prompt that the owner closes runs nothing.
+        asked = ask_answer()
+        desktop.key("Escape")
+        ended(asked)
+        check(questions()[1]["answer"] is None, questions())
+        # An empty answer runs nothing.
+        asked = ask_answer()
+        desktop.key("Return")
+        ended(asked)
+        check(questions()[1]["answer"] is None, questions())
+        # The text of the prompt is one word of the command line of nocti, after "--": its two spaces in a
+        # row and its dashes stay in the answer, and the answer goes to the oldest question that has none.
+        asked = ask_answer()
+        desktop.text("use  --db and -x")
+        desktop.key("Return")
+        check("T-1: answered" in ended(asked), "the answer of the prompt")
+        check(questions()[1]["answer"] == "use  --db and -x" and questions()[2]["answer"] is None, questions())
+        # A question that got its answer from another place while the prompt was open: nocti changes
+        # nothing and says why, and the package gives that text.
+        asked = ask_answer()
+        other = subprocess.run([nocti, "tasks", "answer", "--db", str(tasks_db), "T-1", "--question", "3", "--",
+                                "yes"], capture_output=True, text=True, timeout=20, env=tool_env)
+        check(other.returncode == 0, other.stderr)
+        desktop.text("no")
+        desktop.key("Return")
+        said = ended(asked)
+        check("has another answer already" in said, said)
+        check(questions()[2]["answer"] == "yes", questions())
+        # With no question left, the action says so and opens no prompt.
+        refused = s.run("bots", "task", "T-1", "answer", check_status=False)
         check(refused.returncode == 1 and "no question" in refused.stderr, refused.stderr)
+        check(not prompt_open(), "a prompt for a task with no question")
         # A word that starts with a dash is no bot: it would read as an option of nocti.
         refused = s.run("bots", "task", "T-1", "give", "--db", check_status=False)
         check(refused.returncode == 1 and "id of a bot" in refused.stderr, refused.stderr)
@@ -289,6 +349,15 @@ with HeadlessDesktop(root) as desktop:
         check(log_lines(started)[0] == f"nocti|{worktree}|", log_lines(started))
         check(len(s.panes()) == count + 1, s.panes())
         check(refreshes() == before + 1, log_lines(stubs / "aglow.log"))
+        # A bot whose lock a session holds does not start: a second session of a bot is passive.
+        count = len(s.panes())
+        with open(data / "state/phee/phee.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            held = s.run("--pane", first, "bots", "spawn", "phee", "T-3", worktree, check_status=False)
+            check(held.returncode == 1 and "a session of phee runs already" in held.stderr, held.stderr)
+            fcntl.flock(lock, fcntl.LOCK_UN)
+        check(len(s.panes()) == count and len(log_lines(started)) == 1, "a bot with a held lock started")
+        check(task("T-3")["bot"] == "", task("T-3"))  # the task is not given before the refusal
         # With a task: the task is for the bot, and the bot gets its first prompt.
         s.run("--pane", first, "bots", "spawn", "phee", "T-3", worktree)
         s.wait(lambda: len(log_lines(started)) == 2)
