@@ -30,11 +30,12 @@ struct CliEnv
 /// (without the program's name) name none of them.
 ///
 ///   nocti tasks [list [--all|--active|--today] | show T-N | add [--dir DIR] [--bot BOT] [--big|--small]
-///               [--verify] REQUEST... | route T-N big|small | give T-N BOT | cancel T-N | answer T-N TEXT... |
-///               set [KEY [VALUE]]] [--json] [--db FILE]
+///               [--verify] REQUEST... | route T-N big|small | give T-N BOT | cancel T-N |
+///               answer T-N [--question N] TEXT... | needs | set [KEY [VALUE]]] [--json] [--db FILE]
 ///   nocti status [--json] [--root DIR] [--db FILE]
 ///   nocti check DIR AGENT [--root DIR] [--json]
-///   nocti ask-hook [--rules FILE]                  a PreToolUse hook: the call on standard input
+///   nocti ask-hook [--rules FILE] [--bot ID] [--db FILE]   a PreToolUse hook: the call on standard input. With
+///                                                  --bot, also a PostToolUse, PostToolUseFailure and Stop hook
 ///   nocti usage record --bot ID [--agy] [--state DIR]   the status line JSON on standard input
 ///   nocti usage show --bot ID [--state DIR] [--json]
 ///   nocti cooldown --bot ID [--clear] [--seconds N] [--state DIR] [--db FILE]   a StopFailure hook

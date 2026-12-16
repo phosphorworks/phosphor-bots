@@ -912,6 +912,31 @@ TEST(Nocti, WaitReturnsTheNextMessage)
     EXPECT_EQ(answer["message"]["text"], "this one");
 }
 
+TEST(Nocti, AnAnswerOfTheTaskListIsAChannelEventAndAnEventOfNext)
+{
+    World w;
+    const Json before = w.bot->next({{"after", 0}, {"wait", 0}})["last_seq"];
+    int ticks = 0;
+    w.bot->onTick = [&] {
+        ++ticks;
+        w.bot->tell("The owner answered the question of T-1 (\"Which base?\"): main",
+                    {{"kind", "answer"}, {"task", "T-1"}, {"question", "7"}});
+    };
+    w.bot->tick();
+    EXPECT_EQ(ticks, 1);
+    const auto events = w.events();
+    ASSERT_EQ(events.size(), 1u);
+    EXPECT_EQ(events[0]["content"], "The owner answered the question of T-1 (\"Which base?\"): main");
+    EXPECT_EQ(events[0]["meta"]["kind"], "answer");
+    EXPECT_EQ(events[0]["meta"]["task"], "T-1");
+    EXPECT_EQ(events[0]["meta"]["question"], "7");
+    // The same event for a client with no channels (Antigravity), which reads discord_next.
+    const Json next = w.bot->next({{"after", before}, {"wait", 0}});
+    ASSERT_EQ(next["events"].size(), 1u);
+    EXPECT_EQ(next["events"][0]["kind"], "answer");
+    EXPECT_EQ(next["events"][0]["meta"]["task"], "T-1");
+}
+
 TEST(Nocti, ReactionsAreFewAndNeverOnStrangers)
 {
     World w;
@@ -961,6 +986,15 @@ TEST(Nocti, OneSessionAtATime)
         mcp);
     EXPECT_TRUE(second.passive());
     EXPECT_FALSE(w.bot->passive());
+    // A session that does not drive the bot gets no event of the task list, and its tick calls nothing.
+    int ticks = 0;
+    second.onTick = [&] {
+        ++ticks;
+    };
+    second.tick();
+    second.tell("an answer", {{"kind", "answer"}});
+    EXPECT_EQ(ticks, 0);
+    EXPECT_EQ(out.str(), "");
 }
 
 TEST(Nocti, AWaitingSessionTakesTheBotWhenTheFirstEnds)

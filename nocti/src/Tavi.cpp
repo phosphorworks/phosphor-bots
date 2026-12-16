@@ -6,6 +6,7 @@
 #include "JsonFile.h"
 #include "Log.h"
 #include "Settings.h"
+#include "SlotWatch.h"
 #include "Time.h"
 #include "Usage.h"
 #include "Version.h"
@@ -34,6 +35,7 @@ namespace {
 
 constexpr int StateFormat = 1;
 constexpr auto TickEvery = std::chrono::seconds(30);
+constexpr std::int64_t SlotWatchEvery = 60; ///< seconds between two passes of the slot watcher
 constexpr std::size_t MaxRequest = 600; ///< the bytes of a request in a hand-off line
 constexpr std::size_t MaxMissed = 20; ///< the links of one notice
 constexpr std::size_t MaxView = 1900; ///< below Discord's 2,000 characters of a message
@@ -828,6 +830,16 @@ void Tavi::tick()
     if (m_missedPending && m_missedWait-- <= 0)
         reportMissed();
     TaskList& list = *m_sources.tasks;
+    // The slot watcher, each minute: a slot that one run holds over 15 minutes is a notice for the owner.
+    if (now() - m_slotsWatched >= SlotWatchEvery) {
+        m_slotsWatched = now();
+        try {
+            if (watchSlots(list, m_sources.run, root(), now()))
+                wrote();
+        } catch (const std::exception& problem) {
+            Log::info(m_config.bot, "the slot watcher failed: {}", problem.what());
+        }
+    }
     // A bot that did not claim its task in 10 minutes did not hear the hand-off (the router or the session
     // ended in between). The task has no bot again, and it is handed off again below. A task that the owner
     // gave to a bot (`tasks give`) is not the router's, and it stays.

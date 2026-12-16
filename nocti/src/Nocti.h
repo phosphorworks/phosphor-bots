@@ -76,6 +76,11 @@ public:
     }
     /// Called after the owner's answer to a permission prompt went to Claude Code (true: allow).
     std::function<void(bool allow)> onVerdict;
+    /// Called at each tick of a session that drives the bot, on the thread of the ticks. Set it before start().
+    std::function<void()> onTick;
+    /// An event for the session that is not from Discord (an answer of the task list): a channel event for
+    /// Claude Code, and an event of discord_next. Nothing for a session that does not drive the bot.
+    void tell(const std::string& content, std::map<std::string, std::string> meta);
     /// Takes the bot if the session that held it has gone (only a session
     /// that activates it waits for it). True when this one holds it.
     bool takeOver();

@@ -59,7 +59,7 @@ Before a message reaches the session, the pre-harness checks it:
 | `discord_allowed()` | who the owner trusts and allowed, and until when, and the agents (`trust=agent`) with their weight |
 | `discord_freeze(channel, message, kind)` | ices the author of a message that tried what the session refuses (below) |
 | `discord_cancel(mark)` | takes back a post queued for its turn or held until the owner is home, before it goes; one that left already is an error saying how |
-| `task_open`, `task_claim`, `task_update`, `task_finish`, `task_report` | the shared task list (see [The task list](#the-task-list)) |
+| `task_open`, `task_claim`, `task_update`, `task_finish`, `task_report`, `task_ask` | the shared task list (see [The task list](#the-task-list)) |
 
 Only the owner's reaction on a draft counts. A draft Nocti cannot see answered through the gateway (a reconnect) is
 asked of Discord every 15 s while a tool waits on it.
@@ -292,6 +292,7 @@ bot's `source` is its ID.
 | `queued` | a queued post went at its turn, or failed | `mark`, `status` (`sent`, `failed`), `channel`, `message_id` |
 | `dm` | a stranger wrote to Nocti in DMs: their name, never their words | `author`, `author_id` |
 | `reaction` | a reaction on one of Nocti's own posts by the owner, someone he trusts or an agent (in the agent channels, within its weight); never the owner's check mark or cross that answers a draft or a permission card | `author`, `author_id`, `trust`, `heard`, `emoji`, `meaning` (`seen`, `agree`, `done`, `working`, `no`, `unclear`: 👀 👍 ✅ ⏳ ❌ ❓, or a drawn emoji that the persona's `reactions` name, or whose name holds the word, as `phee_thumbsup`), `message_id`, `channel`, `channel_kind` |
+| `answer` | the owner answered a question that the bot asked with `task_ask`. The text has the task, the question and the answer | `task`, `question` (its number) |
 | `notice` | the pre-harness rejected a message; the owner trusted, untrusted, allowed or denied someone; an ice; a change of the mode, the approver or a tone, or one that ran out; held posts released | `user`, `user_id`, `rule`, `trust`, `ice`, `mode`, `until`, `approver`, `tone`, `channel`, `held` |
 | `error` | the gateway stopped for good; `/nocti` could not be registered | |
 
@@ -337,8 +338,15 @@ A task has an id (`T-41`), the request, the directory, the bot, the account, a s
 - Every other change of a tool says what the task must be. A repeated call changes nothing and reports no error.
 - Each change is one transaction, with its line of the event log when the state, the bot or the route changes. A
   crash leaves the task as it was before the change.
-- `nocti tasks answer` answers one question with each call. A repeat answers the next open question, or reports
-  that none is open.
+- `nocti tasks answer` answers one question with each call, and it is safe to repeat. The same answer again
+  changes nothing. An answer for a question that is gone also changes nothing: the question has another answer, the
+  task has no open question, or the task ended. Both say so, and the exit status is 0.
+- For a task with more than one open question, name the question with `--question N`. Without the number, the
+  command changes nothing there, and its exit status is 1. For a task with one open question, an answer with no
+  number answers that question. A repeat after the bot asked a new question then answers the new question, so a
+  view always gives the number.
+- The file has a format number. A `nocti` that knows a newer format adds what is new at its first open, and keeps
+  every row. A `nocti` that knows only an older format refuses the file, so all bots run one version of `nocti`.
 - Only `nocti` writes the file, by convention. Any process of the user can write it, as for every file of the user.
 - The file holds the requests and the reports. `nocti` logs what ran or failed, never what was said.
 
@@ -351,6 +359,13 @@ A session uses the list through these tools. They are the same for Claude Code a
 | `task_update(task, state, progress, prs, directory)` | sets the state (`working` or `review`), a short progress line, the pull requests or the directory of a task that the bot has |
 | `task_finish(task, result, reason)` | ends a task that the bot has as `done` or `failed` |
 | `task_report(task, text)` | keeps the report of a task that the bot has, 16000 bytes at most. A task has one report |
+| `task_ask(task, question, options)` | asks the owner a question about a task that the bot has, and returns at once. A question has 2000 bytes at most. `options` is optional: 8 answers to choose from at most, each of 200 bytes at most |
+
+A bot that asks does not wait and does not guess. It goes on with the steps that need no answer. The owner answers
+with `nocti tasks answer`, or in a view that runs that command. The answer reaches the session of the bot as an
+event of the kind `answer` in 5 seconds or less. It is a channel event for Claude Code, and an event of
+`discord_next` for Antigravity (see [Events](#events)). The bot that has the task gets it. With no session, the
+answer waits for the next session of the bot. A session that ends while it gets the answer gets it again.
 
 After a write, `nocti` runs `aglow run agent-fleet refresh`, so that Agent Fleet of Afterglow reads the list again.
 It ignores a failure. A bot does not wait for the command. A command mode waits for it, for 5 seconds at most.
@@ -384,17 +399,47 @@ with the reason when it does not.
 | `nocti tasks route T-N big\|small` | sets the size. An open task loses its bot, so that its route is decided again |
 | `nocti tasks give T-N BOT` | gives the task to a bot. It is open again, for that bot only |
 | `nocti tasks cancel T-N` | ends the task as failed, with the reason `canceled` |
-| `nocti tasks answer T-N TEXT...` | answers the oldest open question of the task |
+| `nocti tasks answer T-N [--question N] TEXT...` | answers the open question of the task, or the question with the number `N`. A task with more than one open question needs the number. After `--`, every word is text |
+| `nocti tasks needs` | lists what waits for the owner (below) |
 | `nocti tasks set [KEY [VALUE]]` | shows or sets a setting of the list |
 
 `--json` prints JSON in place of text, and `--db FILE` names another list. Give both before the text of `add` and
 `answer`.
 
+With `--json`, `nocti tasks answer` prints `task`, `result`, `reason` and `question`. The `result` is `answered`,
+`repeat` or `gone`, and `question` is null for `gone`.
+
 | Setting | Default | Value |
 | --- | --- | --- |
 | `usage-stop` | `95` | 0 to 100: a bot at this percentage of a usage window gets no new task |
-| `slot-ask` | `on` | `on` or `off`: a build slot held over 15 minutes asks the owner |
+| `slot-ask` | `on` | `on` or `off`: the router reports a build slot that one run holds over 15 minutes (see [The slot watcher](#the-slot-watcher)) |
 | `work-root` | found at a bot's first session | the folder that holds the repositories, for `nocti status` and for the directory check of a claim when `NOCTI_WORK_ROOT` is not set |
+
+### What waits for the owner
+
+`nocti tasks needs` lists what waits for the owner, the oldest first. `nocti tasks needs --json` prints the same as a
+list of items for a view, and `nocti status --json` has that list as `needs`.
+
+| `kind` | What | More keys |
+| --- | --- | --- |
+| `question` | an open question of a task that did not end | `question` (its number), `options`, `answer_argv` |
+| `slot` | a build slot that one run holds over 15 minutes | `slot` (its number), `key` |
+| `ask` | a call that a rule of the ask hook stopped (see [The ask rules](#the-ask-rules)) | `reason`, `command` (300 bytes at most), `session`, `call`, `directory` |
+
+Every item has `kind`, `bot`, `task` (such as `T-4`, or null), `text` (one line), `since` (a Unix time) and
+`actions`. An action has a `label` and an `argv`. The `argv` is the command line that does the action, as a list of
+words for a start with no shell. Its first word is `nocti`.
+
+- A question has one action for each option, such as
+  `["nocti", "tasks", "answer", "T-4", "--question", "7", "--", "main"]`. For an answer in other words, add the words
+  to `answer_argv`.
+- The `bot` of a `question` item is the bot that has the task now. For a task with no bot, it is the bot that
+  asked.
+- The `task` of a `slot` item and of an `ask` item is the task that the bot has now.
+- An `ask` item has the `session` of its client and the `call` (the `tool_use_id` of the client, or an empty
+  text). They name the same call in the view of the client's requests.
+- A `slot` item and an `ask` item have no action. The owner frees a slot with `workspace/tools/run-slot --free N`,
+  and answers a stopped call in the prompt of the client.
 
 ### `nocti status`
 
@@ -406,11 +451,12 @@ with the reason when it does not.
 - the build slots and their waiters
 - the runs of `pr-wait`
 - the mux sessions of Afterglow with their windows
+- what waits for the owner
 - the notices
 
 | Part | Source |
 | --- | --- |
-| Bots, tasks, notices | the task list |
+| Bots, tasks, notices, what waits for the owner | the task list |
 | Whether a session runs a bot | the lock `~/.local/state/ID/ID.lock`, read from `/proc/locks`. The command takes no lock. Only Linux has that file: on another system every bot shows `no session` |
 | Usage windows | each bot's `usage.json` (below) |
 | Slots and waiters | `workspace/tools/run-slot --status --json` |
@@ -476,14 +522,17 @@ for each bot, here Phee:
    with `--strict-mcp-config`, so that it loads this file and nothing else.
 
 4. Write `~/.claude-phee/settings.json`. It names the bot for the build slots and the shared memory directory, and
-   it sets the status line and the two hooks:
+   it sets the status line and the hooks:
 
        {
          "env": {"RUN_SLOT_HOLDER": "phee"},
          "autoMemoryDirectory": "~/.claude/projects/PROJECT/memory",
          "statusLine": {"type": "command", "command": "~/.local/bin/nocti-statusline.sh phee"},
          "hooks": {
-           "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "~/.local/bin/nocti ask-hook"}]}],
+           "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "~/.local/bin/nocti ask-hook --bot phee"}]}],
+           "PostToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "~/.local/bin/nocti ask-hook --bot phee"}]}],
+           "PostToolUseFailure": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "~/.local/bin/nocti ask-hook --bot phee"}]}],
+           "Stop": [{"hooks": [{"type": "command", "command": "~/.local/bin/nocti ask-hook --bot phee"}]}],
            "StopFailure": [{"matcher": "rate_limit", "hooks": [{"type": "command", "command": "~/.local/bin/nocti cooldown --bot phee"}]}]
          }
        }
@@ -563,6 +612,18 @@ A merge does not ask: `gh pr merge` and `tools/pr-wait --merge` match no rule.
 
   With a rules file that is missing or wrong, every Bash call asks, and the reason says what is wrong. A wrong
   option of the hook has the same effect.
+- `nocti ask-hook --bot ID` also records each call that it stops in the task list. A record has the bot, the
+  session, the directory, the command (cut to 300 bytes at most) and the reason of the rule. `nocti tasks needs`
+  shows the record as an `ask` item, so a view can show the reason beside the request of the session.
+- Set the same command as a `PostToolUse` hook and a `PostToolUseFailure` hook on `Bash`, and as a `Stop` hook
+  (step 4 above). For an event other than `PreToolUse`, the hook asks nothing and only closes records. An event
+  with a `tool_use_id` closes the record of that call. It comes when the command ends, so a long command that the
+  owner approved shows until then. An event with no `tool_use_id`, such as `Stop`, closes every record of the
+  session. So the record of a call that the owner denied closes at the end of the turn.
+- A session can wait at one call while its other calls and its subagents go on, so another call closes no record.
+  For a client that gives no `tool_use_id`, the next call of the session closes the record. A record that nothing
+  closed shows for 24 hours. `--db FILE` names another list. A list that the hook cannot write changes nothing of
+  the answer of the hook.
 
 ## The router
 
@@ -671,6 +732,20 @@ the agent channel. The notice has a link to each such message of the owner, 20 a
 - A message that came after the start is not in the list, because the router routes it.
 - When Discord gives no answer for a channel, the router reads it again at the next 2 ticks. After that, the
   list says that a channel gave no answer.
+
+### The slot watcher
+
+Each minute, the router reads the build slots as `nocti status` does (`workspace/tools/run-slot --status --json`).
+A slot that one run holds over 15 minutes gets one notice of the kind `slot` in the task list. The notice names the
+slot, the holder, the start time and the command. When the holder is the ID of a bot (`RUN_SLOT_HOLDER` of step 4
+in [One configuration directory for each Claude bot](#one-configuration-directory-for-each-claude-bot)), it is the
+notice of that bot. `nocti tasks needs` and `nocti status` show it.
+
+- The notice closes when the slot is free again or another run holds it.
+- The router only reports. It never frees a slot.
+- `nocti tasks set slot-ask off` turns the watcher off. The router closes its notices at its next pass, in a
+  minute or less. `on` turns it on again.
+- With no answer of `run-slot`, the notices stay as they are.
 
 ### `/tavi tasks`
 

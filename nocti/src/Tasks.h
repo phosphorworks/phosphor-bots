@@ -83,6 +83,29 @@ struct Question
     bool delivered = false; ///< the bot's session got the answer
 };
 
+/// What an answer did (TaskList::answerQuestion).
+struct AnswerOutcome
+{
+    /// answered: this call answered the question. repeat: the question has this answer already. gone: no
+    /// question waits for it. Only answered changes the list.
+    std::string result;
+    std::string reason; ///< for repeat and gone: what to say
+    std::optional<Question> question; ///< The question that has the answer. None for gone.
+};
+
+/// A call that a rule of the ask hook stopped for the owner (AskRules.h), until the session goes on.
+struct AskRecord
+{
+    std::int64_t id = 0;
+    std::string bot;
+    std::string session; ///< the id of the client's session, which names its requests in a view
+    std::string directory;
+    std::string command; ///< the command line of the call, as the hook cut it
+    std::string reason; ///< the reason of the rule
+    std::int64_t created = 0;
+    std::string call; ///< The id that the client gave the call (`tool_use_id`). Empty when it gave none.
+};
+
 struct Goal
 {
     int position = 0;
@@ -106,6 +129,7 @@ struct Notice
     std::int64_t task = 0;
     std::string bot;
     std::int64_t created = 0;
+    std::string key; ///< What names it among the open notices. Empty for a notice that has no name.
 };
 
 struct TaskEvent
@@ -212,8 +236,16 @@ public:
                  const std::vector<std::string>& options);
     /// Answers the oldest open question of the task. Throws TaskError when it has none.
     Question answer(std::int64_t id, const std::string& text);
+    /// Answers a question of the task: the question @p question, or with 0 its one open question. It is safe to
+    /// repeat, and it never throws for a question that is gone: the same answer again is a repeat, and an
+    /// answer for a question that has another answer, or for a task that ended or has no open question, changes
+    /// nothing and says so. Throws TaskError for a task or a question that the list does not have. With 0, it
+    /// also throws for a task with more than one open question, because a repeat would answer the next question.
+    AnswerOutcome answerQuestion(std::int64_t id, const std::string& text, std::int64_t question = 0);
     std::vector<Question> questions(std::int64_t id);
-    /// The answered questions of @p bot that its session did not get yet.
+    /// The questions with no answer of the tasks that did not end, the oldest first.
+    std::vector<Question> openQuestions();
+    /// The answered questions that the session of @p bot did not get yet: those of the tasks that @p bot has now.
     std::vector<Question> pendingAnswers(const std::string& bot);
     /// Marks the answer of the question @p question as delivered, after the session got it.
     void markDelivered(std::int64_t question);
@@ -245,6 +277,23 @@ public:
                 const std::string& key = {});
     std::vector<Notice> notices(int limit = 50);
     void closeNotice(const std::string& key);
+    /// Closes the open notices of @p kind whose key is not in @p keep. Returns the count that it closed.
+    int closeNotices(const std::string& kind, const std::vector<std::string>& keep);
+
+    // The calls that a rule of the ask hook stopped for the owner.
+    /// Records that @p session of @p bot asks the owner before @p command, for @p reason. @p call is the id
+    /// that the client gave the call. A session can wait at more than one call: calls side by side, and the
+    /// calls of its subagents. So a record with an id closes no other record. Without an id, the earlier
+    /// records of the session close. The same call again changes nothing. True when this call made the record.
+    bool recordAsk(const std::string& bot, const std::string& session, const std::string& directory,
+                   const std::string& command, const std::string& reason, const std::string& call = {});
+    /// The call @p call of @p session ran, so its record closes. With no @p call, all records of the session
+    /// close, because the session went on or its turn ended. Returns the count that it closed.
+    int settleAsks(const std::string& session, const std::string& call = {});
+    /// The open records that are not older than AskMaxAge, the oldest first.
+    std::vector<AskRecord> asks();
+    /// After this many seconds a record says nothing: its session ended with no sign.
+    static constexpr std::int64_t AskMaxAge = 24 * 3600;
 
     // Settings.
     /// The value of @p key, or its default. Throws TaskError for a key that listSettings() does not have.
@@ -264,6 +313,8 @@ private:
     void exec(const char* sql);
     void log(std::int64_t task, const std::string& bot, const std::string& kind, const std::string& detail);
     Task require(std::int64_t id);
+    /// answerQuestion(). With @p oldest and no @p question, the oldest of more than one open question.
+    AnswerOutcome answerIn(std::int64_t id, const std::string& text, std::int64_t question, bool oldest);
     /// Closes the notices that say why the task @p id waits. Inside the transaction of the change.
     void closeWaitNotices(std::int64_t id);
     std::int64_t now() const;
@@ -277,6 +328,7 @@ nlohmann::json toJson(const Task& task);
 nlohmann::json toJson(const Question& question);
 nlohmann::json toJson(const Goal& goal);
 nlohmann::json toJson(const Notice& notice);
+nlohmann::json toJson(const AskRecord& ask);
 nlohmann::json toJson(const BotRow& bot);
 
 } // namespace Nocti

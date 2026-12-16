@@ -495,6 +495,324 @@ TEST(Tasks, QuestionsWaitForTheOwnerAndReachTheBotOnce)
     EXPECT_TRUE(list.pendingAnswers("aster").empty());
 }
 
+TEST(Tasks, AnAnswerIsSafeToRepeatAndSaysWhenItsQuestionIsGone)
+{
+    const TestDir dir("tasks");
+    TaskList list(dir.file("tasks.db"));
+    list.add(request("a task"));
+    list.add(request("another task"));
+    // A task with no question: nothing changes, and it is no error.
+    AnswerOutcome outcome = list.answerQuestion(1, "x");
+    EXPECT_EQ(outcome.result, "gone");
+    EXPECT_EQ(outcome.reason, "T-1 has no open question: nothing changed");
+    EXPECT_FALSE(outcome.question);
+    list.claim(1, "aster", "agy");
+    const Question first = list.ask(1, "aster", "Which base?", {"main", "v3.6"});
+    const Question second = list.ask(1, "aster", "Which name?", {});
+    const std::size_t events = list.events(1).size();
+    // Two open questions: an answer with no number would, at its repeat, answer the second one.
+    EXPECT_THROW(list.answerQuestion(1, "main"), TaskError);
+    EXPECT_TRUE(list.pendingAnswers("aster").empty());
+
+    outcome = list.answerQuestion(1, "main", first.id);
+    EXPECT_EQ(outcome.result, "answered");
+    ASSERT_TRUE(outcome.question);
+    EXPECT_EQ(outcome.question->answer, "main");
+    EXPECT_TRUE(list.get(1)->needsOwner) << "the second question is open";
+    // The same answer from a second window: a repeat, with no second line of the event log.
+    outcome = list.answerQuestion(1, "main", first.id);
+    EXPECT_EQ(outcome.result, "repeat");
+    EXPECT_EQ(outcome.reason, "T-1 has this answer already: nothing changed");
+    ASSERT_TRUE(outcome.question);
+    EXPECT_EQ(outcome.question->id, first.id);
+    // Another answer for the question that has one changes nothing, and does not answer the next question.
+    outcome = list.answerQuestion(1, "v3.6", first.id);
+    EXPECT_EQ(outcome.result, "gone");
+    EXPECT_EQ(list.questions(1)[0].answer, "main");
+    EXPECT_FALSE(list.questions(1)[1].answer);
+    EXPECT_EQ(list.events(1).size(), events + 1);
+    EXPECT_EQ(list.pendingAnswers("aster").size(), 1U);
+
+    // With no number, the answer is for the one open question, and a repeat of it is a repeat.
+    EXPECT_EQ(list.answerQuestion(1, "panel").result, "answered");
+    EXPECT_EQ(list.answerQuestion(1, "panel").result, "repeat");
+    EXPECT_EQ(list.answerQuestion(1, "other").result, "gone");
+    EXPECT_FALSE(list.get(1)->needsOwner);
+    EXPECT_EQ(list.questions(1)[1].id, second.id);
+    EXPECT_EQ(list.questions(1)[1].answer, "panel");
+
+    // The question of a task that ended is gone. A question of another task, and a task that is not in the
+    // list, are errors of the caller.
+    const Question last = list.ask(1, "aster", "One more?", {});
+    list.cancel(1);
+    outcome = list.answerQuestion(1, "yes", last.id);
+    EXPECT_EQ(outcome.result, "gone");
+    EXPECT_EQ(outcome.reason, "T-1 is failed: nothing changed");
+    EXPECT_FALSE(list.questions(1)[2].answer);
+    EXPECT_TRUE(list.openQuestions().empty());
+    EXPECT_THROW(list.answerQuestion(2, "x", first.id), TaskError);
+    EXPECT_THROW(list.answerQuestion(9, "x"), TaskError);
+}
+
+TEST(Tasks, TheBotThatHasTheTaskNowGetsTheAnswer)
+{
+    const TestDir dir("tasks");
+    TaskList list(dir.file("tasks.db"));
+    list.add(request("a task"));
+    list.claim(1, "aster", "agy");
+    list.ask(1, "aster", "Which base?", {});
+    // The owner gives the task to another bot, and then answers.
+    list.give(1, "phee");
+    EXPECT_EQ(list.answerQuestion(1, "main").result, "answered");
+    EXPECT_TRUE(list.pendingAnswers("aster").empty());
+    EXPECT_TRUE(list.pendingAnswers("phee").empty()) << "phee did not claim the task yet";
+    EXPECT_TRUE(list.pendingAnswers("").empty());
+    list.claim(1, "phee", "claude-2");
+    ASSERT_EQ(list.pendingAnswers("phee").size(), 1U);
+    EXPECT_EQ(list.pendingAnswers("phee")[0].answer, "main");
+}
+
+TEST(Tasks, AnOldRecordOfTheAskHookDoesNotHideANewOne)
+{
+    const TestDir dir("tasks");
+    std::int64_t clock = 1000;
+    TaskList list(dir.file("tasks.db"), [&] {
+        return clock;
+    });
+    EXPECT_TRUE(list.recordAsk("nocti", "s1", "/w", "git tag v1", "a tag", "call-1"));
+    // The session ended with no sign, and comes back after a day with the same call.
+    clock += TaskList::AskMaxAge + 1;
+    EXPECT_TRUE(list.asks().empty());
+    EXPECT_TRUE(list.recordAsk("nocti", "s1", "/w", "git tag v1", "a tag", "call-1"));
+    EXPECT_EQ(list.asks().size(), 1U);
+}
+
+TEST(Tasks, TheRecordsOfTheAskHookCloseWhenTheSessionGoesOn)
+{
+    const TestDir dir("tasks");
+    std::int64_t clock = 1000;
+    TaskList list(dir.file("tasks.db"), [&] {
+        return clock;
+    });
+    EXPECT_TRUE(list.asks().empty());
+    EXPECT_TRUE(list.recordAsk("nocti", "s1", "/w", "git tag v1", "a tag"));
+    EXPECT_FALSE(list.recordAsk("nocti", "s1", "/w", "git tag v1", "a tag")); // a repeat
+    EXPECT_TRUE(list.recordAsk("phee", "s2", "/w", "gh release create v1", "a release"));
+    ASSERT_EQ(list.asks().size(), 2U);
+    EXPECT_EQ(list.asks()[0].reason, "a tag");
+    EXPECT_EQ(list.asks()[0].command, "git tag v1");
+    EXPECT_EQ(list.asks()[0].created, 1000);
+    // The next call of a session that asks takes the place of its record: a session of a client that gives no id waits
+    // at one call.
+    EXPECT_TRUE(list.recordAsk("nocti", "s1", "/w", "git push --force", "a forced push"));
+    ASSERT_EQ(list.asks().size(), 2U);
+    EXPECT_EQ(list.asks()[1].reason, "a forced push");
+    EXPECT_EQ(list.settleAsks("s1"), 1);
+    EXPECT_EQ(list.settleAsks("s1"), 0);
+    ASSERT_EQ(list.asks().size(), 1U);
+    EXPECT_EQ(list.asks()[0].bot, "phee");
+    // A record of a session that ended with no sign says nothing after a day.
+    clock += TaskList::AskMaxAge + 1;
+    EXPECT_TRUE(list.asks().empty());
+    EXPECT_THROW(list.recordAsk("nocti", "s1", "/w", "x", ""), TaskError);
+}
+
+TEST(Tasks, ASessionWaitsAtMoreThanOneCallWhenTheCallsHaveIds)
+{
+    const TestDir dir("tasks");
+    TaskList list(dir.file("tasks.db"));
+    // Two calls side by side, or a call of the session and one of its subagent: both wait.
+    EXPECT_TRUE(list.recordAsk("nocti", "s1", "/w", "git tag v1", "a tag", "call-1"));
+    EXPECT_TRUE(list.recordAsk("nocti", "s1", "/w", "gh release create v1", "a release", "call-2"));
+    EXPECT_FALSE(list.recordAsk("nocti", "s1", "/w", "git tag v1", "a tag", "call-1")); // a repeat
+    ASSERT_EQ(list.asks().size(), 2U);
+    EXPECT_EQ(list.asks()[0].call, "call-1");
+    // A call that ran closes its own record only, and a call that the list does not have closes nothing.
+    EXPECT_EQ(list.settleAsks("s1", "call-9"), 0);
+    EXPECT_EQ(list.settleAsks("s1", "call-1"), 1);
+    EXPECT_EQ(list.settleAsks("s1", "call-1"), 0);
+    ASSERT_EQ(list.asks().size(), 1U);
+    EXPECT_EQ(list.asks()[0].call, "call-2");
+    EXPECT_EQ(list.settleAsks("other", "call-2"), 0);
+    // The end of the turn closes what is left.
+    EXPECT_EQ(list.settleAsks("s1"), 1);
+    EXPECT_TRUE(list.asks().empty());
+}
+
+TEST(Tasks, NoticesOfAKindCloseExceptTheKeysToKeep)
+{
+    const TestDir dir("tasks");
+    TaskList list(dir.file("tasks.db"));
+    list.notice("slot", "one", 0, {}, "slot:1:1:1");
+    list.notice("slot", "two", 0, {}, "slot:2:2:2");
+    list.notice("route", "other", 0, {}, "model-down");
+    EXPECT_EQ(list.closeNotices("slot", {"slot:2:2:2"}), 1);
+    EXPECT_EQ(list.closeNotices("slot", {"slot:2:2:2"}), 0);
+    const auto left = list.notices();
+    ASSERT_EQ(left.size(), 2U);
+    EXPECT_EQ(left[0].key, "model-down");
+    EXPECT_EQ(left[1].key, "slot:2:2:2");
+}
+
+namespace {
+
+/// The tables of the format 1, as phosphor-bots#5 merged them.
+constexpr const char* FormatOne = R"sql(
+CREATE TABLE tasks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    request TEXT NOT NULL,
+    directory TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL DEFAULT 'open'
+        CHECK (state IN ('open', 'claimed', 'working', 'review', 'done', 'failed')),
+    bot TEXT NOT NULL DEFAULT '',
+    account TEXT NOT NULL DEFAULT '',
+    size TEXT NOT NULL DEFAULT '' CHECK (size IN ('', 'small', 'big')),
+    route_step TEXT NOT NULL DEFAULT '',
+    route_probability REAL,
+    source TEXT NOT NULL DEFAULT '',
+    origin TEXT NOT NULL DEFAULT '',
+    prs TEXT NOT NULL DEFAULT '[]',
+    progress TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL DEFAULT '',
+    verify INTEGER NOT NULL DEFAULT 0,
+    not_met_streak INTEGER NOT NULL DEFAULT 0,
+    verify_run TEXT NOT NULL DEFAULT '',
+    needs_owner INTEGER NOT NULL DEFAULT 0,
+    created INTEGER NOT NULL,
+    updated INTEGER NOT NULL,
+    claimed INTEGER NOT NULL DEFAULT 0,
+    finished INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX tasks_state ON tasks (state);
+CREATE TABLE bots (
+    bot TEXT PRIMARY KEY,
+    account TEXT NOT NULL DEFAULT '',
+    agent TEXT NOT NULL DEFAULT '',
+    roles TEXT NOT NULL DEFAULT '',
+    models TEXT NOT NULL DEFAULT '',
+    state_dir TEXT NOT NULL DEFAULT '',
+    cooldown_until INTEGER NOT NULL DEFAULT 0,
+    cooldown_reason TEXT NOT NULL DEFAULT '',
+    seen INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE questions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task INTEGER NOT NULL REFERENCES tasks (id),
+    bot TEXT NOT NULL DEFAULT '',
+    question TEXT NOT NULL,
+    options TEXT NOT NULL DEFAULT '[]',
+    answer TEXT,
+    asked INTEGER NOT NULL,
+    answered INTEGER NOT NULL DEFAULT 0,
+    delivered INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE goals (
+    task INTEGER NOT NULL REFERENCES tasks (id),
+    position INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    verdict TEXT NOT NULL DEFAULT '' CHECK (verdict IN ('', 'met', 'not met')),
+    note TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (task, position)
+);
+CREATE TABLE reports (
+    task INTEGER PRIMARY KEY REFERENCES tasks (id),
+    text TEXT NOT NULL,
+    bot TEXT NOT NULL DEFAULT '',
+    updated INTEGER NOT NULL
+);
+CREATE TABLE notices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    text TEXT NOT NULL,
+    task INTEGER NOT NULL DEFAULT 0,
+    bot TEXT NOT NULL DEFAULT '',
+    key TEXT NOT NULL DEFAULT '',
+    closed INTEGER NOT NULL DEFAULT 0,
+    created INTEGER NOT NULL
+);
+CREATE TABLE settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at INTEGER NOT NULL,
+    task INTEGER NOT NULL DEFAULT 0,
+    bot TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX events_task ON events (task);
+INSERT INTO tasks (request, state, bot, created, updated) VALUES ('a task of the old format', 'claimed', 'aster', 10, 10);
+INSERT INTO questions (task, bot, question, asked) VALUES (1, 'aster', 'Which base?', 11);
+INSERT INTO notices (kind, text, key, created) VALUES ('route', 'the model of the route gives no answer', 'model-down', 12);
+INSERT INTO settings (key, value) VALUES ('slot-ask', 'off');
+PRAGMA user_version = 1;
+)sql";
+
+void runSql(const std::string& path, const char* sql)
+{
+    sqlite3* db = nullptr;
+    ASSERT_EQ(sqlite3_open(path.c_str(), &db), SQLITE_OK);
+    char* message = nullptr;
+    EXPECT_EQ(sqlite3_exec(db, sql, nullptr, nullptr, &message), SQLITE_OK) << (message ? message : "");
+    sqlite3_free(message);
+    sqlite3_close(db);
+}
+
+int formatOf(const std::string& path)
+{
+    sqlite3* db = nullptr;
+    sqlite3_open(path.c_str(), &db);
+    sqlite3_stmt* statement = nullptr;
+    sqlite3_prepare_v2(db, "PRAGMA user_version", -1, &statement, nullptr);
+    const int version = sqlite3_step(statement) == SQLITE_ROW ? sqlite3_column_int(statement, 0) : -1;
+    sqlite3_finalize(statement);
+    sqlite3_close(db);
+    return version;
+}
+
+} // namespace
+
+TEST(Tasks, AListOfTheFormat1GetsTheNewTablesAndKeepsItsRows)
+{
+    const TestDir dir("tasks");
+    const std::string path = dir.file("tasks.db");
+    runSql(path, FormatOne);
+    ASSERT_EQ(formatOf(path), 1);
+    {
+        TaskList list(path);
+        EXPECT_EQ(list.get(1)->request, "a task of the old format");
+        EXPECT_EQ(list.setting("slot-ask"), "off");
+        ASSERT_EQ(list.notices().size(), 1U);
+        EXPECT_EQ(list.notices()[0].key, "model-down");
+        ASSERT_EQ(list.openQuestions().size(), 1U);
+        // What the new format adds works on the old rows.
+        EXPECT_TRUE(list.recordAsk("aster", "s1", "/w", "git tag v1", "a tag"));
+        EXPECT_EQ(list.answerQuestion(1, "main").result, "answered");
+    }
+    const int current = formatOf(path);
+    EXPECT_GT(current, 1);
+    // The steps are safe to repeat: a file that kept the old number (a crash between the step and the number
+    // cannot happen in one transaction, but a copy of an old header can) runs them again and loses nothing.
+    runSql(path, "PRAGMA user_version = 1");
+    {
+        TaskList list(path);
+        EXPECT_EQ(list.asks().size(), 1U);
+        EXPECT_EQ(list.questions(1)[0].answer, "main");
+    }
+    EXPECT_EQ(formatOf(path), current);
+    // A second open of the current format changes nothing.
+    {
+        TaskList list(path);
+        EXPECT_EQ(list.asks().size(), 1U);
+    }
+    // A file of a newer format is refused, and stays as it is.
+    runSql(path, "PRAGMA user_version = 999");
+    EXPECT_THROW(TaskList{path}, TaskError);
+    EXPECT_EQ(formatOf(path), 999);
+}
+
 TEST(Tasks, ThreeRunsWithAGoalNotMetWaitForTheOwner)
 {
     const TestDir dir("tasks");

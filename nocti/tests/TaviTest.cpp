@@ -102,6 +102,9 @@ struct World
         };
         sources.tasks = tasks;
         sources.run = [this](const std::vector<std::string>& argv) -> std::optional<std::string> {
+            // The slot watcher asks run-slot at a tick. Here it gets no answer, and its test has its own runner.
+            if (argv.at(0).ends_with("/run-slot"))
+                return std::nullopt;
             commands.push_back(argv);
             if (!changeWorks || argv.size() != 4)
                 return std::nullopt;
@@ -1029,4 +1032,69 @@ TEST(Tavi, ItWritesItsStateForAView)
     ASSERT_TRUE(row);
     EXPECT_EQ(row->agent, "router");
     EXPECT_EQ(row->stateDir, world.dir.file("state/tavi"));
+}
+
+TEST(Tavi, TheTickReportsASlotHeldOver15MinutesEachMinute)
+{
+    World w;
+    std::vector<std::vector<std::string>> slotCalls;
+    Json slots = Json::array({{{"slot", 1},
+                               {"state", "held"},
+                               {"pid", 4242},
+                               {"pid_start", 77},
+                               {"holder", "nocti"},
+                               {"command", {"cmake", "--build", "build"}},
+                               {"since", w.clock - 1000}}});
+    // The router's own runner of the tests, with a run-slot that answers.
+    w.tavi.reset();
+    Tavi::Sources sources;
+    sources.discord = [&w](const HttpRequest& request) {
+        return w.discord(request);
+    };
+    sources.tasks = w.tasks;
+    sources.run = [&](const std::vector<std::string>& argv) -> std::optional<std::string> {
+        if (argv.at(0) != w.dir.file("root") + "/workspace/tools/run-slot")
+            return std::nullopt;
+        slotCalls.push_back(argv);
+        return Json{{"slots", slots}}.dump();
+    };
+    sources.locked = [](const std::string&) {
+        return true;
+    };
+    sources.now = [&w] {
+        return w.clock;
+    };
+    sources.root = w.dir.file("root");
+    Tavi tavi(w.config, std::move(sources));
+
+    const auto slotNotices = [&] {
+        std::vector<Notice> out;
+        for (const auto& notice : w.tasks->notices())
+            if (notice.kind == "slot")
+                out.push_back(notice);
+        return out;
+    };
+    tavi.tick();
+    ASSERT_EQ(slotCalls.size(), 1U);
+    EXPECT_EQ(slotCalls[0],
+              (std::vector<std::string>{w.dir.file("root") + "/workspace/tools/run-slot", "--status", "--json"}));
+    ASSERT_EQ(slotNotices().size(), 1U);
+    EXPECT_EQ(slotNotices()[0].bot, "nocti");
+    // The ticks come each 30 seconds, and the watcher looks each minute.
+    w.clock += 30;
+    tavi.tick();
+    EXPECT_EQ(slotCalls.size(), 1U);
+    w.clock += 30;
+    slots = Json::array({{{"slot", 1}, {"state", "free"}}});
+    tavi.tick();
+    EXPECT_EQ(slotCalls.size(), 2U);
+    EXPECT_TRUE(slotNotices().empty());
+    // It reports only: no command of the router frees a slot.
+    for (const auto& call : slotCalls)
+        EXPECT_EQ(call.size(), 3U);
+    // With the setting off, the watcher starts no command.
+    w.tasks->setSetting("slot-ask", "off");
+    w.clock += 60;
+    tavi.tick();
+    EXPECT_EQ(slotCalls.size(), 2U);
 }

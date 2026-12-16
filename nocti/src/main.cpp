@@ -159,6 +159,12 @@ int main(int argc, char** argv)
                          recordBot},
                         taskList, &fleet);
     taskTools.registerTools(mcp);
+    // An answer to a question of the bot (task_ask) reaches the session at the next tick.
+    bot.onTick = [&bot, &taskTools] {
+        taskTools.deliverAnswers([&bot](const std::string& content, std::map<std::string, std::string> meta) {
+            bot.tell(content, std::move(meta));
+        });
+    };
     // Discord hears nothing until the session is initialized.
     mcp.onInitialized = [&bot, recordBot] {
         bot.start();

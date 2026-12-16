@@ -8,6 +8,7 @@
 #include "Tasks.h"
 
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -15,7 +16,7 @@
 namespace Nocti {
 
 /// The MCP tools of the shared task list, the same for Claude Code and Antigravity: task_open, task_claim,
-/// task_update, task_finish and task_report. Each acts as one bot. After a write, Agent Fleet reads its
+/// task_update, task_finish, task_report and task_ask. Each acts as one bot. After a write, Agent Fleet reads its
 /// sections again (Fleet::refresh).
 class TaskTools
 {
@@ -46,6 +47,20 @@ public:
     nlohmann::json update(const nlohmann::json& arguments);
     nlohmann::json finish(const nlohmann::json& arguments);
     nlohmann::json report(const nlohmann::json& arguments);
+    nlohmann::json ask(const nlohmann::json& arguments);
+
+    /// Gives the session each answer for a task that this bot has now, that the session did not get yet (the
+    /// bot's tick calls this). @p tell makes the event: a channel event for Claude Code, and an event of discord_next
+    /// for Antigravity. Its text has the task, the question and the answer, and its attributes are kind (answer), task
+    /// and question. An answer counts as given after @p tell returned, so a session that ends before that gets it
+    /// again. Returns the count. A list that cannot open is logged once, and gives nothing.
+    using Tell = std::function<void(const std::string& content, std::map<std::string, std::string> meta)>;
+    int deliverAnswers(const Tell& tell);
+
+    /// The limits of a question.
+    static constexpr std::size_t QuestionBytes = 2000;
+    static constexpr std::size_t MaxOptions = 8;
+    static constexpr std::size_t OptionBytes = 200;
 
 private:
     TaskList& list();
@@ -61,6 +76,7 @@ private:
     std::shared_ptr<TaskList> m_list;
     std::mutex m_mutex;
     std::once_flag m_started;
+    std::string m_deliverProblem; ///< the last error of deliverAnswers, so that one error is one log line
     Fleet* m_fleet;
 };
 

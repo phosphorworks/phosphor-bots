@@ -305,3 +305,106 @@ TEST(TaskTools, AListThatCannotOpenIsTheToolsError)
               }).find("the task list"),
               std::string::npos);
 }
+
+TEST(TaskTools, AskKeepsTheQuestionAndReturnsAtOnce)
+{
+    World world;
+    world.nocti.open({{"request", "fix the tab bar"}, {"directory", world.worktree}});
+    const std::size_t before = world.refreshes();
+    const Json answer = world.nocti.ask({{"task", "T-1"}, {"question", "Which base?"}, {"options", {"main", "v3.6"}}});
+    EXPECT_EQ(answer["task"], "T-1");
+    EXPECT_EQ(answer["state"], "asked");
+    EXPECT_EQ(answer["question"], 1);
+    EXPECT_NE(answer["next"].get<std::string>().find("Do not wait"), std::string::npos);
+    EXPECT_GT(world.refreshes(), before);
+    ASSERT_EQ(world.list->openQuestions().size(), 1U);
+    EXPECT_EQ(world.list->openQuestions()[0].options, (std::vector<std::string>{"main", "v3.6"}));
+    EXPECT_TRUE(world.list->get(1)->needsOwner);
+    // The same open question again is one question. A question with no options takes an answer in words.
+    EXPECT_EQ(
+        world.nocti.ask({{"task", "T-1"}, {"question", "Which base?"}, {"options", {"main", "v3.6"}}})["question"], 1);
+    EXPECT_EQ(world.nocti.ask({{"task", "T-1"}, {"question", "Which name?"}})["question"], 2);
+    EXPECT_EQ(world.list->openQuestions().size(), 2U);
+
+    // Only the bot that has the task asks, and a question has its limits.
+    const std::vector<std::pair<Json, std::string>> wrong = {
+        {{{"task", "T-1"}}, "question is needed"},
+        {{{"question", "x"}}, "task is the id"},
+        {{{"task", "T-1"}, {"question", std::string(TaskTools::QuestionBytes + 1, 'x')}}, "longer than 2000 bytes"},
+        {{{"task", "T-1"}, {"question", "x"}, {"options", "main"}}, "options is not a list"},
+        {{{"task", "T-1"}, {"question", "x"}, {"options", {"a", 7}}}, "an option is a text"},
+        {{{"task", "T-1"}, {"question", "x"}, {"options", {"a", ""}}}, "an option is a text"},
+        {{{"task", "T-1"}, {"question", "x"}, {"options", {std::string(TaskTools::OptionBytes + 1, 'x')}}},
+         "an option is a text"},
+        {{{"task", "T-1"}, {"question", "x"}, {"options", Json::array({"1", "2", "3", "4", "5", "6", "7", "8", "9"})}},
+         "8 options at most"},
+    };
+    for (const auto& [arguments, said] : wrong)
+        EXPECT_NE(failure([&] {
+                      world.nocti.ask(arguments);
+                  }).find(said),
+                  std::string::npos)
+            << said;
+    EXPECT_NE(failure([&] {
+                  world.phee.ask({{"task", "T-1"}, {"question", "Mine?"}});
+              }).find("phee does not have T-1"),
+              std::string::npos);
+    EXPECT_EQ(world.list->openQuestions().size(), 2U);
+}
+
+TEST(TaskTools, AnAnswerReachesTheSessionOfItsBotOnce)
+{
+    World world;
+    world.nocti.open({{"request", "fix the tab bar"}, {"directory", world.worktree}});
+    world.nocti.ask({{"task", "T-1"}, {"question", "Which base?"}, {"options", {"main", "v3.6"}}});
+    std::vector<std::pair<std::string, std::map<std::string, std::string>>> told;
+    const TaskTools::Tell tell = [&](const std::string& content, std::map<std::string, std::string> meta) {
+        told.emplace_back(content, std::move(meta));
+    };
+    // No answer yet: nothing for the session. The session of another bot never gets it.
+    EXPECT_EQ(world.nocti.deliverAnswers(tell), 0);
+    world.list->answerQuestion(1, "v3.6");
+    EXPECT_EQ(world.phee.deliverAnswers(tell), 0);
+    EXPECT_TRUE(told.empty());
+    EXPECT_EQ(world.nocti.deliverAnswers(tell), 1);
+    ASSERT_EQ(told.size(), 1U);
+    EXPECT_EQ(told[0].first, "The owner answered the question of T-1 (\"Which base?\"): v3.6");
+    EXPECT_EQ(told[0].second,
+              (std::map<std::string, std::string>{{"kind", "answer"}, {"task", "T-1"}, {"question", "1"}}));
+    EXPECT_EQ(world.nocti.deliverAnswers(tell), 0);
+    EXPECT_EQ(told.size(), 1U);
+    // A session that ends while it gets the answer gets it again: the answer counts only after the event.
+    world.nocti.ask({{"task", "T-1"}, {"question", "Which name?"}});
+    world.list->answerQuestion(1, "panel");
+    EXPECT_EQ(world.nocti.deliverAnswers([](const std::string&, std::map<std::string, std::string>) {
+        throw std::runtime_error("the session ended");
+    }),
+              0);
+    EXPECT_EQ(world.nocti.deliverAnswers(tell), 1);
+    EXPECT_EQ(told.back().second.at("question"), "2");
+    EXPECT_EQ(world.nocti.deliverAnswers({}), 0);
+}
+
+TEST(TaskTools, AListThatCannotOpenGivesNoAnswersAndDoesNotThrow)
+{
+    World world;
+    TaskTools broken(
+        world.optionsOf("nocti", "claude-1"),
+        []() -> std::shared_ptr<TaskList> {
+            throw TaskError("the task list: no file");
+        },
+        nullptr);
+    int told = 0;
+    // One error is one log line, not one each tick.
+    testing::internal::CaptureStderr();
+    for (int i = 0; i < 3; ++i)
+        EXPECT_EQ(broken.deliverAnswers([&](const std::string&, std::map<std::string, std::string>) {
+            ++told;
+        }),
+                  0);
+    const std::string logged = testing::internal::GetCapturedStderr();
+    EXPECT_EQ(told, 0);
+    const auto first = logged.find("the answers of the task list: the task list: no file");
+    ASSERT_NE(first, std::string::npos) << logged;
+    EXPECT_EQ(logged.find("the answers of the task list", first + 1), std::string::npos) << logged;
+}

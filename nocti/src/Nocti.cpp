@@ -664,6 +664,12 @@ void Bot::emit(const std::string& content, std::map<std::string, std::string> me
     m_mcp.channel(content, meta);
 }
 
+void Bot::tell(const std::string& content, std::map<std::string, std::string> meta)
+{
+    if (!m_passive)
+        emit(content, std::move(meta));
+}
+
 void Bot::notice(const std::string& text, std::map<std::string, std::string> meta)
 {
     if (!meta.contains("kind"))
@@ -2731,6 +2737,8 @@ void Bot::tick()
         postQueued(*due);
     releaseHeld(std::move(held));
     writeLine(ranOut || approverGone);
+    if (onTick)
+        onTick();
 }
 
 // ── The permission relay, tones and the status line ───────────────────────
