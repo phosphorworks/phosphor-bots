@@ -15,6 +15,7 @@
 #include "Time.h"
 #include "Usage.h"
 #include "Verifier.h"
+#include "Version.h"
 
 #include <algorithm>
 #include <charconv>
@@ -40,6 +41,50 @@ struct UsageError : std::runtime_error
     using std::runtime_error::runtime_error;
 };
 
+/// --help or -h among the options of a mode: the mode prints its usage and does nothing else. It is no
+/// std::exception, so that no handler inside a mode takes it for a failure.
+struct HelpWanted
+{
+};
+
+/// The usage of each command mode but `route` (Route.cpp), for --help.
+const std::map<std::string, std::string>& modeUsages()
+{
+    static const std::map<std::string, std::string> usages = {
+        {"tasks",
+         "usage: nocti tasks [list [--all|--active|--today]]\n"
+         "       nocti tasks show T-N [--width N] [--color]\n"
+         "       nocti tasks add [--dir DIR] [--bot BOT] [--big|--small] [--verify] REQUEST...\n"
+         "       nocti tasks route T-N big|small\n"
+         "       nocti tasks give T-N BOT\n"
+         "       nocti tasks cancel T-N\n"
+         "       nocti tasks answer T-N [--question N] TEXT...\n"
+         "       nocti tasks needs\n"
+         "       nocti tasks goal T-N TEXT...\n"
+         "       nocti tasks verify T-N [on|off]\n"
+         "       nocti tasks set [KEY [VALUE]]\n"
+         "Each form also takes --json, --db FILE and --root DIR before its text.\n"
+         "A text that starts with - goes after --.\n"},
+        {"status", "usage: nocti status [--json] [--root DIR] [--db FILE]\n"},
+        {"fleet",
+         "usage: nocti fleet lead|bots|open-tasks|topbar|needs [--root DIR] [--db FILE]\n"
+         "       nocti fleet panel|spawn [--root DIR] [--db FILE]\n"
+         "       nocti fleet tasks [--all|--active|--today|--id T-N] [--root DIR] [--db FILE]\n"
+         "Each form prints JSON for Agent Fleet of Afterglow.\n"},
+        {"check", "usage: nocti check DIR claude|agy [--root ROOT] [--bot ID [--db FILE]] [--json] [--color]\n"},
+        {"config", "usage: nocti config ID [--rules FILE] [--db FILE] [--color]\n"},
+        {"ask-hook",
+         "usage: nocti ask-hook [--rules FILE] [--bot ID] [--db FILE]\n"
+         "The hook reads the call on the standard input.\n"},
+        {"usage",
+         "usage: nocti usage record --bot ID [--agy] [--state DIR]\n"
+         "       nocti usage show --bot ID [--state DIR] [--json]\n"
+         "record reads the status line JSON on the standard input.\n"},
+        {"cooldown", "usage: nocti cooldown --bot ID [--clear] [--seconds N] [--state DIR] [--db FILE]\n"},
+    };
+    return usages;
+}
+
 /// The arguments of a mode: its options (those of @p valued take the next word as their value) and its words.
 struct Arguments
 {
@@ -57,6 +102,8 @@ struct Arguments
             if (!words.empty())
                 if (const auto text = textFrom.find(words[0]); text != textFrom.end() && words.size() >= text->second)
                     onlyWords = true;
+            if (!onlyWords && (argument == "--help" || argument == "-h"))
+                throw HelpWanted();
             if (onlyWords || !argument.starts_with("--")) {
                 words.push_back(argument);
             } else if (argument == "--") {
@@ -933,7 +980,6 @@ constexpr std::size_t AskCommandBytes = 297; ///< with the "…" of a cut line, 
 
 int askHookMode(const std::vector<std::string>& args, std::istream& in, std::ostream& out, const CliEnv& env)
 {
-    const Json hook = Json::parse(readAll(in), nullptr, false);
     std::vector<AskRule> rules;
     // A hook that is set up wrong must not go by with no sign, and must not block every call either (the exit
     // status 2 of a hook does that): every Bash call then asks, and the reason says what is wrong.
@@ -963,6 +1009,8 @@ int askHookMode(const std::vector<std::string>& args, std::istream& in, std::ost
     } catch (const UsageError& wrong) {
         problem = std::format("the command of the ask hook: {}", wrong.what());
     }
+    // The call is read after the arguments, so that --help reads nothing.
+    const Json hook = Json::parse(readAll(in), nullptr, false);
     if (!problem.empty())
         rules = {{".", std::format("{}. Correct it: until then, every command asks", problem), "ask", ""}};
     rules.insert(rules.end(), defaultAskRules().begin(), defaultAskRules().end());
@@ -1201,6 +1249,9 @@ std::optional<int> runCli(const std::vector<std::string>& args, std::istream& in
         if (args[0] == "usage")
             return usageMode(args, in, out, now);
         return cooldownMode(args, out, env, now);
+    } catch (const HelpWanted&) {
+        out << modeUsages().at(args[0]);
+        return 0;
     } catch (const UsageError& error) {
         err << "nocti " << args[0] << ": " << error.what() << "\n";
         return 2;
@@ -1209,6 +1260,47 @@ std::optional<int> runCli(const std::vector<std::string>& args, std::istream& in
         err << "nocti " << args[0] << ": " << error.what() << "\n";
         return 1;
     }
+}
+
+std::optional<int> readBotArgs(const std::vector<std::string>& args, BotArgs& into, std::ostream& out,
+                               std::ostream& err)
+{
+    into = BotArgs{};
+    into.bot = DefaultBot;
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const std::string& argument = args[i];
+        if (argument == "--help" || argument == "-h") {
+            out << "usage: nocti [--bot ID] [--env FILE] [--active]   the bot, an MCP server on stdio for a session\n"
+                   "       nocti [--bot ID] [--env FILE] --daemon     a router bot, with no session\n"
+                   "       nocti --version | --help | -h\n"
+                   "       nocti MODE [ARG...]                        a command that is no bot\n"
+                   "The modes are tasks, status, fleet, check, config, ask-hook, usage, cooldown and route.\n"
+                   "nocti MODE --help prints the usage of a mode.\n";
+            return 0;
+        }
+        if (argument == "--version") {
+            out << "nocti " << Version << "\n";
+            return 0;
+        }
+        if (argument == "--env" || argument == "--bot") {
+            if (i + 1 >= args.size()) {
+                err << "nocti: " << argument << " needs a value\n";
+                return 2;
+            }
+            (argument == "--env" ? into.envPath : into.bot) = args[++i];
+        } else if (argument == "--active") {
+            into.active = true;
+        } else if (argument == "--daemon") {
+            into.daemon = true;
+        } else if (argument.starts_with("-")) {
+            err << "nocti: " << argument << " is no option. nocti --help prints the usage\n";
+            return 2;
+        } else {
+            err << "nocti: \"" << argument << "\" is no mode. nocti --help prints the usage\n";
+            return 2;
+        }
+    }
+    return std::nullopt;
 }
 
 } // namespace Nocti

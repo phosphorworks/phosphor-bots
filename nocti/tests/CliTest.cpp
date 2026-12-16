@@ -8,6 +8,7 @@
 #include "TestDir.h"
 #include "TestSandbox.h"
 #include "Usage.h"
+#include "Version.h"
 
 #include <gtest/gtest.h>
 
@@ -17,6 +18,7 @@
 #include <fstream>
 #include <map>
 #include <sstream>
+#include <tuple>
 
 using namespace Nocti;
 using Json = nlohmann::json;
@@ -1155,4 +1157,119 @@ echo '{"slots": [{"slot": 1, "state": "held", "holder": "nocti", "since": 1}, {"
     // loaded machine.
     EXPECT_LT(took, std::chrono::seconds(10));
     EXPECT_GE(took, std::chrono::milliseconds(1500));
+}
+
+TEST(Cli, HelpOfEachModePrintsItsUsage)
+{
+    // --help and -h print the usage of the mode on the standard output, with the exit status 0. They open no
+    // task list and start no program.
+    for (const std::string mode : {"tasks", "status", "fleet", "check", "config", "ask-hook", "usage", "cooldown"})
+        for (const std::string help : {"--help", "-h"}) {
+            Shell shell;
+            const Outcome outcome = shell.run({mode, help});
+            EXPECT_EQ(outcome.status, 0) << mode << " " << help << ": " << outcome.err;
+            EXPECT_TRUE(outcome.out.starts_with("usage: nocti " + mode + " "))
+                << mode << " " << help << ": " << outcome.out;
+            EXPECT_EQ(outcome.err, "") << mode << " " << help;
+            EXPECT_TRUE(shell.started.empty()) << mode << " " << help;
+            EXPECT_FALSE(std::filesystem::exists(shell.file("tasks.db"))) << mode << " " << help;
+        }
+    // After a verb too.
+    for (const std::vector<std::string>& args : {std::vector<std::string>{"tasks", "show", "--help"},
+                                                 {"tasks", "add", "-h"},
+                                                 {"fleet", "bots", "--help"},
+                                                 {"usage", "show", "--help"},
+                                                 {"check", "dir", "claude", "-h"}}) {
+        Shell shell;
+        const Outcome outcome = shell.run(args);
+        EXPECT_EQ(outcome.status, 0) << testing::PrintToString(args) << ": " << outcome.err;
+        EXPECT_TRUE(outcome.out.starts_with("usage: nocti " + args[0] + " ")) << outcome.out;
+        EXPECT_TRUE(shell.started.empty()) << testing::PrintToString(args);
+        EXPECT_FALSE(std::filesystem::exists(shell.file("tasks.db"))) << testing::PrintToString(args);
+    }
+}
+
+TEST(Cli, HelpInTheTextOfATaskStaysText)
+{
+    Shell shell;
+    const Outcome added = shell.run({"tasks", "add", "explain", "--help", "and", "-h"});
+    EXPECT_EQ(added.status, 0) << added.err;
+    EXPECT_EQ(added.out, "T-1 open · no bot · explain --help and -h\n");
+}
+
+TEST(Cli, HelpOfTheAskHookReadsNoCall)
+{
+    // The hook reads its call from the standard input. With --help it prints the usage and reads nothing.
+    std::istringstream in(R"({"tool_name": "Bash", "tool_input": {"command": "true"}})");
+    std::ostringstream out;
+    std::ostringstream err;
+    EXPECT_EQ(runCli({"ask-hook", "--help"}, in, out, err), 0);
+    EXPECT_TRUE(out.str().starts_with("usage: nocti ask-hook ")) << out.str();
+    EXPECT_EQ(in.peek(), '{');
+}
+
+TEST(Cli, HelpOfTheRoutePrintsItsUsage)
+{
+    for (const std::vector<std::string>& args : {std::vector<std::string>{"route", "--help"}, {"route", "-h"}}) {
+        std::istringstream in;
+        std::ostringstream out;
+        std::ostringstream err;
+        EXPECT_EQ(runCli(args, in, out, err), 0) << testing::PrintToString(args) << ": " << err.str();
+        EXPECT_TRUE(out.str().starts_with("usage: nocti route ")) << out.str();
+        EXPECT_EQ(err.str(), "");
+    }
+}
+
+TEST(Cli, TheCommandLineOfTheBot)
+{
+    const auto read = [](const std::vector<std::string>& args, BotArgs& into) {
+        std::ostringstream out;
+        std::ostringstream err;
+        const auto status = readBotArgs(args, into, out, err);
+        return std::tuple{status, out.str(), err.str()};
+    };
+    BotArgs bot;
+    EXPECT_EQ(std::get<0>(read({"--bot", "phee", "--env", "/nowhere/phee.env", "--active"}, bot)), std::nullopt);
+    EXPECT_EQ(bot.bot, "phee");
+    EXPECT_EQ(bot.envPath, "/nowhere/phee.env");
+    EXPECT_TRUE(bot.active);
+    EXPECT_FALSE(bot.daemon);
+    BotArgs none;
+    EXPECT_EQ(std::get<0>(read({}, none)), std::nullopt);
+    EXPECT_EQ(none.bot, "nocti");
+    BotArgs router;
+    EXPECT_EQ(std::get<0>(read({"--bot", "tavi", "--daemon"}, router)), std::nullopt);
+    EXPECT_TRUE(router.daemon);
+    // Each call sets the fields anew.
+    EXPECT_EQ(std::get<0>(read({}, router)), std::nullopt);
+    EXPECT_FALSE(router.daemon);
+    EXPECT_EQ(router.bot, "nocti");
+
+    // --help and -h print the usage and end the program, wherever they stand.
+    for (const std::vector<std::string>& args : {std::vector<std::string>{"--help"}, {"-h"}, {"--bot", "phee", "-h"}}) {
+        BotArgs into;
+        const auto [status, out, err] = read(args, into);
+        EXPECT_EQ(status, 0) << args.back();
+        EXPECT_TRUE(out.starts_with("usage: nocti ")) << out;
+        EXPECT_NE(out.find("nocti MODE --help"), std::string::npos) << out;
+        EXPECT_EQ(err, "");
+    }
+    BotArgs version;
+    EXPECT_EQ(read({"--version"}, version),
+              std::tuple(std::optional<int>(0), std::string("nocti ") + Version + "\n", std::string()));
+
+    // A wrong command line is an error, and no bot runs.
+    for (const auto& [args, said] : std::vector<std::pair<std::vector<std::string>, std::string>>{
+             {{"--frobnicate"}, "nocti: --frobnicate is no option"},
+             {{"-x"}, "nocti: -x is no option"},
+             {{"--env"}, "nocti: --env needs a value"},
+             {{"--bot", "phee", "--bot"}, "nocti: --bot needs a value"},
+             {{"stray"}, "nocti: \"stray\" is no mode"},
+             {{"--bot", "phee", "help"}, "nocti: \"help\" is no mode"}}) {
+        BotArgs into;
+        const auto [status, out, err] = read(args, into);
+        EXPECT_EQ(status, 2) << said;
+        EXPECT_EQ(out, "");
+        EXPECT_TRUE(err.starts_with(said)) << err;
+    }
 }

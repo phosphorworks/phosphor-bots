@@ -433,3 +433,40 @@ TEST(Route, TheEvalModePrintsCountsAndNoMessage)
                           }),
               1);
 }
+
+TEST(Route, HelpPrintsTheUsageAndAsksNoModel)
+{
+    // --help and -h are no text for the model, wherever they stand before the text.
+    for (const std::vector<std::string>& args : {std::vector<std::string>{"--help"},
+                                                 {"-h"},
+                                                 {"text", "--help"},
+                                                 {"text", "-h", "is", "it", "green?"},
+                                                 {"eval", "--help"},
+                                                 {"eval", "file.json", "-h"}}) {
+        int calls = 0;
+        std::ostringstream out;
+        std::ostringstream err;
+        EXPECT_EQ(runRouteCli(args, out, err, fixed("small", &calls)), 0) << testing::PrintToString(args);
+        EXPECT_TRUE(out.str().starts_with("usage: nocti route ")) << out.str();
+        EXPECT_EQ(err.str(), "");
+        EXPECT_EQ(calls, 0);
+    }
+    // After --, they are words of the text.
+    int calls = 0;
+    std::ostringstream out;
+    std::ostringstream err;
+    EXPECT_EQ(runRouteCli({"text", "--", "--help"}, out, err, fixed("small", &calls)), 0) << err.str();
+    EXPECT_EQ(out.str(), "small (90.0%)\n");
+    EXPECT_EQ(calls, 1);
+}
+
+TEST(Route, AnUnknownOptionIsAnError)
+{
+    int calls = 0;
+    std::ostringstream out;
+    std::ostringstream err;
+    EXPECT_EQ(runRouteCli({"text", "--frobnicate", "x"}, out, err, fixed("small", &calls)), 2);
+    EXPECT_EQ(out.str(), "");
+    EXPECT_NE(err.str().find("--frobnicate is no option here"), std::string::npos) << err.str();
+    EXPECT_EQ(calls, 0);
+}
