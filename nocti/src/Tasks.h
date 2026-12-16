@@ -112,6 +112,7 @@ struct AskRecord
     std::string reason; ///< the reason of the rule
     std::int64_t created = 0;
     std::string call; ///< The id that the client gave the call (`tool_use_id`). Empty when it gave none.
+    std::string agent; ///< The id of the subagent that made the call (`agent_id`). Empty for the main agent.
 };
 
 struct Goal
@@ -325,12 +326,18 @@ public:
     /// Records that @p session of @p bot asks the owner before @p command, for @p reason. @p call is the id
     /// that the client gave the call. A session can wait at more than one call: calls side by side, and the
     /// calls of its subagents. So a record with an id closes no other record. Without an id, the earlier
-    /// records of the session close. The same call again changes nothing. True when this call made the record.
+    /// records of the same agent close. The same call again changes nothing. @p agent is the id of the subagent
+    /// that made the call, and empty for the main agent. True when this call made the record.
     bool recordAsk(const std::string& bot, const std::string& session, const std::string& directory,
-                   const std::string& command, const std::string& reason, const std::string& call = {});
-    /// The call @p call of @p session ran, so its record closes. With no @p call, all records of the session
-    /// close, because the session went on or its turn ended. Returns the count that it closed.
+                   const std::string& command, const std::string& reason, const std::string& call = {},
+                   const std::string& agent = {});
+    /// The call @p call of @p session ended, so its record closes. With no @p call, all records of the session
+    /// close, because the session ended. Returns the count that it closed.
     int settleAsks(const std::string& session, const std::string& call = {});
+    /// The turn of one agent of @p session ended: the records of @p agent close, and those of the other agents
+    /// stay. An empty @p agent is the main agent. A subagent can still wait at a call when the turn of the main
+    /// agent ends. Returns the count that it closed.
+    int settleAgentAsks(const std::string& session, const std::string& agent);
     /// The open records that are not older than AskMaxAge, the oldest first.
     std::vector<AskRecord> asks();
     /// After this many seconds a record says nothing: its session ended with no sign.

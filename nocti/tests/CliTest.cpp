@@ -67,6 +67,13 @@ struct Shell : TestDir
         env.cwd = path.string();
         env.fleetRefresh = refresh;
         env.verifier.run = [this](const ProcessRequest& request) {
+            // The commands of the evidence (git, gh) print nothing here.
+            if (request.argv.at(0) != "claude") {
+                ProcessResult nothing;
+                nothing.started = true;
+                nothing.status = 0;
+                return nothing;
+            }
             verifierRuns.push_back(request);
             return verifierAnswer;
         };
@@ -544,6 +551,82 @@ TEST(Cli, TheAskHookKeepsTheReasonForAViewUntilTheSessionGoesOn)
     EXPECT_EQ(waiting()[0]["call"], "call-3");
     // The owner denied call-3: no PostToolUse comes, and the end of the turn closes the record.
     shell.run(hook, Json{{"hook_event_name", "Stop"}, {"session_id", "session-2"}}.dump());
+    EXPECT_TRUE(waiting().empty());
+
+    // A subagent runs in the session of its parent, and its events have its `agent_id`. It can wait at a call
+    // while the turn of the parent ends, so the Stop of the parent does not close its record.
+    const auto ofAgent = [](const std::string& event, const std::string& agent, const std::string& id,
+                            const std::string& command) {
+        Json input = {{"hook_event_name", event}, {"session_id", "session-2"}, {"cwd", "/w"}};
+        if (!agent.empty()) {
+            input["agent_id"] = agent;
+            input["agent_type"] = "general-purpose";
+        }
+        if (!id.empty()) {
+            input["tool_use_id"] = id;
+            input["tool_name"] = "Bash";
+            input["tool_input"] = {{"command", command}};
+        }
+        return input.dump();
+    };
+    shell.run(hook, ofAgent("PreToolUse", "agent-a", "call-a", "git tag v4.0.0"));
+    shell.run(hook, ofAgent("PreToolUse", "agent-b", "call-b", "gh release create v4.0.0"));
+    shell.run(hook, ofAgent("PreToolUse", "", "call-m", "git push --force origin main"));
+    ASSERT_EQ(waiting().size(), 3U);
+    EXPECT_EQ(waiting()[0]["agent"], "agent-a");
+    EXPECT_EQ(waiting()[2]["agent"], "");
+    // The turn of the main agent ends: only the record of the main agent closes.
+    shell.run(hook, ofAgent("Stop", "", "", ""));
+    ASSERT_EQ(waiting().size(), 2U);
+    EXPECT_EQ(waiting()[0]["call"], "call-a");
+    EXPECT_EQ(waiting()[1]["call"], "call-b");
+    // The call of a subagent ends: its own record closes. The end of the other subagent closes that one's.
+    shell.run(hook, ofAgent("PostToolUse", "agent-a", "call-a", "git tag v4.0.0"));
+    ASSERT_EQ(waiting().size(), 1U);
+    EXPECT_EQ(waiting()[0]["agent"], "agent-b");
+    shell.run(hook, ofAgent("SubagentStop", "agent-a", "", ""));
+    EXPECT_EQ(waiting().size(), 1U) << "the end of another subagent closes nothing of this one";
+    shell.run(hook, ofAgent("SubagentStop", "agent-b", "", ""));
+    EXPECT_TRUE(waiting().empty());
+    // The end of the session closes every record of it, of each agent, and none of another session.
+    shell.run(hook, ofAgent("PreToolUse", "agent-a", "call-c", "git tag v5.0.0"));
+    shell.run(hook, ofAgent("PreToolUse", "", "call-d", "git tag v6.0.0"));
+    shell.run(hook,
+              Json{{"hook_event_name", "PreToolUse"},
+                   {"session_id", "session-9"},
+                   {"tool_use_id", "call-z"},
+                   {"tool_name", "Bash"},
+                   {"tool_input", {{"command", "git tag v7.0.0"}}}}
+                  .dump());
+    ASSERT_EQ(waiting().size(), 3U);
+    shell.run(hook, Json{{"hook_event_name", "SessionEnd"}, {"session_id", "session-2"}, {"reason", "other"}}.dump());
+    ASSERT_EQ(waiting().size(), 1U);
+    EXPECT_EQ(waiting()[0]["session"], "session-9");
+    // Each other event that has the id of a call closes the record of that call.
+    shell.run(hook,
+              Json{{"hook_event_name", "PermissionDenied"},
+                   {"session_id", "session-9"},
+                   {"tool_use_id", "call-z"},
+                   {"tool_name", "Bash"}}
+                  .dump());
+    EXPECT_TRUE(waiting().empty());
+
+    // A SubagentStop that names no subagent closes nothing: the main agent can still wait at its own call.
+    shell.run(hook, ofAgent("PreToolUse", "", "call-n", "git tag v8.0.0"));
+    shell.run(hook, ofAgent("SubagentStop", "", "", ""));
+    ASSERT_EQ(waiting().size(), 1U);
+    // A client that gives no id of a call: a call of a subagent that asks nothing says that the subagent went
+    // on, and nothing of the main agent.
+    shell.run(hook,
+              Json{{"hook_event_name", "PreToolUse"},
+                   {"session_id", "session-2"},
+                   {"agent_id", "agent-a"},
+                   {"tool_name", "Bash"},
+                   {"tool_input", {{"command", "ls"}}}}
+                  .dump());
+    ASSERT_EQ(waiting().size(), 1U);
+    EXPECT_EQ(waiting()[0]["call"], "call-n");
+    shell.run(hook, ofAgent("Stop", "", "", ""));
     EXPECT_TRUE(waiting().empty());
 
     // Without --bot, and without the id of the session, the hook keeps nothing.

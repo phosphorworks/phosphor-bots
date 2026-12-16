@@ -131,15 +131,29 @@ CREATE TABLE IF NOT EXISTS asks (
     // 3: the result of the last verifier run of a task, and the configuration directory of a bot. The columns
     // come from TaskList::addColumn in the constructor, because ALTER TABLE has no IF NOT EXISTS.
     "",
+    // 4: the agent of a call that the ask hook stopped (a subagent of the session, or the main agent). A column
+    // again.
+    "",
 };
 constexpr int SchemaVersion = 1 + int(std::size(Migrations));
 
-/// The columns of the format 3: table, column, definition.
-constexpr const char* FormatThreeColumns[][3] = {
-    {"tasks", "verify_state", "TEXT NOT NULL DEFAULT ''"},  {"tasks", "verify_reason", "TEXT NOT NULL DEFAULT ''"},
-    {"tasks", "verify_bot", "TEXT NOT NULL DEFAULT ''"},    {"tasks", "verify_at", "INTEGER NOT NULL DEFAULT 0"},
-    {"tasks", "verify_told", "INTEGER NOT NULL DEFAULT 1"}, {"tasks", "verify_report", "INTEGER NOT NULL DEFAULT 0"},
-    {"bots", "config_dir", "TEXT NOT NULL DEFAULT ''"},
+/// The columns that a format adds: the format, the table, the column and its definition.
+struct NewColumn
+{
+    int format;
+    const char* table;
+    const char* column;
+    const char* definition;
+};
+constexpr NewColumn NewColumns[] = {
+    {3, "tasks", "verify_state", "TEXT NOT NULL DEFAULT ''"},
+    {3, "tasks", "verify_reason", "TEXT NOT NULL DEFAULT ''"},
+    {3, "tasks", "verify_bot", "TEXT NOT NULL DEFAULT ''"},
+    {3, "tasks", "verify_at", "INTEGER NOT NULL DEFAULT 0"},
+    {3, "tasks", "verify_told", "INTEGER NOT NULL DEFAULT 1"},
+    {3, "tasks", "verify_report", "INTEGER NOT NULL DEFAULT 0"},
+    {3, "bots", "config_dir", "TEXT NOT NULL DEFAULT ''"},
+    {4, "asks", "agent", "TEXT NOT NULL DEFAULT ''"},
 };
 
 constexpr const char* TaskColumns =
@@ -411,9 +425,9 @@ TaskList::TaskList(const std::string& path, Now now)
             }
             for (; version < SchemaVersion; ++version) {
                 exec(Migrations[version - 1]);
-                if (version + 1 == 3)
-                    for (const auto& column : FormatThreeColumns)
-                        addColumn(column[0], column[1], column[2]);
+                for (const auto& column : NewColumns)
+                    if (column.format == version + 1)
+                        addColumn(column.table, column.column, column.definition);
             }
             exec(std::format("PRAGMA user_version = {}", SchemaVersion).c_str());
         }
@@ -1310,7 +1324,8 @@ int TaskList::closeNotices(const std::string& kind, const std::vector<std::strin
 }
 
 bool TaskList::recordAsk(const std::string& bot, const std::string& session, const std::string& directory,
-                         const std::string& command, const std::string& reason, const std::string& call)
+                         const std::string& command, const std::string& reason, const std::string& call,
+                         const std::string& agent)
 {
     if (reason.empty())
         throw TaskError("a record of the ask hook needs the reason");
@@ -1318,25 +1333,28 @@ bool TaskList::recordAsk(const std::string& bot, const std::string& session, con
     {
         Statement same(*this,
                        "SELECT 1 FROM asks WHERE closed = 0 AND bot = ? AND session = ? AND call = ? AND "
-                       "command = ? AND reason = ? AND created >= ?");
-        same.bind(bot).bind(session).bind(call).bind(command).bind(reason).bind(now() - AskMaxAge);
+                       "agent = ? AND command = ? AND reason = ? AND created >= ?");
+        same.bind(bot).bind(session).bind(call).bind(agent).bind(command).bind(reason).bind(now() - AskMaxAge);
         if (same.step())
             return false; // a repeat
     }
-    // A call with no id cannot be told from the one before it: the session waits at this one now.
+    // A call with no id cannot be told from the one before it: its agent waits at this one now.
     if (call.empty())
-        Statement(*this, "UPDATE asks SET closed = 1 WHERE closed = 0 AND bot = ? AND session = ?")
+        Statement(*this, "UPDATE asks SET closed = 1 WHERE closed = 0 AND bot = ? AND session = ? AND agent = ?")
             .bind(bot)
             .bind(session)
+            .bind(agent)
             .run();
     Statement(*this,
-              "INSERT INTO asks (bot, session, directory, command, reason, call, created) VALUES (?, ?, ?, ?, ?, ?, ?)")
+              "INSERT INTO asks (bot, session, directory, command, reason, call, agent, created) VALUES (?, ?, "
+              "?, ?, ?, ?, ?, ?)")
         .bind(bot)
         .bind(session)
         .bind(directory)
         .bind(command)
         .bind(reason)
         .bind(call)
+        .bind(agent)
         .bind(now())
         .run();
     // The old records only fill the file.
@@ -1358,16 +1376,28 @@ int TaskList::settleAsks(const std::string& session, const std::string& call)
     return changed;
 }
 
+int TaskList::settleAgentAsks(const std::string& session, const std::string& agent)
+{
+    Transaction transaction(*this);
+    const int changed = Statement(*this, "UPDATE asks SET closed = 1 WHERE closed = 0 AND session = ? AND agent = ?")
+                            .bind(session)
+                            .bind(agent)
+                            .run();
+    transaction.commit();
+    return changed;
+}
+
 std::vector<AskRecord> TaskList::asks()
 {
-    Statement read(*this,
-                   "SELECT id, bot, session, directory, command, reason, created, call FROM asks WHERE closed = 0 "
-                   "AND created >= ? ORDER BY id");
+    Statement read(
+        *this,
+        "SELECT id, bot, session, directory, command, reason, created, call, agent FROM asks WHERE closed = 0 "
+        "AND created >= ? ORDER BY id");
     read.bind(now() - AskMaxAge);
     std::vector<AskRecord> out;
     while (read.step())
         out.push_back({read.number(0), read.text(1), read.text(2), read.text(3), read.text(4), read.text(5),
-                       read.number(6), read.text(7)});
+                       read.number(6), read.text(7), read.text(8)});
     return out;
 }
 
@@ -1495,7 +1525,8 @@ Json toJson(const Notice& notice)
 Json toJson(const AskRecord& ask)
 {
     return {{"id", ask.id},           {"bot", ask.bot},       {"session", ask.session}, {"directory", ask.directory},
-            {"command", ask.command}, {"reason", ask.reason}, {"created", ask.created}, {"call", ask.call}};
+            {"command", ask.command}, {"reason", ask.reason}, {"created", ask.created}, {"call", ask.call},
+            {"agent", ask.agent}};
 }
 
 Json toJson(const BotRow& bot)

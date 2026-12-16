@@ -164,12 +164,14 @@ TEST(TestGuardDeathTest, TheRealRunnerRefusesAProgramThatIsNoStub)
 
 TEST(TestGuard, AStubStartsRecordsItsCallAndFails)
 {
-    for (const char* program : {"aglow", "afterglow", "agy", "claude", "ollama", "systemctl", "systemd-run"})
+    for (const char* program :
+         {"aglow", "afterglow", "agy", "claude", "gh", "git", "ollama", "systemctl", "systemd-run"})
         EXPECT_FALSE(runCommand({program, "one", "two words"})) << program;
-    EXPECT_EQ(takeStubCalls(),
-              (std::vector<std::string>{"aglow one two words", "afterglow one two words", "agy one two words",
-                                        "claude one two words", "ollama one two words", "systemctl one two words",
-                                        "systemd-run one two words"}));
+    EXPECT_EQ(
+        takeStubCalls(),
+        (std::vector<std::string>{"aglow one two words", "afterglow one two words", "agy one two words",
+                                  "claude one two words", "gh one two words", "git one two words",
+                                  "ollama one two words", "systemctl one two words", "systemd-run one two words"}));
     EXPECT_TRUE(takeStubCalls().empty());
 }
 

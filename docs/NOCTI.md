@@ -432,7 +432,7 @@ list of items for a view, and `nocti status --json` has that list as `needs`.
 | --- | --- | --- |
 | `question` | an open question of a task that did not end | `question` (its number), `options`, `answer_argv` |
 | `slot` | a build slot that one run holds over 15 minutes | `slot` (its number), `key` |
-| `ask` | a call that a rule of the ask hook stopped (see [The ask rules](#the-ask-rules)) | `reason`, `command` (300 bytes at most), `session`, `call`, `directory` |
+| `ask` | a call that a rule of the ask hook stopped (see [The ask rules](#the-ask-rules)) | `reason`, `command` (300 bytes at most), `session`, `call`, `agent`, `directory` |
 | `verify` | a task with 3 verifier runs in a row with a goal not met (see [The verifier](#the-verifier)) | `streak`, `reason`, `request`, `not_met` (a list of `goal`, `text` and `note`) |
 
 Every item has `kind`, `bot`, `task` (such as `T-4`, or null), `text` (one line), `since` (a Unix time) and
@@ -446,7 +446,8 @@ words for a start with no shell. Its first word is `nocti`.
   asked.
 - The `task` of a `slot` item and of an `ask` item is the task that the bot has now.
 - An `ask` item has the `session` of its client and the `call` (the `tool_use_id` of the client, or an empty
-  text). They name the same call in the view of the client's requests.
+  text). They name the same call in the view of the client's requests. Its `agent` is the `agent_id` of the
+  subagent that made the call, or an empty text for the main agent.
 - A `verify` item has one action, `["nocti", "tasks", "show", "T-4"]`. Its `text` and its `reason` name each
   goal that is not met, with the note of the verifier.
 - A `slot` item and an `ask` item have no action. The owner frees a slot with `workspace/tools/run-slot --free N`,
@@ -525,23 +526,74 @@ The verifier is always Claude Code in print mode. One run is this command, in th
 prompt on its standard input:
 
     claude --print --permission-mode dontAsk --strict-mcp-config --mcp-config '{"mcpServers":{}}' \
-        --tools Read,Grep,Glob,Bash \
-        --allowedTools Read Grep Glob 'Bash(git log*)' 'Bash(git diff*)' 'Bash(gh * view*)' 'Bash(gh * list*)' \
+        --tools Read,Grep,Glob --allowedTools Read Grep Glob \
         --setting-sources user --output-format text --no-session-persistence [--model MODEL]
 
 | Part | Why |
 | --- | --- |
 | `--strict-mcp-config` with a configuration that names no server | no MCP server and no connector of the account loads |
-| `--tools` | only these four built-in tools exist in the run |
+| `--tools` | only these three built-in tools exist in the run. They read files, and none starts a program. So the verifier can call no tool that starts a program, and nothing rests on how Claude Code matches a command with a rule |
 | `--permission-mode dontAsk` with `--allowedTools` | a call that the list does not allow is refused, with no prompt |
 | `--setting-sources user` | the settings of the checkout do not apply. The work can change those files, and an allow rule there would widen the list |
 | `CLAUDE_CONFIG_DIR` | the run uses the login of the bot that verifies |
 | `--model MODEL` | the model of the role `verifier` in `NOCTI_MODELS` of the bot that verifies. Without one, the default model of that account |
 
-The user settings, hooks and plugins of that configuration directory apply to the run. Keep its `settings.json`
-free of allow rules that are wider than the list above.
+The user settings, hooks and plugins of that configuration directory apply to the run. No allow rule there gives
+the run a tool that `--tools` does not name.
 
-The run gets the environment of the `nocti` process, without these variables:
+### The evidence
+
+The verifier cannot run `git` or `gh`. So `nocti` reads the history and the pull requests of the task before the
+run. It gives the output to the verifier on the prompt, after the report. `nocti` starts these commands in the
+directory of the task, each as a list of arguments with no shell:
+
+| Command | What it gives | Bytes at most |
+| --- | --- | --- |
+| `git rev-parse --abbrev-ref origin/HEAD` | the base of the branch for the commands below, such as `origin/main`. With no answer, `origin/main` | not on the prompt |
+| `git config --get remote.origin.url` | the owner of the repository on GitHub, for the address of a pull request | not on the prompt |
+| `git rev-parse --verify --end-of-options HEAD` | the commit of the checkout | 256 |
+| `git log --no-color --no-ext-diff --no-textconv --no-show-signature --no-decorate --date=short --format='%H %ad %s' -n 100 --end-of-options BASE..HEAD --` | the commits of the branch, the newest 100 at most | 16384 |
+| `git diff --no-color --no-ext-diff --no-textconv --submodule=short --stat=200 --end-of-options BASE...HEAD --` | the changed files of the branch | 16384 |
+| `git diff --no-color --no-ext-diff --no-textconv --submodule=short --end-of-options BASE...HEAD --` | the changes of the branch | 98304 |
+| `gh pr view ADDRESS --json state,isDraft,mergedAt,headRefOid,headRefName,baseRefName,additions,deletions,changedFiles,title,url,statusCheckRollup` | the state, the head commit and the checks of one pull request of the task | 12288 for each |
+| `gh pr view ADDRESS --json body` | the body of that pull request | 6144 for each |
+
+The list of the pull requests that are not read has 2048 bytes at most. The caps sum to about 220 KiB, so the
+whole evidence is under 232 KiB with the lines of its sections.
+
+- Each `git` command starts with
+  `git --no-pager -c core.fsmonitor=false -c core.hooksPath=/dev/null -c log.showSignature=false -c gpg.program=false`.
+- The checkout is the work of the bot, so its configuration counts as text of the bot. The options keep git from
+  each program that the configuration or the attributes of the checkout can name. They turn off the pager, the
+  hooks, an external diff, a text conversion, the check of a signature, and a diff inside a submodule.
+- No command has `--output`, and no command writes a file. `GIT_NO_LAZY_FETCH=1` keeps git from a fetch of
+  objects that a partial clone lacks.
+- `ADDRESS` is `https://github.com/OWNER/REPO/pull/N`. For a pull request `REPO#N` of the task, the owner is the
+  owner of the checkout. A task can also name a pull request with its address. Another text is not read, and the
+  prompt says so.
+- `nocti` reads the first 5 pull requests of a task. A pull request after the fifth is not read, and the prompt
+  names it.
+- A command has 30 seconds. Its environment is that of the `nocti` process without its `GIT_` variables, with
+  `GIT_TERMINAL_PROMPT=0`, `GIT_OPTIONAL_LOCKS=0`, `GIT_NO_LAZY_FETCH=1`, `GH_PROMPT_DISABLED=1`,
+  `GH_NO_UPDATE_NOTIFIER=1` and `NO_COLOR=1`. So `gh` uses the login of the session that runs the bot.
+- `PATH` keeps only its absolute folders, for these commands and for the run of `claude`. A relative folder would
+  name files of the checkout of the task.
+- Output past the limit of a command is cut, and its section says so. The log has the newest 100 commits, and its
+  title says so. A command that fails, that does not start or that takes too long gives a line that says so. A
+  task with no pull request has a line that says so.
+- Each section of the evidence starts and ends with a line that has a random mark of the run. The prompt names
+  that mark before the text of the task. So a text of the report that looks like a section, or like its end, is no
+  evidence.
+- The title of a pull request says whether it is of the repository of the checkout. Such a pull request counts
+  only when its head commit is the commit of the checkout or a commit of the branch. A task of a change set also
+  has pull requests of other repositories. The checkout cannot name their head commits, and the prompt says so.
+- The prompt tells the verifier that it cannot run commands.
+- A goal that the files and the evidence cannot decide is `not met`, with that reason. Its verdict is never `met`.
+- `nocti` writes no file for the evidence, in the directory of the task or elsewhere.
+
+### The environment of a run
+
+The run of `claude` gets the environment of the `nocti` process, without these variables:
 
 | Names | Whose |
 | --- | --- |
@@ -550,7 +602,10 @@ The run gets the environment of the `nocti` process, without these variables:
 | names that start with `AFTERGLOW_` | Afterglow |
 | names that hold `TOKEN` | every program |
 
-`gh` then uses the login of its own configuration.
+The verifier starts no program. The hooks of the configuration directory of the bot that verifies are the only
+programs of the run, and they get this environment.
+
+### The account of a run
 
 The account of the run is never the account that did the work:
 
@@ -566,9 +621,12 @@ The account of the run is never the account that did the work:
 - The task of a Claude bot with no `NOCTI_ACCOUNT` gets no verifier, because no account can be told from its own.
 - The task list knows the configuration directory of a Claude bot from its last session. It is
   `NOCTI_CLAUDE_CONFIG_DIR` of the bot's env file, else the `CLAUDE_CONFIG_DIR` of that session, else the default
-  directory of Claude Code. A bot that had no session since this version of `nocti` has no known directory, and
-  runs none.
+  directory of Claude Code. Claude Code gives its `CLAUDE_CONFIG_DIR` to each MCP server that it starts, so `nocti`
+  has it without `NOCTI_CLAUDE_CONFIG_DIR`. That key is the explicit setting. A bot that had no session since this
+  version of `nocti` has no known directory, and runs none.
 - When no bot can run it, the check fails with the reason.
+
+### The result of a run
 
 The verifier ends its answer with one JSON object. It has the mark of the run as `run`, and one entry for each
 goal:
@@ -576,8 +634,9 @@ goal:
     {"run": "MARK", "goals": [{"goal": 1, "verdict": "met", "note": "the build log has no warning"},
                               {"goal": 2, "verdict": "not met", "note": "no test covers the parser"}]}
 
-The mark is 16 random hexadecimal digits that `nocti` makes for each run. The prompt gives it after the report. So
-an object of this form that the report or a file holds is no verdict, also when the verifier repeats it.
+The mark is 16 random hexadecimal digits that `nocti` makes for each run. The prompt gives it after the report and the
+evidence. So an object of this form that the report, the evidence or a file holds is no verdict, also when the
+verifier repeats it.
 
 `nocti` reads the last such object of the output, so text around it does not matter. An object inside another
 object does not count. It also reads the exit status.
@@ -676,6 +735,8 @@ for each bot, here Phee:
            "PostToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "~/.local/bin/nocti ask-hook --bot phee"}]}],
            "PostToolUseFailure": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "~/.local/bin/nocti ask-hook --bot phee"}]}],
            "Stop": [{"hooks": [{"type": "command", "command": "~/.local/bin/nocti ask-hook --bot phee"}]}],
+           "SubagentStop": [{"hooks": [{"type": "command", "command": "~/.local/bin/nocti ask-hook --bot phee"}]}],
+           "SessionEnd": [{"hooks": [{"type": "command", "command": "~/.local/bin/nocti ask-hook --bot phee"}]}],
            "StopFailure": [{"matcher": "rate_limit", "hooks": [{"type": "command", "command": "~/.local/bin/nocti cooldown --bot phee"}]}]
          }
        }
@@ -696,7 +757,8 @@ for each bot, here Phee:
    each directory of the list. It names and skips a path that is not a directory.
 
 7. In `~/.config/phee/phee.env`, set `NOCTI_ACCOUNT` to the name of the account, such as `claude-2`.
-8. In the same file, set `NOCTI_CLAUDE_CONFIG_DIR` to the absolute path of the directory. The verifier then runs
+8. Optional: in the same file, set `NOCTI_CLAUDE_CONFIG_DIR` to the absolute path of the directory. Without the
+   key, `nocti` takes the `CLAUDE_CONFIG_DIR` of the session that starts it. The verifier uses the directory to run
    on this account for the tasks of the other bots.
 9. Start the bot's sessions with the directory and only its own server:
 
@@ -763,15 +825,25 @@ A merge does not ask: `gh pr merge` and `tools/pr-wait --merge` match no rule.
 - `nocti ask-hook --bot ID` also records each call that it stops in the task list. A record has the bot, the
   session, the directory, the command (cut to 300 bytes at most) and the reason of the rule. `nocti tasks needs`
   shows the record as an `ask` item, so a view can show the reason beside the request of the session.
-- Set the same command as a `PostToolUse` hook and a `PostToolUseFailure` hook on `Bash`, and as a `Stop` hook
-  (step 4 above). For an event other than `PreToolUse`, the hook asks nothing and only closes records. An event
-  with a `tool_use_id` closes the record of that call. It comes when the command ends, so a long command that the
-  owner approved shows until then. An event with no `tool_use_id`, such as `Stop`, closes every record of the
-  session. So the record of a call that the owner denied closes at the end of the turn.
+- Set the same command as a `PostToolUse` hook and a `PostToolUseFailure` hook on `Bash`. Set it also as a `Stop`,
+  a `SubagentStop` and a `SessionEnd` hook (step 4 above). All five are needed. For an event other than
+  `PreToolUse`, the hook asks nothing and only closes records:
+
+  | Event | Closes |
+  | --- | --- |
+  | An event with a `tool_use_id`, such as `PostToolUse` and `PostToolUseFailure` | the record of that call. It comes when the command ends, so a long command that the owner approved shows until then |
+  | `Stop` | the records of the main agent of the session. So the record of a call that the owner denied closes at the end of the turn |
+  | `SubagentStop` | the records of the subagent that its `agent_id` names. With no `agent_id`, nothing |
+  | `SessionEnd` | every record of the session |
+
+- A subagent runs in the session of its parent, and its events have its `agent_id`. A record keeps that id. A
+  subagent in the background can still wait at a call when the turn of the main agent ends. So `Stop` never closes
+  the record of a subagent. The record of a subagent that ends with no `SubagentStop` shows until the session ends,
+  or for 24 hours.
 - A session can wait at one call while its other calls and its subagents go on, so another call closes no record.
-  For a client that gives no `tool_use_id`, the next call of the session closes the record. A record that nothing
-  closed shows for 24 hours. `--db FILE` names another list. A list that the hook cannot write changes nothing of
-  the answer of the hook.
+  For a client that gives no `tool_use_id`, the next call of the same agent closes the record. A record that
+  nothing closed shows for 24 hours. `--db FILE` names another list. A list that the hook cannot write changes
+  nothing of the answer of the hook.
 
 ## The router
 

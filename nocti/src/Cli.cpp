@@ -608,8 +608,14 @@ int askHookMode(const std::vector<std::string>& args, std::istream& in, std::ost
         return hook.is_object() && hook.contains(key) && hook[key].is_string() ? hook[key].get<std::string>()
                                                                                : std::string();
     };
-    // Another event than PreToolUse only closes records. PostToolUse and PostToolUseFailure say that their
-    // call ended, and Stop that the turn of the session ended.
+    // Another event than PreToolUse only closes records (the hooks reference of Claude Code names the fields):
+    // - an event of a call that ended has `tool_use_id` (PostToolUse, PostToolUseFailure), and closes the
+    //   record of that call;
+    // - SessionEnd closes every record of the session;
+    // - the end of a turn closes the records of its agent. SubagentStop has `agent_id`. Stop has none, and is
+    //   of the main agent.
+    // A subagent runs in the session of its parent, and can still wait at a call when the turn of the parent
+    // ends. So Stop never closes the record of a subagent.
     const std::string event = field("hook_event_name");
     const auto answer = event.empty() || event == "PreToolUse" ? askHookAnswer(hook, rules) : std::nullopt;
     if (answer)
@@ -618,6 +624,7 @@ int askHookMode(const std::vector<std::string>& args, std::istream& in, std::ost
     // cannot be written changes nothing of the answer.
     const std::string session = field("session_id");
     const std::string call = field("tool_use_id");
+    const std::string agent = field("agent_id");
     const bool before = event.empty() || event == "PreToolUse";
     // A call with an id that asks nothing says nothing of the other calls. The session can wait at a call
     // while its other calls and its subagents go on.
@@ -628,14 +635,19 @@ int askHookMode(const std::vector<std::string>& args, std::istream& in, std::ost
         bool changed = false;
         if (answer) {
             const std::string command = hook["tool_input"]["command"].get<std::string>();
-            changed =
-                list.recordAsk(bot, session, field("cwd"), cutLine(command, AskCommandBytes),
-                               (*answer)["hookSpecificOutput"]["permissionDecisionReason"].get<std::string>(), call);
+            changed = list.recordAsk(bot, session, field("cwd"), cutLine(command, AskCommandBytes),
+                                     (*answer)["hookSpecificOutput"]["permissionDecisionReason"].get<std::string>(),
+                                     call, agent);
+        } else if (event == "SessionEnd") {
+            changed = list.settleAsks(session) > 0;
+        } else if (!before && !call.empty()) {
+            changed = list.settleAsks(session, call) > 0;
+        } else if (event == "SubagentStop" && agent.empty()) {
+            // No subagent is named: nothing closes. The main agent can still wait at its own call.
         } else {
-            // An event of a call that ended (PostToolUse, PostToolUseFailure) has the id of the call, and closes
-            // its record. An event with no id (a client that gives none, the end of a turn) closes every record
-            // of the session.
-            changed = list.settleAsks(session, before ? std::string() : call) > 0;
+            // The end of the turn of an agent. Also a call with no id that asks nothing (a client that gives
+            // none): its agent went on.
+            changed = list.settleAgentAsks(session, agent) > 0;
         }
         if (changed)
             tellFleet(env);

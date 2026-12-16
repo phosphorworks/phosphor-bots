@@ -872,7 +872,7 @@ TEST(Tasks, AListOfTheFormat2GetsTheVerifierColumnsAndKeepsItsRows)
         EXPECT_EQ(list.bot("phee")->configDir, "/home/owner/.claude-phee");
     }
     const int current = formatOf(path);
-    EXPECT_EQ(current, 3);
+    EXPECT_EQ(current, 4);
     // The step is safe to repeat: with the old number, the columns that are there stay, with their values.
     runSql(path, "PRAGMA user_version = 2");
     {
@@ -890,6 +890,96 @@ TEST(Tasks, AListOfTheFormat2GetsTheVerifierColumnsAndKeepsItsRows)
         EXPECT_TRUE(list.asks().empty());
     }
     EXPECT_EQ(formatOf(old), current);
+}
+
+namespace {
+
+/// What the format 3 added to the format 2, as phosphor-bots#9 merged it, with a row of that format.
+constexpr const char* FormatThreeMore = R"sql(
+ALTER TABLE tasks ADD COLUMN verify_state TEXT NOT NULL DEFAULT '';
+ALTER TABLE tasks ADD COLUMN verify_reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE tasks ADD COLUMN verify_bot TEXT NOT NULL DEFAULT '';
+ALTER TABLE tasks ADD COLUMN verify_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tasks ADD COLUMN verify_told INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE tasks ADD COLUMN verify_report INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE bots ADD COLUMN config_dir TEXT NOT NULL DEFAULT '';
+INSERT INTO asks (bot, session, directory, command, reason, call, created)
+    VALUES ('aster', 's1', '/w', 'git tag v1', 'a tag', 'call-1', strftime('%s', 'now'));
+UPDATE tasks SET verify_state = 'not met', verify_bot = 'phee' WHERE id = 1;
+PRAGMA user_version = 3;
+)sql";
+
+} // namespace
+
+TEST(Tasks, AListOfTheFormat3GetsTheAgentOfACallAndKeepsItsRows)
+{
+    const TestDir dir("tasks");
+    const std::string path = dir.file("tasks.db");
+    runSql(path, FormatOne);
+    runSql(path, FormatTwoMore);
+    runSql(path, FormatThreeMore);
+    ASSERT_EQ(formatOf(path), 3);
+    {
+        TaskList list(path);
+        EXPECT_EQ(list.get(1)->verifyState, "not met");
+        EXPECT_EQ(list.get(1)->verifyBot, "phee");
+        // The record of the old format is of the main agent, and the end of the main turn closes it.
+        ASSERT_EQ(list.asks().size(), 1U);
+        EXPECT_EQ(list.asks()[0].call, "call-1");
+        EXPECT_EQ(list.asks()[0].agent, "");
+        EXPECT_TRUE(list.recordAsk("aster", "s1", "/w", "gh release create v1", "a release", "call-2", "agent-a"));
+        EXPECT_EQ(list.settleAgentAsks("s1", ""), 1);
+        ASSERT_EQ(list.asks().size(), 1U);
+        EXPECT_EQ(list.asks()[0].agent, "agent-a");
+    }
+    const int current = formatOf(path);
+    EXPECT_EQ(current, 4);
+    // The step is safe to repeat.
+    runSql(path, "PRAGMA user_version = 3");
+    {
+        TaskList list(path);
+        ASSERT_EQ(list.asks().size(), 1U);
+        EXPECT_EQ(list.asks()[0].agent, "agent-a");
+    }
+    EXPECT_EQ(formatOf(path), current);
+    // From the format 1 in one open, too.
+    const std::string old = dir.file("old.db");
+    runSql(old, FormatOne);
+    {
+        TaskList list(old);
+        EXPECT_TRUE(list.recordAsk("aster", "s1", "/w", "git tag v1", "a tag", "call-1", "agent-a"));
+    }
+    EXPECT_EQ(formatOf(old), current);
+}
+
+TEST(Tasks, TheEndOfATurnClosesTheRecordsOfItsAgentOnly)
+{
+    const TestDir dir("tasks");
+    TaskList list(dir.file("tasks.db"));
+    EXPECT_TRUE(list.recordAsk("nocti", "s1", "/w", "git tag v1", "a tag", "call-1"));
+    EXPECT_TRUE(list.recordAsk("nocti", "s1", "/w", "git tag v2", "a tag", "call-2", "agent-a"));
+    EXPECT_TRUE(list.recordAsk("nocti", "s1", "/w", "git tag v3", "a tag", "call-3", "agent-b"));
+    EXPECT_TRUE(list.recordAsk("nocti", "s2", "/w", "git tag v4", "a tag", "call-4", "agent-a"));
+    EXPECT_EQ(list.settleAgentAsks("s1", "agent-a"), 1);
+    EXPECT_EQ(list.settleAgentAsks("s1", "agent-a"), 0);
+    EXPECT_EQ(list.settleAgentAsks("s1", ""), 1);
+    ASSERT_EQ(list.asks().size(), 2U);
+    EXPECT_EQ(list.asks()[0].agent, "agent-b");
+    EXPECT_EQ(list.asks()[1].session, "s2");
+    // A client that gives no id of a call: the next call of an agent takes the place of its own record only.
+    EXPECT_TRUE(list.recordAsk("nocti", "s3", "/w", "git tag v5", "a tag"));
+    EXPECT_TRUE(list.recordAsk("nocti", "s3", "/w", "git tag v6", "a tag", "", "agent-a"));
+    EXPECT_TRUE(list.recordAsk("nocti", "s3", "/w", "git tag v7", "a tag"));
+    std::vector<std::string> commands;
+    for (const auto& ask : list.asks())
+        if (ask.session == "s3")
+            commands.push_back(ask.command);
+    EXPECT_EQ(commands, (std::vector<std::string>{"git tag v6", "git tag v7"}));
+    // The same command of another agent is another record, not a repeat.
+    EXPECT_TRUE(list.recordAsk("nocti", "s3", "/w", "git tag v7", "a tag", "", "agent-b"));
+    EXPECT_FALSE(list.recordAsk("nocti", "s3", "/w", "git tag v7", "a tag", "", "agent-b"));
+    // The end of the session closes all of it.
+    EXPECT_EQ(list.settleAsks("s3"), 3);
 }
 
 TEST(Tasks, AFailedCheckIsNoVerdictAndTheBotHearsOfEachRunOnce)
