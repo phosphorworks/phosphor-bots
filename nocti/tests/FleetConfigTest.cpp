@@ -102,10 +102,32 @@ TEST(FleetConfig, TheCommandsOfTheSampleAreModesOfNoctiThatPrintRows)
             if (entry.contains("title")) {
                 EXPECT_LE(entry.at("title").get<std::string>().size(), 32U);
             }
+            if (entry.contains("place")) {
+                EXPECT_TRUE(entry.at("place") == "top" || entry.at("place") == "bottom") << name;
+            }
             commands.push_back(entry.at("command"));
         }
     }
-    ASSERT_EQ(commands.size(), 3U);
+    // The needs command, the sections LEAD, BOTS and TASKS, and the top bar item.
+    ASSERT_EQ(commands.size(), 5U);
+    // Afterglow takes at most 8 footer hints, each with keys of 1 to 16 bytes and a label of 1 to 24 bytes, and a
+    // note of 96 bytes. A hint names a key that the sample binds, as the footer writes it, or the palette.
+    ASSERT_TRUE(fleet.at("footer_hints").is_array());
+    EXPECT_LE(fleet.at("footer_hints").size(), 8U);
+    const Json bindings = sample()["Keybinds"]["bindings"];
+    for (const auto& hint : fleet.at("footer_hints")) {
+        const std::string keys = hint.at("keys").get<std::string>();
+        const std::string label = hint.at("label").get<std::string>();
+        EXPECT_TRUE(!keys.empty() && keys.size() <= 16 && !label.empty() && label.size() <= 24) << hint.dump();
+        bool bound = keys == "Ctrl+Shift+P";
+        for (const auto& [command, key] : bindings.items())
+            // The footer of Agent Fleet writes the leader Ctrl+Space as C-Space.
+            bound = bound
+                || (key.get<std::string>().starts_with("Leader, ")
+                    && "C-Space " + key.get<std::string>().substr(std::string("Leader, ").size()) == keys);
+        EXPECT_TRUE(bound) << keys;
+    }
+    EXPECT_LE(fleet.at("footer_note").get<std::string>().size(), 96U);
     for (const auto& command : commands) {
         expectArgv(command);
         const Ran ran = runSampleCommand(command, dir, true);

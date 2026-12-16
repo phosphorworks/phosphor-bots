@@ -1,8 +1,29 @@
 {
+  "Keybinds": {
+    "leader": "Ctrl+Space",
+    "bindings": {
+      "script:bots.tasks": "Leader, T",
+      "script:bots.spawn": "Leader, S",
+      "script:agent-fleet.hide-tab": "Leader, H",
+      "script:agent-fleet.focus-need": "Leader, Space"
+    }
+  },
   "Scripts": {
     "config": {
       "agent-fleet": {
         "sections": [
+          {
+            "id": "lead",
+            "title": "Lead",
+            "command": [
+              "/home/USER/.local/bin/nocti",
+              "fleet",
+              "lead",
+              "--root",
+              "/home/USER/Projects/phosphor-works"
+            ],
+            "refresh_seconds": 30
+          },
           {
             "id": "bots",
             "title": "Bots",
@@ -14,6 +35,19 @@
               "/home/USER/Projects/phosphor-works"
             ],
             "refresh_seconds": 30
+          },
+          {
+            "id": "tasks",
+            "title": "Tasks",
+            "command": [
+              "/home/USER/.local/bin/nocti",
+              "fleet",
+              "open-tasks",
+              "--root",
+              "/home/USER/Projects/phosphor-works"
+            ],
+            "refresh_seconds": 30,
+            "place": "bottom"
           }
         ],
         "topbar_items": [
@@ -37,6 +71,21 @@
           "/home/USER/Projects/phosphor-works"
         ],
         "needs_refresh_seconds": 30,
+        "footer_hints": [
+          {
+            "keys": "Ctrl+Shift+P",
+            "label": "commands"
+          },
+          {
+            "keys": "C-Space T",
+            "label": "tasks"
+          },
+          {
+            "keys": "C-Space S",
+            "label": "spawn a bot"
+          }
+        ],
+        "footer_note": "A hidden tab keeps its bot running",
         "agents": [
           {
             "id": "nocti",
