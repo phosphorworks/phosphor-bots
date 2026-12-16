@@ -212,8 +212,9 @@ local function redraw(terminal: any, resend: boolean?): { any }
             local pane = terminal.panes[index]
             livePanes[pane.id] = true
             local task = taskPanes[pane.id]
-            local request = if config.request_lines and task then view.request(panel, task) else nil
-            local colors = colorsOf[pane.window] or theme.derive(nil)
+            -- A pane of a window that the snapshot does not list has no colors, so it gets no line.
+            local colors = colorsOf[pane.window]
+            local request = if config.request_lines and task and colors then view.request(panel, task) else nil
             local wanted = if request then task .. "\1" .. request.line .. "\1" .. request.text .. "\1" .. request.state .. "\1" .. colors.key else nil
             local due = if pass == 1 then wanted ~= lined[pane.id] else resend and wanted == lined[pane.id] and (request ~= nil or hadLine[pane.id] == true)
             if due and not drawn[pane.id] and #out < MaxDraw then
