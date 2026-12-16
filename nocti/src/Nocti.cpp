@@ -2825,6 +2825,8 @@ bool Bot::verdict(const std::string& request, bool allow)
                            {"color", allow ? Brand::Cyan : Brand::Slate}};
     rest("PATCH", std::format("/channels/{}/messages/{}", ownerDm(), card), Json{{"embeds", Json::array({answered})}});
     Log::info(m_config.bot, "relayed {} for the permission prompt {}", allow ? "allow" : "deny", request);
+    if (onVerdict)
+        onVerdict(allow);
     return true;
 }
 

@@ -6,7 +6,10 @@
 #include <gtest/gtest.h>
 
 #include <filesystem>
+#include <format>
 #include <fstream>
+
+#include <unistd.h>
 
 using namespace Wisp;
 
@@ -47,7 +50,8 @@ TEST(State, SavedAndLoaded)
 {
     const auto path = scratch("state.json");
     ASSERT_TRUE(saveState(path, sample()));
-    EXPECT_FALSE(std::filesystem::exists(path.string() + ".new"));
+    // The new file that the write went through has the pid in its name, and is gone.
+    EXPECT_FALSE(std::filesystem::exists(std::format("{}.{}.new", path.string(), ::getpid())));
     EXPECT_EQ(std::filesystem::status(path).permissions() & std::filesystem::perms::all,
               std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
     const auto loaded = loadState(path);

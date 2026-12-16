@@ -1,0 +1,53 @@
+// SPDX-FileCopyrightText: 2026 Phosphor Works Team
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#pragma once
+
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace Nocti {
+
+/// Runs a command with no terminal input, and waits for it for at most @p seconds. Gives its standard output,
+/// or nothing when it could not start, ended with a status other than 0 or took too long. A command that takes
+/// too long is stopped, with the processes that it started.
+/// The command line is an argument list: no shell reads it.
+std::optional<std::string> runCommand(const std::vector<std::string>& argv, int seconds = 5);
+
+/// How the bot starts the commands of other programs. The tests give their own, so no test starts a program
+/// of the user (aglow, afterglow, the tools of the workspace).
+using CommandRunner = std::function<std::optional<std::string>(const std::vector<std::string>& argv)>;
+
+/// What the bot tells Agent Fleet of the Afterglow window that shows its pane. Each call runs
+/// `aglow run agent-fleet COMMAND` on a thread of its own, so a tool's answer never waits for it, and a
+/// failure (no window, no Afterglow) is ignored with no log line.
+class Fleet
+{
+public:
+    /// @p refresh: NOCTI_FLEET_REFRESH. @p pane: AFTERGLOW_PANE_ID of the bot's process, empty outside a pane.
+    Fleet(bool refresh, std::string pane, CommandRunner runner = {});
+    ~Fleet();
+    Fleet(const Fleet&) = delete;
+    Fleet& operator=(const Fleet&) = delete;
+
+    /// After a write to the task list: Agent Fleet reads its external sections again.
+    void refresh();
+    /// After a relayed permission answer: the state of the bot's pane (working or idle). Only inside a pane.
+    void report(const std::string& state);
+    /// Waits for the calls that still run (the destructor, and the tests).
+    void join();
+
+private:
+    void start(std::vector<std::string> argv);
+
+    bool m_refresh;
+    std::string m_pane;
+    CommandRunner m_runner;
+    struct Calls;
+    std::unique_ptr<Calls> m_calls;
+};
+
+} // namespace Nocti

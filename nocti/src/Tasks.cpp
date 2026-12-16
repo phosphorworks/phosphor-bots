@@ -1,0 +1,1055 @@
+// SPDX-FileCopyrightText: 2026 Phosphor Works Team
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "Tasks.h"
+
+#include "Time.h"
+
+#include <charconv>
+#include <cstdlib>
+#include <filesystem>
+#include <algorithm>
+#include <format>
+#include <mutex>
+
+#include <sqlite3.h>
+
+namespace Nocti {
+
+using Json = nlohmann::json;
+
+namespace {
+
+/// The tables. PRAGMA user_version holds SchemaVersion: a file of another version is refused, not changed.
+constexpr int SchemaVersion = 1;
+constexpr const char* Schema = R"sql(
+CREATE TABLE tasks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    request TEXT NOT NULL,
+    directory TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL DEFAULT 'open'
+        CHECK (state IN ('open', 'claimed', 'working', 'review', 'done', 'failed')),
+    bot TEXT NOT NULL DEFAULT '',
+    account TEXT NOT NULL DEFAULT '',
+    size TEXT NOT NULL DEFAULT '' CHECK (size IN ('', 'small', 'big')),
+    route_step TEXT NOT NULL DEFAULT '',
+    route_probability REAL,
+    source TEXT NOT NULL DEFAULT '',
+    origin TEXT NOT NULL DEFAULT '',
+    prs TEXT NOT NULL DEFAULT '[]',
+    progress TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL DEFAULT '',
+    verify INTEGER NOT NULL DEFAULT 0,
+    not_met_streak INTEGER NOT NULL DEFAULT 0,
+    verify_run TEXT NOT NULL DEFAULT '',
+    needs_owner INTEGER NOT NULL DEFAULT 0,
+    created INTEGER NOT NULL,
+    updated INTEGER NOT NULL,
+    claimed INTEGER NOT NULL DEFAULT 0,
+    finished INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX tasks_state ON tasks (state);
+CREATE TABLE bots (
+    bot TEXT PRIMARY KEY,
+    account TEXT NOT NULL DEFAULT '',
+    agent TEXT NOT NULL DEFAULT '',
+    roles TEXT NOT NULL DEFAULT '',
+    models TEXT NOT NULL DEFAULT '',
+    state_dir TEXT NOT NULL DEFAULT '',
+    cooldown_until INTEGER NOT NULL DEFAULT 0,
+    cooldown_reason TEXT NOT NULL DEFAULT '',
+    seen INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE questions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task INTEGER NOT NULL REFERENCES tasks (id),
+    bot TEXT NOT NULL DEFAULT '',
+    question TEXT NOT NULL,
+    options TEXT NOT NULL DEFAULT '[]',
+    answer TEXT,
+    asked INTEGER NOT NULL,
+    answered INTEGER NOT NULL DEFAULT 0,
+    delivered INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE goals (
+    task INTEGER NOT NULL REFERENCES tasks (id),
+    position INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    verdict TEXT NOT NULL DEFAULT '' CHECK (verdict IN ('', 'met', 'not met')),
+    note TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (task, position)
+);
+CREATE TABLE reports (
+    task INTEGER PRIMARY KEY REFERENCES tasks (id),
+    text TEXT NOT NULL,
+    bot TEXT NOT NULL DEFAULT '',
+    updated INTEGER NOT NULL
+);
+CREATE TABLE notices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    text TEXT NOT NULL,
+    task INTEGER NOT NULL DEFAULT 0,
+    bot TEXT NOT NULL DEFAULT '',
+    key TEXT NOT NULL DEFAULT '',
+    closed INTEGER NOT NULL DEFAULT 0,
+    created INTEGER NOT NULL
+);
+CREATE TABLE settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at INTEGER NOT NULL,
+    task INTEGER NOT NULL DEFAULT 0,
+    bot TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX events_task ON events (task);
+)sql";
+
+constexpr const char* TaskColumns =
+    "id, request, directory, state, bot, account, size, route_step, route_probability, source, origin, prs, "
+    "progress, reason, verify, not_met_streak, needs_owner, created, updated, claimed, finished";
+
+std::vector<std::string> stringList(const std::string& text)
+{
+    std::vector<std::string> out;
+    const Json parsed = Json::parse(text, nullptr, false);
+    if (parsed.is_array())
+        for (const auto& item : parsed)
+            if (item.is_string())
+                out.push_back(item.get<std::string>());
+    return out;
+}
+
+bool validSize(const std::string& size)
+{
+    return size.empty() || size == "small" || size == "big";
+}
+
+} // namespace
+
+std::string Task::name() const
+{
+    return std::format("T-{}", id);
+}
+
+std::optional<std::int64_t> parseTaskName(const std::string& text)
+{
+    std::string_view digits = text;
+    if (digits.starts_with("T-") || digits.starts_with("t-"))
+        digits.remove_prefix(2);
+    std::int64_t id = 0;
+    const auto [end, error] = std::from_chars(digits.data(), digits.data() + digits.size(), id);
+    if (error != std::errc() || end != digits.data() + digits.size() || id <= 0)
+        return std::nullopt;
+    return id;
+}
+
+std::string defaultTasksPath()
+{
+    if (const char* named = std::getenv("NOCTI_TASKS_DB"); named && *named)
+        return named;
+    const char* state = std::getenv("XDG_STATE_HOME");
+    const char* home = std::getenv("HOME");
+    if (state && *state)
+        return std::string(state) + "/nocti-shared/tasks.db";
+    if (!home || !*home)
+        throw TaskError("HOME is not set: name the task list with --db or NOCTI_TASKS_DB");
+    return std::string(home) + "/.local/state/nocti-shared/tasks.db";
+}
+
+const std::vector<ListSetting>& listSettings()
+{
+    static const std::vector<ListSetting> settings = {
+        {"usage-stop", "95", "0 to 100: no new task for a bot at this percentage of a usage window"},
+        {"slot-ask", "on", "on or off: a build slot held over 15 minutes asks the owner"},
+        {"work-root", "",
+         "the folder that holds the repositories, for `nocti status` and the directory check of a claim"},
+    };
+    return settings;
+}
+
+/// A prepared statement: bind by position from 1, step, read by column from 0.
+class TaskList::Statement
+{
+public:
+    Statement(TaskList& list, const std::string& sql)
+        : m_lock(list.m_mutex)
+        , m_db(list.m_db)
+    {
+        if (sqlite3_prepare_v2(m_db, sql.c_str(), -1, &m_statement, nullptr) != SQLITE_OK)
+            throw TaskError(std::format("the task list: {}", sqlite3_errmsg(m_db)));
+    }
+    ~Statement()
+    {
+        sqlite3_finalize(m_statement);
+    }
+    Statement(const Statement&) = delete;
+    Statement& operator=(const Statement&) = delete;
+
+    Statement& bind(const std::string& text)
+    {
+        sqlite3_bind_text(m_statement, ++m_bound, text.data(), int(text.size()), SQLITE_TRANSIENT);
+        return *this;
+    }
+    Statement& bind(std::int64_t number)
+    {
+        sqlite3_bind_int64(m_statement, ++m_bound, number);
+        return *this;
+    }
+    Statement& bind(const std::optional<double>& number)
+    {
+        if (number)
+            sqlite3_bind_double(m_statement, ++m_bound, *number);
+        else
+            sqlite3_bind_null(m_statement, ++m_bound);
+        return *this;
+    }
+    /// True while it has a row.
+    bool step()
+    {
+        const int result = sqlite3_step(m_statement);
+        if (result != SQLITE_ROW && result != SQLITE_DONE)
+            throw TaskError(std::format("the task list: {}", sqlite3_errmsg(m_db)));
+        return result == SQLITE_ROW;
+    }
+    /// Runs it, and gives the count of the rows it changed.
+    int run()
+    {
+        step();
+        return sqlite3_changes(m_db);
+    }
+    std::string text(int column) const
+    {
+        const auto* value = sqlite3_column_text(m_statement, column);
+        return value
+            ? std::string(reinterpret_cast<const char*>(value), size_t(sqlite3_column_bytes(m_statement, column)))
+            : std::string();
+    }
+    std::int64_t number(int column) const
+    {
+        return sqlite3_column_int64(m_statement, column);
+    }
+    bool null(int column) const
+    {
+        return sqlite3_column_type(m_statement, column) == SQLITE_NULL;
+    }
+    double real(int column) const
+    {
+        return sqlite3_column_double(m_statement, column);
+    }
+
+private:
+    std::unique_lock<std::recursive_mutex> m_lock; ///< the tools run on threads of their own, on one connection
+    sqlite3* m_db;
+    sqlite3_stmt* m_statement = nullptr;
+    int m_bound = 0;
+};
+
+/// BEGIN IMMEDIATE to COMMIT. Without commit(), the destructor rolls back.
+class TaskList::Transaction
+{
+public:
+    explicit Transaction(TaskList& list)
+        : m_lock(list.m_mutex)
+        , m_list(list)
+    {
+        m_list.exec("BEGIN IMMEDIATE");
+    }
+    ~Transaction()
+    {
+        if (!m_done)
+            sqlite3_exec(m_list.m_db, "ROLLBACK", nullptr, nullptr, nullptr);
+    }
+    Transaction(const Transaction&) = delete;
+    Transaction& operator=(const Transaction&) = delete;
+    void commit()
+    {
+        if (m_list.beforeCommit)
+            m_list.beforeCommit();
+        m_list.exec("COMMIT");
+        m_done = true;
+    }
+
+private:
+    std::unique_lock<std::recursive_mutex> m_lock;
+    TaskList& m_list;
+    bool m_done = false;
+};
+
+namespace {
+
+Task readTask(const auto& row)
+{
+    Task task;
+    task.id = row.number(0);
+    task.request = row.text(1);
+    task.directory = row.text(2);
+    task.state = row.text(3);
+    task.bot = row.text(4);
+    task.account = row.text(5);
+    task.size = row.text(6);
+    task.routeStep = row.text(7);
+    if (!row.null(8))
+        task.routeProbability = row.real(8);
+    task.source = row.text(9);
+    task.origin = row.text(10);
+    task.prs = stringList(row.text(11));
+    task.progress = row.text(12);
+    task.reason = row.text(13);
+    task.verify = row.number(14) != 0;
+    task.notMetStreak = int(row.number(15));
+    task.needsOwner = row.number(16) != 0;
+    task.created = row.number(17);
+    task.updated = row.number(18);
+    task.claimed = row.number(19);
+    task.finished = row.number(20);
+    return task;
+}
+
+Question readQuestion(const auto& row)
+{
+    Question question;
+    question.id = row.number(0);
+    question.task = row.number(1);
+    question.bot = row.text(2);
+    question.question = row.text(3);
+    question.options = stringList(row.text(4));
+    if (!row.null(5))
+        question.answer = row.text(5);
+    question.asked = row.number(6);
+    question.answered = row.number(7);
+    question.delivered = row.number(8) != 0;
+    return question;
+}
+
+constexpr const char* QuestionColumns = "id, task, bot, question, options, answer, asked, answered, delivered";
+
+} // namespace
+
+TaskList::TaskList(const std::string& path, Now now)
+    : m_now(now ? std::move(now) : Now(Bots::unixNow))
+{
+    std::error_code error;
+    const auto folder = std::filesystem::path(path).parent_path();
+    if (!folder.empty() && !std::filesystem::exists(folder, error)) {
+        std::filesystem::create_directories(folder, error);
+        std::filesystem::permissions(folder, std::filesystem::perms::owner_all, error);
+    }
+    if (sqlite3_open_v2(path.c_str(), &m_db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX,
+                        nullptr)
+        != SQLITE_OK) {
+        const std::string why = m_db ? sqlite3_errmsg(m_db) : "out of memory";
+        sqlite3_close(m_db);
+        m_db = nullptr;
+        throw TaskError(std::format("the task list {}: {}", path, why));
+    }
+    // The list holds the requests: only the user reads it, also in a folder that others can enter.
+    std::filesystem::permissions(path, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write, error);
+    try {
+        // Another process can hold the write lock for a moment: wait for it, up to 5 seconds.
+        sqlite3_busy_timeout(m_db, 5000);
+        exec("PRAGMA journal_mode = WAL");
+        exec("PRAGMA synchronous = NORMAL");
+        exec("PRAGMA foreign_keys = ON");
+        Transaction transaction(*this);
+        int version = 0;
+        {
+            Statement read(*this, "PRAGMA user_version");
+            if (read.step())
+                version = int(read.number(0));
+        }
+        if (version == 0) {
+            exec(Schema);
+            exec(std::format("PRAGMA user_version = {}", SchemaVersion).c_str());
+        } else if (version != SchemaVersion) {
+            throw TaskError(std::format("the task list {} has the format {}, and this nocti reads the format {}", path,
+                                        version, SchemaVersion));
+        }
+        transaction.commit();
+    } catch (...) {
+        sqlite3_close(m_db);
+        m_db = nullptr;
+        throw;
+    }
+}
+
+TaskList::~TaskList()
+{
+    sqlite3_close(m_db);
+}
+
+void TaskList::exec(const char* sql)
+{
+    char* message = nullptr;
+    if (sqlite3_exec(m_db, sql, nullptr, nullptr, &message) != SQLITE_OK) {
+        const std::string why = message ? message : "an error";
+        sqlite3_free(message);
+        throw TaskError(std::format("the task list: {}", why));
+    }
+}
+
+std::int64_t TaskList::now() const
+{
+    return m_now();
+}
+
+void TaskList::log(std::int64_t task, const std::string& bot, const std::string& kind, const std::string& detail)
+{
+    Statement(*this, "INSERT INTO events (at, task, bot, kind, detail) VALUES (?, ?, ?, ?, ?)")
+        .bind(now())
+        .bind(task)
+        .bind(bot)
+        .bind(kind)
+        .bind(detail)
+        .run();
+}
+
+Task TaskList::require(std::int64_t id)
+{
+    auto task = get(id);
+    if (!task)
+        throw TaskError(std::format("T-{} is not in the task list", id));
+    return *task;
+}
+
+Task TaskList::add(const NewTask& task)
+{
+    if (task.request.empty())
+        throw TaskError("a task needs its request");
+    if (!validSize(task.size))
+        throw TaskError(std::format("\"{}\" is not big or small", task.size));
+    Transaction transaction(*this);
+    Statement(*this,
+              "INSERT INTO tasks (request, directory, bot, size, route_step, route_probability, source, origin, "
+              "verify, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .bind(task.request)
+        .bind(task.directory)
+        .bind(task.bot)
+        .bind(task.size)
+        .bind(task.routeStep)
+        .bind(task.routeProbability)
+        .bind(task.source)
+        .bind(task.origin)
+        .bind(std::int64_t(task.verify))
+        .bind(now())
+        .bind(now())
+        .run();
+    const std::int64_t id = sqlite3_last_insert_rowid(m_db);
+    log(id, task.bot, "opened", task.source);
+    transaction.commit();
+    return require(id);
+}
+
+std::optional<Task> TaskList::get(std::int64_t id)
+{
+    Statement read(*this, std::format("SELECT {} FROM tasks WHERE id = ?", TaskColumns));
+    read.bind(id);
+    if (!read.step())
+        return std::nullopt;
+    return readTask(read);
+}
+
+std::vector<Task> TaskList::list(const std::string& filter, std::int64_t dayStart)
+{
+    std::string where;
+    if (filter == "active")
+        where = "WHERE state NOT IN ('done', 'failed')";
+    else if (filter == "today")
+        where = "WHERE state IN ('done', 'failed') AND finished >= ?";
+    else if (filter != "all")
+        throw TaskError(std::format("\"{}\" is not all, active or today", filter));
+    Statement read(*this, std::format("SELECT {} FROM tasks {} ORDER BY id", TaskColumns, where));
+    if (filter == "today")
+        read.bind(dayStart);
+    std::vector<Task> out;
+    while (read.step())
+        out.push_back(readTask(read));
+    return out;
+}
+
+bool TaskList::claim(std::int64_t id, const std::string& bot, const std::string& account, const std::string& directory)
+{
+    if (bot.empty())
+        throw TaskError("a claim needs the bot");
+    Transaction transaction(*this);
+    // Only an open task that is for this bot, or for any bot, takes the claim: of two bots, one wins.
+    const int changed =
+        Statement(*this,
+                  "UPDATE tasks SET state = 'claimed', bot = ?1, account = ?2, "
+                  "directory = CASE WHEN ?3 = '' THEN directory ELSE ?3 END, reason = '', claimed = ?4, updated = ?4 "
+                  "WHERE id = ?5 AND state = 'open' AND (bot = '' OR bot = ?1)")
+            .bind(bot)
+            .bind(account)
+            .bind(directory)
+            .bind(now())
+            .bind(id)
+            .run();
+    if (changed == 1) {
+        log(id, bot, "claimed", account);
+        transaction.commit();
+        return true;
+    }
+    const Task task = require(id);
+    if (task.bot == bot && task.state != "open" && task.active())
+        return false; // a repeat: this bot has it
+    if (task.state == "open")
+        throw TaskError(std::format("{} is for {}", task.name(), task.bot));
+    if (!task.active())
+        throw TaskError(std::format("{} is {}", task.name(), task.state));
+    throw TaskError(std::format("{} has {}", task.bot, task.name()));
+}
+
+Task TaskList::update(std::int64_t id, const std::string& bot, const TaskChange& change)
+{
+    if (!change.state.empty() && change.state != "working" && change.state != "review")
+        throw TaskError(std::format("\"{}\" is not working or review", change.state));
+    Transaction transaction(*this);
+    const Task before = require(id);
+    if (before.bot != bot || before.state == "open")
+        throw TaskError(std::format("{} does not have {}: claim it first", bot, before.name()));
+    if (!before.active())
+        throw TaskError(std::format("{} is {}", before.name(), before.state));
+    Task after = before;
+    if (!change.state.empty())
+        after.state = change.state;
+    if (change.progress)
+        after.progress = *change.progress;
+    if (change.directory)
+        after.directory = *change.directory;
+    for (const auto& pr : change.prs)
+        if (std::find(after.prs.begin(), after.prs.end(), pr) == after.prs.end())
+            after.prs.push_back(pr);
+    if (after.state == before.state && after.progress == before.progress && after.directory == before.directory
+        && after.prs == before.prs)
+        return before; // a repeat
+    Statement(*this,
+              "UPDATE tasks SET state = ?, progress = ?, directory = ?, prs = ?, updated = ? "
+              "WHERE id = ? AND bot = ? AND state IN ('claimed', 'working', 'review')")
+        .bind(after.state)
+        .bind(after.progress)
+        .bind(after.directory)
+        .bind(Json(after.prs).dump())
+        .bind(now())
+        .bind(id)
+        .bind(bot)
+        .run();
+    if (after.state != before.state)
+        log(id, bot, "state", after.state);
+    transaction.commit();
+    return require(id);
+}
+
+Task TaskList::finish(std::int64_t id, const std::string& bot, const std::string& result, const std::string& reason)
+{
+    if (result != "done" && result != "failed")
+        throw TaskError(std::format("\"{}\" is not done or failed", result));
+    Transaction transaction(*this);
+    const Task before = require(id);
+    if (before.bot != bot || before.state == "open")
+        throw TaskError(std::format("{} does not have {}: claim it first", bot, before.name()));
+    if (before.state == result)
+        return before; // a repeat
+    if (!before.active())
+        throw TaskError(std::format("{} is {} already", before.name(), before.state));
+    Statement(*this,
+              "UPDATE tasks SET state = ?, reason = ?, finished = ?, updated = ?, needs_owner = 0 "
+              "WHERE id = ? AND bot = ? AND state IN ('claimed', 'working', 'review')")
+        .bind(result)
+        .bind(reason)
+        .bind(now())
+        .bind(now())
+        .bind(id)
+        .bind(bot)
+        .run();
+    log(id, bot, result, "");
+    transaction.commit();
+    return require(id);
+}
+
+void TaskList::setReason(std::int64_t id, const std::string& reason)
+{
+    Transaction transaction(*this);
+    Statement(*this, "UPDATE tasks SET reason = ?, updated = ? WHERE id = ? AND state = 'open' AND reason <> ?")
+        .bind(reason)
+        .bind(now())
+        .bind(id)
+        .bind(reason)
+        .run();
+    transaction.commit();
+}
+
+Task TaskList::route(std::int64_t id, const std::string& size)
+{
+    if (size != "big" && size != "small")
+        throw TaskError(std::format("\"{}\" is not big or small", size));
+    Transaction transaction(*this);
+    const Task before = require(id);
+    if (!before.active())
+        throw TaskError(std::format("{} is {}", before.name(), before.state));
+    if (before.size == size && before.routeStep == "owner")
+        return before;
+    Statement(*this,
+              "UPDATE tasks SET size = ?, route_step = 'owner', route_probability = NULL, "
+              "bot = CASE WHEN state = 'open' THEN '' ELSE bot END, updated = ? WHERE id = ?")
+        .bind(size)
+        .bind(now())
+        .bind(id)
+        .run();
+    log(id, "", "routed", size);
+    transaction.commit();
+    return require(id);
+}
+
+Task TaskList::give(std::int64_t id, const std::string& bot)
+{
+    if (bot.empty())
+        throw TaskError("give needs a bot");
+    Transaction transaction(*this);
+    const Task before = require(id);
+    if (!before.active())
+        throw TaskError(std::format("{} is {}", before.name(), before.state));
+    if (before.bot == bot)
+        return before;
+    Statement(*this,
+              "UPDATE tasks SET state = 'open', bot = ?, account = '', reason = '', route_step = 'owner', "
+              "route_probability = NULL, claimed = 0, updated = ? WHERE id = ?")
+        .bind(bot)
+        .bind(now())
+        .bind(id)
+        .run();
+    log(id, bot, "given", before.bot);
+    transaction.commit();
+    return require(id);
+}
+
+Task TaskList::cancel(std::int64_t id)
+{
+    Transaction transaction(*this);
+    const Task before = require(id);
+    if (!before.active())
+        return before;
+    Statement(*this,
+              "UPDATE tasks SET state = 'failed', reason = 'canceled', finished = ?, updated = ?, needs_owner = 0 "
+              "WHERE id = ?")
+        .bind(now())
+        .bind(now())
+        .bind(id)
+        .run();
+    log(id, before.bot, "canceled", "");
+    transaction.commit();
+    return require(id);
+}
+
+Question TaskList::ask(std::int64_t id, const std::string& bot, const std::string& question,
+                       const std::vector<std::string>& options)
+{
+    if (question.empty())
+        throw TaskError("a question needs its text");
+    Transaction transaction(*this);
+    const Task task = require(id);
+    if (task.bot != bot || !task.active() || task.state == "open")
+        throw TaskError(std::format("{} does not have {}", bot, task.name()));
+    // The same open question again is a repeat.
+    for (const auto& open : questions(id))
+        if (!open.answer && open.question == question)
+            return open;
+    Statement(*this, "INSERT INTO questions (task, bot, question, options, asked) VALUES (?, ?, ?, ?, ?)")
+        .bind(id)
+        .bind(bot)
+        .bind(question)
+        .bind(Json(options).dump())
+        .bind(now())
+        .run();
+    Statement(*this, "UPDATE tasks SET needs_owner = 1, updated = ? WHERE id = ?").bind(now()).bind(id).run();
+    log(id, bot, "asked", "");
+    transaction.commit();
+    return questions(id).back();
+}
+
+Question TaskList::answer(std::int64_t id, const std::string& text)
+{
+    Transaction transaction(*this);
+    const Task task = require(id);
+    std::optional<Question> open;
+    for (const auto& question : questions(id))
+        if (!question.answer) {
+            open = question;
+            break;
+        }
+    if (!open)
+        throw TaskError(std::format("{} has no open question", task.name()));
+    Statement(*this, "UPDATE questions SET answer = ?, answered = ? WHERE id = ? AND answer IS NULL")
+        .bind(text)
+        .bind(now())
+        .bind(open->id)
+        .run();
+    // The task waits for the owner while a question is open, or while the verifier said so.
+    Statement(*this,
+              "UPDATE tasks SET needs_owner = (not_met_streak >= ?3) OR EXISTS "
+              "(SELECT 1 FROM questions WHERE task = ?1 AND answer IS NULL), updated = ?2 WHERE id = ?1")
+        .bind(id)
+        .bind(now())
+        .bind(std::int64_t(NotMetAsk))
+        .run();
+    log(id, "", "answered", "");
+    transaction.commit();
+    for (const auto& question : questions(id))
+        if (question.id == open->id)
+            return question;
+    return *open;
+}
+
+std::vector<Question> TaskList::questions(std::int64_t id)
+{
+    Statement read(*this, std::format("SELECT {} FROM questions WHERE task = ? ORDER BY id", QuestionColumns));
+    read.bind(id);
+    std::vector<Question> out;
+    while (read.step())
+        out.push_back(readQuestion(read));
+    return out;
+}
+
+std::vector<Question> TaskList::pendingAnswers(const std::string& bot)
+{
+    Statement read(*this,
+                   std::format("SELECT {} FROM questions WHERE bot = ? AND answer IS NOT NULL AND "
+                               "delivered = 0 ORDER BY id",
+                               QuestionColumns));
+    read.bind(bot);
+    std::vector<Question> out;
+    while (read.step())
+        out.push_back(readQuestion(read));
+    return out;
+}
+
+void TaskList::markDelivered(std::int64_t question)
+{
+    Transaction transaction(*this);
+    Statement(*this, "UPDATE questions SET delivered = 1 WHERE id = ? AND delivered = 0").bind(question).run();
+    transaction.commit();
+}
+
+void TaskList::setGoals(std::int64_t id, const std::vector<std::string>& goals)
+{
+    Transaction transaction(*this);
+    require(id);
+    std::vector<std::string> before;
+    for (const auto& goal : this->goals(id))
+        before.push_back(goal.text);
+    if (before == goals)
+        return;
+    Statement(*this, "DELETE FROM goals WHERE task = ?").bind(id).run();
+    int position = 0;
+    for (const auto& goal : goals)
+        Statement(*this, "INSERT INTO goals (task, position, text) VALUES (?, ?, ?)")
+            .bind(id)
+            .bind(std::int64_t(++position))
+            .bind(goal)
+            .run();
+    Statement(*this, "UPDATE tasks SET not_met_streak = 0, updated = ? WHERE id = ?").bind(now()).bind(id).run();
+    log(id, "", "goals", std::to_string(goals.size()));
+    transaction.commit();
+}
+
+std::vector<Goal> TaskList::goals(std::int64_t id)
+{
+    Statement read(*this, "SELECT position, text, verdict, note FROM goals WHERE task = ? ORDER BY position");
+    read.bind(id);
+    std::vector<Goal> out;
+    while (read.step())
+        out.push_back({int(read.number(0)), read.text(1), read.text(2), read.text(3)});
+    return out;
+}
+
+void TaskList::setReport(std::int64_t id, const std::string& bot, const std::string& text)
+{
+    Transaction transaction(*this);
+    const Task task = require(id);
+    if (task.bot != bot || task.state == "open")
+        throw TaskError(std::format("{} does not have {}", bot, task.name()));
+    if (const auto before = report(id); before && before->text == text)
+        return;
+    Statement(*this,
+              "INSERT INTO reports (task, text, bot, updated) VALUES (?1, ?2, ?3, ?4) "
+              "ON CONFLICT (task) DO UPDATE SET text = ?2, bot = ?3, updated = ?4")
+        .bind(id)
+        .bind(text)
+        .bind(bot)
+        .bind(now())
+        .run();
+    log(id, bot, "report", "");
+    transaction.commit();
+}
+
+std::optional<Report> TaskList::report(std::int64_t id)
+{
+    Statement read(*this, "SELECT text, bot, updated FROM reports WHERE task = ?");
+    read.bind(id);
+    if (!read.step())
+        return std::nullopt;
+    return Report{read.text(0), read.text(1), read.number(2)};
+}
+
+Task TaskList::setVerdicts(std::int64_t id, const std::string& run, const std::vector<Goal>& verdicts)
+{
+    if (run.empty())
+        throw TaskError("a verifier run needs its name");
+    Transaction transaction(*this);
+    require(id);
+    {
+        Statement last(*this, "SELECT verify_run FROM tasks WHERE id = ?");
+        last.bind(id);
+        if (last.step() && last.text(0) == run)
+            return require(id); // a repeat of the same run
+    }
+    bool notMet = false;
+    for (const auto& verdict : verdicts) {
+        if (verdict.verdict != "met" && verdict.verdict != "not met")
+            throw TaskError(std::format("\"{}\" is not met or not met", verdict.verdict));
+        notMet = notMet || verdict.verdict == "not met";
+        if (Statement(*this, "UPDATE goals SET verdict = ?, note = ? WHERE task = ? AND position = ?")
+                .bind(verdict.verdict)
+                .bind(verdict.note)
+                .bind(id)
+                .bind(std::int64_t(verdict.position))
+                .run()
+            != 1)
+            throw TaskError(std::format("T-{} has no goal {}", id, verdict.position));
+    }
+    Statement(*this,
+              "UPDATE tasks SET not_met_streak = CASE WHEN ?1 THEN not_met_streak + 1 ELSE 0 END, "
+              "verify_run = ?2, updated = ?3 WHERE id = ?4")
+        .bind(std::int64_t(notMet))
+        .bind(run)
+        .bind(now())
+        .bind(id)
+        .run();
+    Statement(*this,
+              "UPDATE tasks SET needs_owner = (not_met_streak >= ?1) OR EXISTS "
+              "(SELECT 1 FROM questions WHERE task = ?2 AND answer IS NULL) WHERE id = ?2")
+        .bind(std::int64_t(NotMetAsk))
+        .bind(id)
+        .run();
+    log(id, "", "verdicts", notMet ? "not met" : "met");
+    transaction.commit();
+    return require(id);
+}
+
+void TaskList::registerBot(const BotRow& bot)
+{
+    Transaction transaction(*this);
+    Statement(
+        *this,
+        "INSERT INTO bots (bot, account, agent, roles, models, state_dir, seen) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) "
+        "ON CONFLICT (bot) DO UPDATE SET account = ?2, agent = ?3, roles = ?4, models = ?5, state_dir = ?6, "
+        "seen = ?7")
+        .bind(bot.bot)
+        .bind(bot.account)
+        .bind(bot.agent)
+        .bind(bot.roles)
+        .bind(bot.models)
+        .bind(bot.stateDir)
+        .bind(now())
+        .run();
+    transaction.commit();
+}
+
+std::vector<BotRow> TaskList::bots()
+{
+    Statement read(*this,
+                   "SELECT bot, account, agent, roles, models, state_dir, cooldown_until, cooldown_reason, seen "
+                   "FROM bots ORDER BY bot");
+    std::vector<BotRow> out;
+    while (read.step())
+        out.push_back({read.text(0), read.text(1), read.text(2), read.text(3), read.text(4), read.text(5),
+                       read.number(6), read.text(7), read.number(8)});
+    return out;
+}
+
+std::optional<BotRow> TaskList::bot(const std::string& id)
+{
+    for (auto& row : bots())
+        if (row.bot == id)
+            return row;
+    return std::nullopt;
+}
+
+void TaskList::setCooldown(const std::string& bot, std::int64_t until, const std::string& reason)
+{
+    Transaction transaction(*this);
+    Statement(*this, "INSERT INTO bots (bot) VALUES (?) ON CONFLICT (bot) DO NOTHING").bind(bot).run();
+    const int changed = Statement(*this,
+                                  "UPDATE bots SET cooldown_until = ?1, cooldown_reason = ?2 WHERE bot = ?3 AND "
+                                  "(cooldown_until <> ?1 OR cooldown_reason <> ?2)")
+                            .bind(until)
+                            .bind(reason)
+                            .bind(bot)
+                            .run();
+    if (changed == 1) {
+        log(0, bot, until ? "cooldown" : "cooldown ended", reason);
+        const std::string key = "cooldown:" + bot;
+        Statement(*this, "UPDATE notices SET closed = 1 WHERE key = ? AND closed = 0").bind(key).run();
+        if (until)
+            Statement(*this, "INSERT INTO notices (kind, text, bot, key, created) VALUES ('cooldown', ?, ?, ?, ?)")
+                .bind(reason)
+                .bind(bot)
+                .bind(key)
+                .bind(now())
+                .run();
+    }
+    transaction.commit();
+}
+
+void TaskList::notice(const std::string& kind, const std::string& text, std::int64_t task, const std::string& bot,
+                      const std::string& key)
+{
+    Transaction transaction(*this);
+    if (!key.empty()) {
+        Statement open(*this, "SELECT 1 FROM notices WHERE key = ? AND closed = 0");
+        open.bind(key);
+        if (open.step())
+            return;
+    }
+    Statement(*this, "INSERT INTO notices (kind, text, task, bot, key, created) VALUES (?, ?, ?, ?, ?, ?)")
+        .bind(kind)
+        .bind(text)
+        .bind(task)
+        .bind(bot)
+        .bind(key)
+        .bind(now())
+        .run();
+    transaction.commit();
+}
+
+std::vector<Notice> TaskList::notices(int limit)
+{
+    // The notice of a cooldown says nothing after the cooldown ended, also when no command ended it.
+    Statement read(*this,
+                   "SELECT id, kind, text, task, bot, created FROM notices WHERE closed = 0 AND NOT "
+                   "(kind = 'cooldown' AND COALESCE((SELECT cooldown_until FROM bots WHERE bots.bot = "
+                   "notices.bot), 0) <= ?) ORDER BY id DESC LIMIT ?");
+    read.bind(now()).bind(std::int64_t(limit));
+    std::vector<Notice> out;
+    while (read.step())
+        out.push_back({read.number(0), read.text(1), read.text(2), read.number(3), read.text(4), read.number(5)});
+    return out;
+}
+
+void TaskList::closeNotice(const std::string& key)
+{
+    Transaction transaction(*this);
+    Statement(*this, "UPDATE notices SET closed = 1 WHERE key = ? AND closed = 0").bind(key).run();
+    transaction.commit();
+}
+
+std::string TaskList::setting(const std::string& key)
+{
+    for (const auto& known : listSettings()) {
+        if (known.key != key)
+            continue;
+        Statement read(*this, "SELECT value FROM settings WHERE key = ?");
+        read.bind(key);
+        return read.step() ? read.text(0) : known.fallback;
+    }
+    throw TaskError(std::format("\"{}\" is no setting of the task list", key));
+}
+
+void TaskList::setSetting(const std::string& key, const std::string& value)
+{
+    setting(key); // refuses a key it does not know
+    if (key == "usage-stop") {
+        int number = -1;
+        const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), number);
+        if (error != std::errc() || end != value.data() + value.size() || number < 0 || number > 100)
+            throw TaskError("usage-stop is a whole number from 0 to 100");
+    } else if (key == "slot-ask" && value != "on" && value != "off") {
+        throw TaskError("slot-ask is on or off");
+    }
+    Transaction transaction(*this);
+    const int changed = Statement(*this,
+                                  "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE "
+                                  "SET value = ?2 WHERE value <> ?2")
+                            .bind(key)
+                            .bind(value)
+                            .run();
+    if (changed == 1)
+        log(0, "", "setting", key);
+    transaction.commit();
+}
+
+std::vector<TaskEvent> TaskList::events(std::int64_t id, int limit)
+{
+    Statement read(*this, "SELECT at, task, bot, kind, detail FROM events WHERE task = ? ORDER BY id DESC LIMIT ?");
+    read.bind(id).bind(std::int64_t(limit));
+    std::vector<TaskEvent> out;
+    while (read.step())
+        out.push_back({read.number(0), read.number(1), read.text(2), read.text(3), read.text(4)});
+    std::reverse(out.begin(), out.end());
+    return out;
+}
+
+Json toJson(const Task& task)
+{
+    Json out = {{"id", task.name()},
+                {"number", task.id},
+                {"request", task.request},
+                {"directory", task.directory},
+                {"state", task.state},
+                {"bot", task.bot},
+                {"account", task.account},
+                {"size", task.size},
+                {"route_step", task.routeStep},
+                {"source", task.source},
+                {"origin", task.origin},
+                {"prs", task.prs},
+                {"progress", task.progress},
+                {"reason", task.reason},
+                {"verify", task.verify},
+                {"not_met_streak", task.notMetStreak},
+                {"needs_owner", task.needsOwner},
+                {"created", task.created},
+                {"updated", task.updated},
+                {"claimed", task.claimed},
+                {"finished", task.finished}};
+    out["route_probability"] = task.routeProbability ? Json(*task.routeProbability) : Json(nullptr);
+    return out;
+}
+
+Json toJson(const Question& question)
+{
+    return {{"id", question.id},           {"task", std::format("T-{}", question.task)},
+            {"bot", question.bot},         {"question", question.question},
+            {"options", question.options}, {"answer", question.answer ? Json(*question.answer) : Json(nullptr)},
+            {"asked", question.asked},     {"answered", question.answered}};
+}
+
+Json toJson(const Goal& goal)
+{
+    return {{"position", goal.position}, {"text", goal.text}, {"verdict", goal.verdict}, {"note", goal.note}};
+}
+
+Json toJson(const Notice& notice)
+{
+    return {{"id", notice.id},     {"kind", notice.kind},
+            {"text", notice.text}, {"task", notice.task ? Json(std::format("T-{}", notice.task)) : Json(nullptr)},
+            {"bot", notice.bot},   {"created", notice.created}};
+}
+
+Json toJson(const BotRow& bot)
+{
+    return {{"bot", bot.bot},
+            {"account", bot.account},
+            {"agent", bot.agent},
+            {"roles", bot.roles},
+            {"models", bot.models},
+            {"cooldown_until", bot.cooldownUntil},
+            {"cooldown_reason", bot.cooldownReason},
+            {"seen", bot.seen}};
+}
+
+} // namespace Nocti

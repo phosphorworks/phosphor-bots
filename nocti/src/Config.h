@@ -43,6 +43,13 @@ struct Config
     int greetHours = 24; ///< NOCTI_GREET_HOURS: before a stranger is greeted again, 1 to 720
     int greetPerHour = 10; ///< NOCTI_GREET_PER_HOUR: greetings an hour, everyone together, 0 to 100
     bool relay = false; ///< NOCTI_RELAY: Claude Code's permission prompts go to the owner's DMs too
+    std::string account; ///< NOCTI_ACCOUNT: the name of the AI account its sessions use, for the task list
+    std::string taskRoles; ///< NOCTI_TASK_ROLES: lead, worker, reviewer and verifier, the roles it takes
+    std::map<std::string, std::string> models; ///< NOCTI_MODELS: role=model, the model of each role
+    std::string modelsText; ///< NOCTI_MODELS as written
+    std::string tasksDb; ///< NOCTI_TASKS_DB: the shared task list; empty: defaultTasksPath()
+    std::string workRoot; ///< NOCTI_WORK_ROOT: the folder that holds the repositories; empty: found from a directory
+    bool fleetRefresh = true; ///< NOCTI_FLEET_REFRESH: 0 leaves Agent Fleet alone after a write to the task list
     std::string stateDir; ///< where its state goes (XDG_STATE_HOME/<bot>)
     bool channel = true; ///< not a key: whether its session loads it as a Claude Code channel (main sets it)
     bool pull = false; ///< not a key: active without a Claude Code channel (Antigravity, NOCTI_ACTIVE or --active)

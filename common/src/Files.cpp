@@ -8,6 +8,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <format>
 #include <fstream>
 #include <sstream>
 
@@ -33,7 +34,8 @@ std::optional<std::string> readFile(const std::string& path, std::string* error)
 
 bool writeFileAtomically(const std::string& path, const std::string& text, const char* area, unsigned mode)
 {
-    const std::string temporary = path + ".new";
+    // The pid in the name: two processes that write one file at the same time do not share the new file.
+    const std::string temporary = std::format("{}.{}.new", path, ::getpid());
     const int fd = ::open(temporary.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode);
     if (fd < 0) {
         Log::info(area, "{}: {}", temporary, std::strerror(errno));

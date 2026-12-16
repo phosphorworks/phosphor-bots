@@ -216,3 +216,43 @@ TEST(NoctiConfig, AgentFloorAndAdminRole)
               }).find("NOCTI_ADMIN_ROLE"),
               std::string::npos);
 }
+
+TEST(NoctiConfig, TheTaskListKeys)
+{
+    const std::map<std::string, std::string> base = {{"NOCTI_TOKEN", "t"}, {"NOCTI_OWNER", "42"}};
+    auto values = base;
+    values["NOCTI_ACCOUNT"] = "claude-2";
+    values["NOCTI_TASK_ROLES"] = "worker,reviewer";
+    values["NOCTI_MODELS"] = "worker=claude-opus-4-7,verifier=qwen3-route:8b";
+    values["NOCTI_TASKS_DB"] = "/tmp/x/tasks.db";
+    values["NOCTI_WORK_ROOT"] = "/home/me/Projects/phosphor-works";
+    values["NOCTI_FLEET_REFRESH"] = "0";
+    const Config config = parseConfig(values, "phee");
+    EXPECT_EQ(config.account, "claude-2");
+    EXPECT_EQ(config.taskRoles, "worker,reviewer");
+    EXPECT_EQ(config.models.at("verifier"), "qwen3-route:8b");
+    EXPECT_EQ(config.modelsText, "worker=claude-opus-4-7,verifier=qwen3-route:8b");
+    EXPECT_EQ(config.tasksDb, "/tmp/x/tasks.db");
+    EXPECT_EQ(config.workRoot, "/home/me/Projects/phosphor-works");
+    EXPECT_FALSE(config.fleetRefresh);
+    // The defaults.
+    const Config plain = parseConfig(base);
+    EXPECT_EQ(plain.account, "");
+    EXPECT_TRUE(plain.models.empty());
+    EXPECT_TRUE(plain.fleetRefresh);
+    const auto refused = [&](const char* key, const char* value) {
+        auto wrong = base;
+        wrong[key] = value;
+        return failure([&] {
+            parseConfig(wrong);
+        });
+    };
+    EXPECT_NE(refused("NOCTI_ACCOUNT", "my account").find("NOCTI_ACCOUNT"), std::string::npos);
+    EXPECT_NE(refused("NOCTI_TASK_ROLES", "boss").find("NOCTI_TASK_ROLES"), std::string::npos);
+    EXPECT_NE(refused("NOCTI_MODELS", "worker").find("NOCTI_MODELS"), std::string::npos);
+    EXPECT_NE(refused("NOCTI_MODELS", "worker=a,worker=b").find("NOCTI_MODELS"), std::string::npos);
+    EXPECT_NE(refused("NOCTI_MODELS", "boss=a").find("NOCTI_MODELS"), std::string::npos);
+    EXPECT_NE(refused("NOCTI_TASKS_DB", "tasks.db").find("absolute"), std::string::npos);
+    EXPECT_NE(refused("NOCTI_WORK_ROOT", "~/Projects").find("absolute"), std::string::npos);
+    EXPECT_NE(refused("NOCTI_FLEET_REFRESH", "yes").find("NOCTI_FLEET_REFRESH"), std::string::npos);
+}

@@ -6,13 +6,18 @@
 // when none); its settings come from ~/.config/<bot>/<bot>.env, or the file
 // --env names: docs/NOCTI.md.
 
+#include "Cli.h"
 #include "Config.h"
+#include "DirCheck.h"
+#include "Fleet.h"
 #include "Http.h"
 #include "Log.h"
 #include "McpServer.h"
 #include "Nocti.h"
 #include "Service.h"
 #include "Session.h"
+#include "TaskTools.h"
+#include "Tasks.h"
 #include "Version.h"
 
 #include <cerrno>
@@ -20,12 +25,17 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <filesystem>
 #include <iostream>
 #include <string>
+#include <vector>
 
 int main(int argc, char** argv)
 {
     using namespace Nocti;
+    // The command modes (tasks, status, check, ask-hook, usage, cooldown) are no bot: no env file, no session.
+    if (const auto status = runCli(std::vector<std::string>(argv + 1, argv + argc), std::cin, std::cout, std::cerr))
+        return *status;
     std::string envPath;
     std::string id = DefaultBot;
     bool forceActive = false;
@@ -90,11 +100,63 @@ int main(int argc, char** argv)
         return Bot::instructions(instructionsConfig, client);
     };
     McpServer mcp(std::move(mcpOptions), std::cin, std::cout);
+    // What the bot tells Agent Fleet. A report of its state goes only from its pane.
+    const char* pane = std::getenv("AFTERGLOW_PANE_ID");
+    Fleet fleet(instructionsConfig.fleetRefresh, pane ? pane : "");
     Bot bot(std::move(config), makeCurlTransport(), mcp);
     bot.registerTools();
+    bot.onVerdict = [&fleet](bool allow) {
+        fleet.report(allow ? "working" : "idle");
+    };
+    const auto agent = [&mcp, harness = instructionsConfig.harness] {
+        return harness == "agy" || mcp.client() == "antigravity-client" ? std::string("agy") : std::string("claude");
+    };
+    std::string tasksPath = instructionsConfig.tasksDb;
+    if (tasksPath.empty()) {
+        try {
+            tasksPath = defaultTasksPath();
+        } catch (const std::exception& problem) {
+            Log::info(id, "{}", problem.what());
+            return 2;
+        }
+    }
+    const auto taskList = lazyTaskList(tasksPath);
+    // The task list knows the bot from its first session on. A list that cannot open does not stop the bot.
+    const auto recordBot = [&instructionsConfig, taskList, agent] {
+        try {
+            const auto list = taskList();
+            list->registerBot({instructionsConfig.bot,
+                               instructionsConfig.account,
+                               agent(),
+                               instructionsConfig.taskRoles,
+                               instructionsConfig.modelsText,
+                               instructionsConfig.stateDir,
+                               0,
+                               {},
+                               0});
+            if (list->setting("work-root").empty()) {
+                std::error_code error;
+                const std::string root =
+                    findWorkRoot(std::filesystem::current_path(error).string(), instructionsConfig.workRoot);
+                if (!root.empty())
+                    list->setSetting("work-root", root);
+            }
+        } catch (const std::exception& problem) {
+            Log::info(instructionsConfig.bot, "{}", problem.what());
+        }
+    };
+    TaskTools taskTools({instructionsConfig.bot, instructionsConfig.account, agent, instructionsConfig.workRoot,
+                         [&bot] {
+                             return bot.refusal();
+                         },
+                         recordBot},
+                        taskList, &fleet);
+    taskTools.registerTools(mcp);
     // Discord hears nothing until the session is initialized.
-    mcp.onInitialized = [&bot] {
+    mcp.onInitialized = [&bot, recordBot] {
         bot.start();
+        if (!bot.passive())
+            recordBot();
     };
     Log::info(id, "{}",
               !bot.passive() ? "up; waiting for the session"
