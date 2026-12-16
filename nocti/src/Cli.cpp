@@ -9,6 +9,7 @@
 #include "Files.h"
 #include "Needs.h"
 #include "Route.h"
+#include "Rows.h"
 #include "Status.h"
 #include "Tasks.h"
 #include "Time.h"
@@ -373,12 +374,10 @@ int tasksMode(const std::vector<std::string>& args, std::ostream& out, const Cli
     return 0;
 }
 
-int statusMode(const std::vector<std::string>& args, std::ostream& out, const CliEnv& env, std::int64_t now)
+/// Where the status and the rows read from: the tools of the workspace are under --root, else under the
+/// work-root setting of the list, else under the folder of the repositories that holds the directory.
+StatusSources sourcesOf(const Arguments& arguments, TaskList& list, const CliEnv& env, std::int64_t now)
 {
-    const Arguments arguments(args, 1, {"--json"}, {"--db", "--root"});
-    if (!arguments.words.empty())
-        throw UsageError("status takes no words");
-    TaskList list(dbPath(arguments), env.now);
     StatusSources sources;
     sources.run = env.run;
     sources.now = now;
@@ -390,19 +389,96 @@ int statusMode(const std::vector<std::string>& args, std::ostream& out, const Cl
         std::error_code error;
         sources.root = findWorkRoot(env.cwd.empty() ? std::filesystem::current_path(error).string() : env.cwd);
     }
-    const Json status = gatherStatus(list, sources);
+    return sources;
+}
+
+int statusMode(const std::vector<std::string>& args, std::ostream& out, const CliEnv& env, std::int64_t now)
+{
+    const Arguments arguments(args, 1, {"--json"}, {"--db", "--root"});
+    if (!arguments.words.empty())
+        throw UsageError("status takes no words");
+    TaskList list(dbPath(arguments), env.now);
+    const Json status = gatherStatus(list, sourcesOf(arguments, list, env, now));
     out << (arguments.has("--json") ? status.dump(2) + "\n" : statusText(status, now));
     return 0;
 }
 
-int checkMode(const std::vector<std::string>& args, std::ostream& out)
+/// One line of JSON. Bytes that are not UTF-8 become U+FFFD, so that a text of the list never stops the output.
+std::string jsonLine(const Json& value)
+{
+    return value.dump(-1, ' ', false, Json::error_handler_t::replace) + "\n";
+}
+
+/// The path of this program, or "nocti" where the system does not tell it.
+std::string ownPath()
+{
+    std::error_code error;
+    const auto path = std::filesystem::read_symlink("/proc/self/exe", error);
+    return error || path.empty() ? std::string("nocti") : path.string();
+}
+
+int fleetMode(const std::vector<std::string>& args, std::ostream& out, const CliEnv& env, std::int64_t now)
+{
+    const Arguments arguments(args, 1, {"--all", "--active", "--today"}, {"--db", "--root", "--id"});
+    static const std::set<std::string> verbs = {"bots", "topbar", "needs", "panel", "tasks", "spawn"};
+    if (arguments.words.size() != 1 || !verbs.contains(arguments.words[0]))
+        throw UsageError("fleet needs one of bots, topbar, needs, panel, tasks and spawn");
+    const std::string& verb = arguments.words[0];
+    const bool filter =
+        arguments.has("--all") || arguments.has("--active") || arguments.has("--today") || arguments.has("--id");
+    if (filter && verb != "tasks")
+        throw UsageError("--all, --active, --today and --id are for fleet tasks");
+    TaskList list(dbPath(arguments), env.now);
+    if (verb == "tasks") {
+        std::vector<Task> tasks;
+        if (arguments.has("--id")) {
+            // One task, for a view that knows its id: the list can be long.
+            const auto id = parseTaskName(arguments.value("--id"));
+            if (!id)
+                throw UsageError(std::format("\"{}\" is no id of a task (T-41)", arguments.value("--id")));
+            if (const auto task = list.get(*id))
+                tasks.push_back(*task);
+        } else {
+            tasks = list.list(arguments.has("--all")         ? "all"
+                                  : arguments.has("--today") ? "today"
+                                                             : "active",
+                              startOfDay(now));
+        }
+        out << jsonLine(taskListJson(tasks, list.bots(), list.openQuestions()));
+        return 0;
+    }
+    // Each command starts only the tools that its rows need: Agent Fleet stops a command after 5 seconds.
+    StatusSources sources = sourcesOf(arguments, list, env, now);
+    sources.slots = verb == "bots" || verb == "topbar" || verb == "panel";
+    sources.prWaits = verb == "needs" || verb == "panel";
+    sources.sessions = verb == "topbar";
+    FleetFacts facts = gatherFleet(list, sources);
+    facts.program = env.program.empty() ? ownPath() : env.program;
+    if (verb == "bots")
+        out << rowsText(botRows(facts));
+    else if (verb == "topbar")
+        out << rowsText(topbarRows(facts));
+    else if (verb == "needs")
+        out << rowsText(needsRows(facts));
+    else if (verb == "panel")
+        out << jsonLine(panelJson(facts));
+    else
+        out << jsonLine(spawnJson(facts));
+    return 0;
+}
+
+int checkMode(const std::vector<std::string>& args, std::ostream& out, const CliEnv& env)
 {
     const Arguments arguments(args, 1, {"--json"}, {"--root"});
     if (arguments.words.size() != 2)
         throw UsageError("check needs a directory and an agent (claude or agy)");
     if (arguments.words[1] != "claude" && arguments.words[1] != "agy")
         throw UsageError(std::format("\"{}\" is not claude or agy", arguments.words[1]));
-    const DirVerdict verdict = checkDirectory(arguments.words[0], arguments.words[1], arguments.value("--root"));
+    // A relative directory is under the directory of the command: `nocti check . claude` as a spawn check.
+    std::string directory = arguments.words[0];
+    if (!env.cwd.empty() && std::filesystem::path(directory).is_relative())
+        directory = (std::filesystem::path(env.cwd) / directory).string();
+    const DirVerdict verdict = checkDirectory(directory, arguments.words[1], arguments.value("--root"));
     if (arguments.has("--json"))
         out << Json{{"ok", verdict.ok},
                     {"reason", verdict.reason},
@@ -559,16 +635,21 @@ int cooldownMode(const std::vector<std::string>& args, std::ostream& out, const 
 std::optional<int> runCli(const std::vector<std::string>& args, std::istream& in, std::ostream& out, std::ostream& err,
                           const CliEnv& given)
 {
-    static const std::set<std::string> modes = {"tasks", "status", "check", "ask-hook", "usage", "cooldown", "route"};
+    static const std::set<std::string> modes = {"tasks", "status",   "check", "ask-hook",
+                                                "usage", "cooldown", "route", "fleet"};
     if (args.empty() || !modes.contains(args[0]))
         return std::nullopt;
     if (args[0] == "route")
         return runRouteCli(std::vector<std::string>(args.begin() + 1, args.end()), out, err);
     CliEnv env = given;
-    if (!env.run)
-        env.run = [](const std::vector<std::string>& argv) {
-            return runCommand(argv, 5);
+    if (!env.run) {
+        // The rows of `fleet` are for Agent Fleet, which stops a command after 5 seconds. A mode of `fleet`
+        // starts two tools at most, so each one gets 2 seconds.
+        const int seconds = args[0] == "fleet" ? 2 : 5;
+        env.run = [seconds](const std::vector<std::string>& argv) {
+            return runCommand(argv, seconds);
         };
+    }
     // NOCTI_FLEET_REFRESH=0 in the environment turns the refresh off, as the key of the env file does for a bot.
     if (!env.fleetRefresh) {
         const char* refresh = std::getenv("NOCTI_FLEET_REFRESH");
@@ -580,8 +661,10 @@ std::optional<int> runCli(const std::vector<std::string>& args, std::istream& in
             return tasksMode(args, out, env, now);
         if (args[0] == "status")
             return statusMode(args, out, env, now);
+        if (args[0] == "fleet")
+            return fleetMode(args, out, env, now);
         if (args[0] == "check")
-            return checkMode(args, out);
+            return checkMode(args, out, env);
         if (args[0] == "ask-hook")
             return askHookMode(args, in, out, env);
         if (args[0] == "usage")

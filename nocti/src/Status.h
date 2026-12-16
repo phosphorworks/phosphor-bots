@@ -27,6 +27,10 @@ struct StatusSources
     std::string root; ///< the folder that holds the repositories; empty: the slots and PR waits are unknown
     std::int64_t now = 0;
     std::int64_t dayStart = 0; ///< the start of today, for "done today"
+    // Which commands a caller needs. One that it does not need does not start, and its part is null.
+    bool slots = true; ///< run-slot: the slots and the waiters
+    bool prWaits = true; ///< pr-wait
+    bool sessions = true; ///< afterglow mux ls
 };
 
 /// The facts of `nocti status` as JSON: bots (with the lock, the usage windows, the cooldown and the task),
@@ -43,5 +47,12 @@ std::string cutLine(const std::string& text, std::size_t length);
 
 /// "14:02" in local time.
 std::string clockText(std::int64_t time);
+
+/// The field @p key of the JSON object @p object as a text, a whole number or a flag. A field that is
+/// missing or of another type is empty, 0 or false, and so is every field of a value that is no object: the
+/// tools of the workspace and of Afterglow write this JSON, not nocti.
+std::string fieldText(const nlohmann::json& object, const char* key);
+std::int64_t fieldNumber(const nlohmann::json& object, const char* key);
+bool fieldFlag(const nlohmann::json& object, const char* key);
 
 } // namespace Nocti

@@ -19,6 +19,7 @@ add_library(nocti_core STATIC
     src/Persona.cpp
     src/Preharness.cpp
     src/Route.cpp
+    src/Rows.cpp
     src/Session.cpp
     src/SlotWatch.cpp
     src/Status.cpp
@@ -51,6 +52,7 @@ if(BUILD_TESTING)
         tests/PersonaTest.cpp
         tests/PreharnessTest.cpp
         tests/RouteTest.cpp
+        tests/RowsTest.cpp
         tests/SessionTest.cpp
         tests/SlotWatchTest.cpp
         tests/StatusTest.cpp

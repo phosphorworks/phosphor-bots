@@ -114,6 +114,33 @@ void TaskTools::wrote()
         m_fleet->refresh();
 }
 
+void TaskTools::showTask()
+{
+    if (!m_fleet)
+        return;
+    // The header of the bot's pane: the account, what decided the route, and the task. The task is also
+    // how a view finds the pane of a task. It is the task that the bot has now, as `nocti status` picks it,
+    // not the task of the last call: a bot can end one of two tasks, and a session can start with a task.
+    std::optional<Task> task;
+    try {
+        for (const auto& active : list().list("active"))
+            if (active.bot == m_options.bot && active.state != "open") {
+                task = active;
+                break;
+            }
+    } catch (const std::exception&) {
+        return; // a list that cannot open changes no header
+    }
+    std::string route;
+    if (task)
+        route = task->size.empty()    ? task->routeStep
+            : task->routeStep.empty() ? task->size
+                                      : task->size + " by " + task->routeStep;
+    m_fleet->paneVars({{"agent_x_account", m_options.account},
+                       {"agent_x_route", route},
+                       {"agent_x_task", task ? task->name() : std::string()}});
+}
+
 Json TaskTools::claimChecked(std::int64_t id, const std::string& directory)
 {
     const auto before = list().get(id);
@@ -136,7 +163,9 @@ Json TaskTools::claimChecked(std::int64_t id, const std::string& directory)
     const bool won = list().claim(id, m_options.bot, m_options.account, directory);
     if (won)
         wrote();
-    return answerOf(*list().get(id));
+    const Task task = *list().get(id);
+    showTask();
+    return answerOf(task);
 }
 
 Json TaskTools::open(const Json& arguments)
@@ -192,6 +221,7 @@ Json TaskTools::finish(const Json& arguments)
         result = "done";
     const Task task = list().finish(taskOf(arguments), m_options.bot, result, textOf(arguments, "reason"));
     wrote();
+    showTask();
     return answerOf(task);
 }
 
