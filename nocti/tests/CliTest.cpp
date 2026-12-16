@@ -3,6 +3,7 @@
 
 #include "Cli.h"
 
+#include "Rows.h"
 #include "Tasks.h"
 #include "TestDir.h"
 #include "TestSandbox.h"
@@ -532,6 +533,77 @@ TEST(Cli, ShowPutsTheGoalsBesideTheFieldsInAWideTerminal)
     EXPECT_EQ(shell.run({"tasks", "show", "T-1", "--width", "5"}).status, 2);
     EXPECT_EQ(shell.run({"tasks", "show", "T-1", "--width", "wide"}).status, 2);
     EXPECT_EQ(shell.run({"tasks", "list", "--color"}).status, 2);
+}
+
+TEST(Cli, WideShowKeepsEachColumnInsideItsCells)
+{
+    Shell shell;
+    const std::string token(60, 'x');
+    // A long word, a word with a combining mark, and a byte that is not UTF-8.
+    shell.run({"tasks", "add", "--verify", "check", token, "and", "the", "café", "build", "\xff", "passes"});
+    shell.run({"tasks", "goal", "T-1", "测试通过 ✅ in every target of the build of the package"});
+    shell.run(
+        {"tasks", "goal", "T-1", "the long goal wraps under its text and never runs into the edge of the column"});
+    {
+        TaskList list(shell.file("tasks.db"), [&shell] {
+            return shell.clock;
+        });
+        list.registerBot({"nocti", "an-account-with-a-long-name-for-the-event", "claude", "", "", "", 0, {}, 0, {}});
+        list.claim(1, "nocti", "an-account-with-a-long-name-for-the-event");
+    }
+    constexpr std::size_t Width = 100;
+    constexpr std::size_t LeftWidth = (Width - 4) / 2;
+    const std::string wide = shell.run({"tasks", "show", "T-1", "--width", std::to_string(Width)}).out;
+    const auto lines = linesOf(wide);
+    ASSERT_FALSE(lines.empty());
+    bool cutToken = false;
+    bool goalHang = false;
+    bool eventHang = false;
+    for (const auto& line : lines) {
+        // The cells of the line, each as its text.
+        std::vector<std::string> cells;
+        for (const auto& cell : textCells(line)) {
+            if (cell.cells == 0 && !cells.empty())
+                cells.back() += cell.text;
+            for (int i = 0; i < cell.cells; ++i)
+                cells.push_back(i == 0 ? cell.text : std::string());
+        }
+        EXPECT_LE(cells.size(), Width) << line;
+        std::string left;
+        std::string right;
+        for (std::size_t i = 0; i < cells.size(); ++i)
+            (i < LeftWidth ? left : right) += cells[i];
+        if (cells.size() > LeftWidth) {
+            // The gap, then the right column at cell LeftWidth + 4.
+            EXPECT_TRUE(right.starts_with("    ")) << line;
+            goalHang = goalHang || (right.substr(4).starts_with("           ") && right[15] != ' ');
+        }
+        cutToken =
+            cutToken || (left.find(std::string(30, 'x')) != std::string::npos && left.find(token) == std::string::npos);
+        eventHang = eventHang
+            || (left.starts_with("         ") && left[9] != ' ' && left.find("long-name") != std::string::npos);
+    }
+    // The first line has the goals at cell LeftWidth + 4.
+    const auto first = textCells(lines[0]);
+    std::size_t at = 0;
+    std::size_t index = 0;
+    for (; index < first.size() && first[index].text != "g"; ++index)
+        at += std::size_t(first[index].cells);
+    EXPECT_EQ(at, LeftWidth + 4) << lines[0];
+    EXPECT_TRUE(cutToken) << wide;
+    EXPECT_TRUE(goalHang) << wide;
+    EXPECT_TRUE(eventHang) << wide;
+    EXPECT_NE(wide.find("测试通过 ✅"), std::string::npos) << wide;
+    EXPECT_NE(wide.find("café"), std::string::npos) << wide;
+    EXPECT_EQ(wide.find('\xff'), std::string::npos) << wide;
+
+    // Under 88 cells, --color colors the text of one column.
+    const std::string narrow = shell.run({"tasks", "show", "T-1", "--width", "80", "--color"}).out;
+    EXPECT_EQ(narrow, shell.run({"tasks", "show", "T-1", "--color"}).out);
+    EXPECT_NE(narrow.find("\x1b[1mT-1\x1b[0m"), std::string::npos) << narrow;
+    // --json takes neither option.
+    EXPECT_EQ(shell.run({"tasks", "show", "T-1", "--json", "--width", "100"}).status, 2);
+    EXPECT_EQ(shell.run({"tasks", "show", "T-1", "--json", "--color"}).status, 2);
 }
 
 TEST(Cli, ColorsAreOnlyThereWithTheColorOption)

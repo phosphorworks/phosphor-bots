@@ -433,7 +433,9 @@ stays the same.
 | Option | Effect |
 | --- | --- |
 | `--width N` | The width of the terminal, 20 to 1000 cells. At 88 cells or more, the goals and the verifier stand in a right column beside the fields and the events. Each column wraps its text inside its half of the width, less a gap of 4 cells. Below 88 cells, the text is the same as without the option |
-| `--color` | Adds the colors of a terminal: muted labels, the task ID in bold, the state and each verdict in its color. A control character in the text of the task prints as a space |
+| `--color` | Adds the colors of a terminal: muted labels, the task ID in bold, the state and each verdict in its color |
+
+With `--color`, or at a width of 88 cells or more, a control character in the text of the task prints as a space.
 
 With `--json`, `nocti tasks answer` prints `task`, `result`, `reason` and `question`. The `result` is `answered`,
 `repeat` or `gone`, and `question` is null for `gone`.

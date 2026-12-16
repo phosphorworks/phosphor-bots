@@ -529,6 +529,8 @@ int tasksMode(const std::vector<std::string>& args, std::ostream& out, const Cli
         throw UsageError("--question is an option of answer");
     if ((arguments.has("--width") || arguments.has("--color")) && verb != "show")
         throw UsageError("--width and --color are options of show");
+    if ((arguments.has("--width") || arguments.has("--color")) && json)
+        throw UsageError("--width and --color are options of the text, not of --json");
     const Look look{widthOf(arguments), arguments.has("--color")};
     TaskList list(dbPath(arguments), env.now);
     const auto show = [&](const Task& task) {
