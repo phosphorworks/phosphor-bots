@@ -25,6 +25,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 
 SKIP = 77
 
@@ -297,6 +298,30 @@ with HeadlessDesktop(root) as desktop:
         refused = s.run("bots", "task", "T-1", "answer", check_status=False)
         check(refused.returncode == 1 and "no question" in refused.stderr, refused.stderr)
         check(not prompt_open(), "a prompt for a task with no question")
+        # The task list: Enter on a task opens its actions beside the list, and "Big or small" asks next. The
+        # first pane shows no task yet, so the actions of T-1 start with "Big or small" (its questions have
+        # their answers).
+        listed = subprocess.Popen([s.aglow, "run", "--pane", str(first), "bots", "tasks", "active"], env=env,
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  text=True)
+        s.wait(prompt_open, timeout=20)
+        desktop.text("T-1")
+        desktop.key("Return")
+        desktop.key("Return")
+        # The list closes, and the script opens the next dialog: Big is its first row. The probe cannot tell the
+        # two dialogs apart, so it waits for the close first. A close that it misses is a gap of under a second.
+        try:
+            s.wait(lambda: not prompt_open(), timeout=3)
+        except AssertionError:
+            pass
+        s.wait(prompt_open, timeout=20)
+        # The new dialog takes the keys only when its field has the focus, a moment after it shows.
+        time.sleep(0.5)
+        desktop.key("Return")
+        ended(listed)
+        check(task("T-1")["size"] == "big", task("T-1"))
+        s.run("bots", "task", "T-1", "small")
+
         # A word that starts with a dash is no bot: it would read as an option of nocti.
         refused = s.run("bots", "task", "T-1", "give", "--db", check_status=False)
         check(refused.returncode == 1 and "id of a bot" in refused.stderr, refused.stderr)

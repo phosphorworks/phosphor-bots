@@ -87,8 +87,9 @@ end
 
 -- Runs a command with no shell and waits for it. Returns its result, or
 -- nil and why it failed, as one line. The third value is the terminal after
--- the run.
-local function run(name: string, argv: { string }, options: any?): (any, string?, any)
+-- the run. The fourth value is the output of a failed process (stdout,
+-- stderr, exit_code), or an empty table.
+local function run(name: string, argv: { string }, options: any?): (any, string?, any, any)
     local data, err, event
     -- Afterglow applies 20 effects of a script in each second. A run past them waits for the next second.
     for attempt = 1, 4 do
@@ -104,7 +105,9 @@ local function run(name: string, argv: { string }, options: any?): (any, string?
         return data, nil, terminal
     end
     local printed = event and type(event.data) == "table" and event.data or {}
-    local said = view.clean((type(printed.stderr) == "string" and printed.stderr or "") .. " " .. (type(printed.stdout) == "string" and printed.stdout or ""), 400)
+    -- Without the colors of --color: the error is plain text.
+    local said = (string.gsub((type(printed.stderr) == "string" and printed.stderr or "") .. " " .. (type(printed.stdout) == "string" and printed.stdout or ""), "\27%[[%d;]*m", ""))
+    said = view.clean(said, 400)
     said = string.match(said, "^%s*(.-)%s*$") or ""
     local code = err and err.code or ""
     local why = if code == "spawn_failed"
@@ -113,7 +116,7 @@ local function run(name: string, argv: { string }, options: any?): (any, string?
         elseif code == "process_failed" and said ~= "" then said
         elseif err and type(err.message) == "string" then view.clean(err.message, 200)
         else "no result"
-    return nil, why, terminal
+    return nil, why, terminal, printed
 end
 
 -- Runs `nocti fleet WHAT` and reads its JSON. Returns the value, or nil and why.
@@ -337,6 +340,45 @@ local function dialogPane(ev: any): any
     return if type(ev.pane) == "table" and ev.pane.window ~= nil then ev.pane else nil
 end
 
+-- The size of a pager popup, as a percentage of the pane's grid.
+local PagerWidth, PagerHeight = 90, 90
+
+-- The columns of text in a pager popup over @p pane: the popup less its border.
+local function pagerColumns(pane: any): number?
+    if type(pane) ~= "table" or type(pane.cols) ~= "number" then
+        return nil
+    end
+    -- One more cell than the border, for the rounding of the percentage.
+    -- nocti takes a width from 20 to 1000.
+    return math.clamp(math.floor(pane.cols * PagerWidth / 100) - 3, 20, 1000)
+end
+
+-- Shows @p text in `less -R` in a popup over @p pane, with @p title in its
+-- top edge and the keys of the pager in its bottom edge. Waits until the
+-- owner closes it. Returns why it did not open, and whether it was canceled
+-- (by the host, a cancel of the run or a time limit) instead of closed.
+local function pager(pane: any, text: string, title: string): (string?, boolean)
+    -- -c paints from the top line: without it, less scrolls a short text up from the bottom of the popup.
+    -- -~ leaves the lines after the end empty.
+    local _, err = afterglow.await(afterglow.overlay(pane, { "less", "-R", "-c", "-~" }, {
+        stdin = text,
+        capture = "none",
+        title = title,
+        footer = "q close · ↑ ↓ scroll",
+        width = tostring(PagerWidth) .. "%",
+        height = tostring(PagerHeight) .. "%",
+        -- The options of the user's LESS can end the pager at once for a short text.
+        env = { LESS = false },
+    }))
+    if err and err.code == "cancelled" then
+        return nil, true
+    end
+    if err then
+        return "the pager did not open: " .. view.clean(err.message, 200), false
+    end
+    return nil, false
+end
+
 -- The tasks of the list for @p filter (all, active or today) and the bots
 -- that take a task. Nil and why when nocti gave none.
 local function readTasks(filter: string): (any, string?)
@@ -375,27 +417,26 @@ local function taskAction(ev: any, task: any, action: string, argument: string?)
         add(out, afterglow.focus(target))
         return out, nil
     elseif action == "messages" then
-        local data, why = run("show", nocti({ "tasks", "show", task.id }, true, true), { timeout_ms = NoctiMs, max_bytes = 262144 })
+        local popup = not hasClient(ev) and pane ~= nil
+        local words = { "tasks", "show", task.id }
+        -- In the popup: two columns as wide as its text, and the colors for less -R.
+        local columns = if popup then pagerColumns(pane) else nil
+        if columns then
+            table.insert(words, "--width")
+            table.insert(words, tostring(columns))
+        end
+        if popup then
+            table.insert(words, "--color")
+        end
+        local data, why = run("show", nocti(words, true, true), { timeout_ms = NoctiMs, max_bytes = 262144 })
         if not data then
             return out, why
         end
-        if hasClient(ev) or not pane then
+        if not popup then
             say(out, ev, data.stdout)
             return out, nil
         end
-        local _, err = afterglow.await(afterglow.overlay(pane, { "less" }, {
-            stdin = data.stdout,
-            capture = "none",
-            title = "nocti tasks show " .. task.id,
-            width = "90%",
-            height = "90%",
-            -- The options of the user's LESS can end the pager at once for a short text.
-            env = { LESS = false },
-        }))
-        if err and err.code ~= "cancelled" then
-            return out, "the pager did not open: " .. view.clean(err.message, 200)
-        end
-        return out, nil
+        return out, (pager(pane, data.stdout, "nocti tasks show " .. task.id .. " | less"))
     elseif action == "pr" then
         local pr = task.prs[tonumber(argument or "1") or 1]
         if not pr then
@@ -474,6 +515,16 @@ local function taskAction(ev: any, task: any, action: string, argument: string?)
     return out, nil
 end
 
+-- Asks on @p pane whether to cancel @p task. Returns true for yes, or false
+-- and why the dialog closed.
+local function confirmCancel(pane: any, task: any): (boolean, string?)
+    local sure, why = ask(afterglow.select(pane, "Cancel " .. task.id .. "?", {
+        { id = "no", title = "No, keep " .. task.id },
+        { id = "yes", title = "Yes, cancel " .. task.id, tone = "error" },
+    }))
+    return sure ~= nil and sure.id == "yes", why
+end
+
 -- Opens the menu of @p task on @p pane and runs the chosen action. @p at is
 -- where the menu opens: "pointer" after a click, "cursor" after a dialog.
 local function taskMenu(ev: any, pane: any, task: any, bots: { string }, at: string): ({ any }, string?)
@@ -486,19 +537,52 @@ local function taskMenu(ev: any, pane: any, task: any, bots: { string }, at: str
         action = choice.id
     end
     if action == "cancel" then
-        local sure, why = ask(afterglow.select(pane, "Cancel " .. task.id .. "?", {
-            { id = "no", title = "No, keep " .. task.id },
-            { id = "yes", title = "Yes, cancel " .. task.id },
-        }))
-        if not sure or sure.id ~= "yes" then
+        local sure, why = confirmCancel(pane, task)
+        if not sure then
             return {}, why
         end
     end
     return taskAction(ev, task, action, argument)
 end
 
--- The task list: a dialog with one row for each task of @p filter, then the
--- menu of the chosen task.
+-- Runs the action @p action of the actions panel of @p task: `size` and
+-- `give` ask for big or small and for the bot first, and `cancel` asks
+-- whether to cancel.
+local function panelAction(ev: any, pane: any, task: any, bots: { string }, action: string): ({ any }, string?)
+    local name, argument = string.match(action, "^([a-z]+):(.+)$")
+    if not name then
+        name = action
+    end
+    if name == "size" then
+        local size, why = ask(afterglow.select(pane, task.id .. " · big or small", {
+            { id = "big", title = "Big", detail = "a bot with a plan and a review" },
+            { id = "small", title = "Small", detail = "one bot, no plan" },
+        }))
+        if not size then
+            return {}, why
+        end
+        return taskAction(ev, task, size.id, nil)
+    elseif name == "give" then
+        local items = {}
+        for _, bot in ipairs(bots) do
+            table.insert(items, { id = bot, title = view.displayName(bot), detail = if bot == task.bot then "has it now" else nil })
+        end
+        local bot, why = ask(afterglow.select(pane, task.id .. " · give to bot", items))
+        if not bot then
+            return {}, why
+        end
+        return taskAction(ev, task, "give", bot.id)
+    elseif name == "cancel" then
+        local sure, why = confirmCancel(pane, task)
+        if not sure then
+            return {}, why
+        end
+    end
+    return taskAction(ev, task, name, argument)
+end
+
+-- The task list: a dialog with one row for each task of @p filter. Enter on a
+-- task opens its actions beside the list.
 local function chooseTask(ev: any, filter: string): ({ any }, string?)
     local pane = dialogPane(ev)
     local list, why = readTasks(filter)
@@ -519,19 +603,30 @@ local function chooseTask(ev: any, filter: string): ({ any }, string?)
     if not items then
         return { afterglow.notify("Tasks", "The task list has no task for this filter.", pane) }, nil
     end
+    local byId: { [string]: any } = {}
+    for _, task in ipairs(list.tasks) do
+        byId[task.id] = task
+    end
+    for _, item in ipairs(items) do
+        item.actions = view.taskActions(byId[item.id], list.bots, paneOfTask(item.id) ~= nil, config.forge)
+    end
     local titles = { all = "Tasks: all", active = "Tasks: active", today = "Tasks: done today" }
-    local chosen, closed = ask(afterglow.select(pane, titles[filter], items, {
-        note = "Enter opens the actions of a task. The palette has Tasks: all, Tasks: active and Tasks: done today.",
+    local chosen, closed = ask(afterglow.select(pane, titles[filter] .. " · from nocti fleet tasks", items, {
+        note = "Filters in the palette: Tasks: all, active, done today.",
+        hints = {
+            { keys = "↑ ↓", label = "move" },
+            { keys = "enter", label = "actions" },
+            { keys = "esc", label = "close" },
+        },
     }))
-    if not chosen then
+    if not chosen or type(chosen.action) ~= "table" or type(chosen.action.id) ~= "string" then
         return {}, closed
     end
-    for _, task in ipairs(list.tasks) do
-        if task.id == chosen.id then
-            return taskMenu(ev, pane, task, list.bots, "cursor")
-        end
+    local task = byId[chosen.id]
+    if not task then
+        return {}, nil
     end
-    return {}, nil
+    return panelAction(ev, pane, task, list.bots, chosen.action.id)
 end
 
 -- The task @p id of the list, with the bots, or nil and why. It asks
@@ -650,26 +745,19 @@ local function botConfig(ev: any): ({ any }, string?)
         table.insert(words, "--rules")
         table.insert(words, preset.ask_rules)
     end
+    local popup = not hasClient(ev) and pane ~= nil
+    if popup then
+        table.insert(words, "--color")
+    end
     local data, why = run("config", nocti(words, true, false), { timeout_ms = NoctiMs, max_bytes = 65536 })
     if not data then
         return out, why
     end
-    if hasClient(ev) or not pane then
+    if not popup then
         say(out, ev, data.stdout)
         return out, nil
     end
-    local _, err = afterglow.await(afterglow.overlay(pane, { "less" }, {
-        stdin = data.stdout,
-        capture = "none",
-        title = view.displayName(botId :: string) .. "'s configuration",
-        width = "70%",
-        height = "60%",
-        env = { LESS = false },
-    }))
-    if err and err.code ~= "cancelled" then
-        return out, "the pager did not open: " .. view.clean(err.message, 200)
-    end
-    return out, nil
+    return out, (pager(pane, data.stdout, view.displayName(botId :: string) .. "'s configuration · env file and ask rules"))
 end
 
 -- The directory of a new bot: the worktree of a new change set, an existing
@@ -851,13 +939,38 @@ local function spawn(ev: any): ({ any }, string?)
     end
 
     -- 4. The check of the directory and of the bot, with the environment of the preset. A check that fails
-    -- starts nothing. Its lines show in a notice either way.
-    local check = nocti({ "check", directory :: string, agent, "--bot", botId :: string }, true, true)
-    local passed, failed = run("check", check, { timeout_ms = 10000, env = preset.env })
+    -- starts nothing. A notice shows its lines when the start goes on.
+    -- With a pane, the lines also show in a popup, which the owner closes before the start.
+    local popup = not hasClient(ev) and pane ~= nil
+    local checkWords = { "check", directory :: string, agent, "--bot", botId :: string }
+    if popup then
+        table.insert(checkWords, "--color")
+    end
+    local passed, failed, _, printed = run("check", nocti(checkWords, true, true), { timeout_ms = 10000, env = preset.env })
+    if popup then
+        local place = if preset.open == "detached" then "a detached mux session" elseif preset.open == "split" then "a split" else "a new tab"
+        -- A failed check shows its own colored lines when it printed some, else why it failed.
+        local lines = if passed then passed.stdout
+            elseif printed and type(printed.stdout) == "string" and printed.stdout ~= "" then printed.stdout
+            else "\27[31m" .. (failed or "no result") .. "\27[0m\n"
+        local code = if passed then 0 elseif printed and type(printed.exit_code) == "number" then printed.exit_code else nil
+        local shown = string.format("\27[90m$ nocti check %s %s\27[0m\n", view.clean(directory :: string, 300), agent)
+            .. lines
+            .. (if passed
+                then string.format("\27[90mexit 0 · opens %s in %s\27[0m\n", view.displayName(botId :: string), place)
+                elseif code then string.format("\27[90mexit %d · starts nothing\27[0m\n", code)
+                else "\27[90mstarts nothing\27[0m\n")
+        -- A popup that does not open stops nothing: the notice after the start shows the lines too.
+        local _, cancelled = pager(pane, shown, "5 · Preset check · its exit code decides")
+        -- Only a close with q goes on: a popup that the host or the owner canceled stops the spawn.
+        if cancelled then
+            return {}, nil
+        end
+    end
     if not passed then
         return {}, "the check failed: " .. (failed or "no result")
     end
-    local checked = view.checkLines(passed.stdout)
+    local checked = view.checkLines((string.gsub(passed.stdout, "\27%[[%d;]*m", "")))
 
     -- 5. The task is for this bot, which claims it at its start.
     local prompt: string? = nil

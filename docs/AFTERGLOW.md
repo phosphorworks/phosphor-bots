@@ -247,7 +247,7 @@ request. A click on the block opens the menu of the task. The block goes when th
 
 | Command | Palette title | What it does |
 | --- | --- | --- |
-| `aglow run bots tasks` | Tasks: active | Opens a dialog with one row for each active task, then the menu of the chosen task |
+| `aglow run bots tasks` | Tasks: active | Opens a dialog with one row for each active task. Enter on a task opens its actions in a panel beside the list |
 | `aglow run bots tasks-all` | Tasks: all | The same for all tasks |
 | `aglow run bots tasks-today` | Tasks: done today | The same for the tasks that ended today |
 | `aglow run bots task T-N` | | Opens the menu of one task |
@@ -255,18 +255,24 @@ request. A click on the block opens the menu of the task. The block goes when th
 
 A row is `T-N STATE · Bot · SIZE · REQUEST · PR · 2/4`, with the goals that are met at its end. A task that needs
 you or asks is yellow, an open task gray, and a failed task red. With the argument `print`, each of the three list
-commands prints the rows and opens no dialog.
+commands prints the rows and opens no dialog. The line below the list names the keys: `↑ ↓` move, `enter` opens the
+actions, `esc` closes.
 
-| Row of the menu | Action | What it does |
+The actions panel has the title `T-N · actions`, and a note under it. Up and Down move, Enter runs the action,
+and Escape or Left goes back to the list. The panel shows only the actions that can run now. **Cancel the task** is
+red. A click on a row of a task in a dock, or `aglow run bots task T-N`, opens the same actions as a menu, where an
+action that cannot run is gray.
+
+| Action of the panel or row of the menu | Action | What it does |
 | --- | --- | --- |
 | Open pane | `pane` | Focuses the pane whose `agent_x_task` is the task |
-| Answer the question… | `answer TEXT...` | Asks for the answer to the oldest question of the task that has none, then runs `nocti tasks answer T-N --question N -- TEXT`. An empty answer runs nothing. `nocti` says what the answer did, such as `T-N: answered`, or why it changed nothing. From the menu, a notice shows that text. From a shell, the command prints it. The row is gray for a task with no such question |
-| **Big or small**, then **Big** or **Small** | `big`, `small` | Runs `nocti tasks route T-N big` or `small` |
-| Give to bot, then a bot | `give BOT` | Runs `nocti tasks give T-N BOT` |
-| Open PR REPO#N | `pr [N]` | Opens the pull request in your browser |
-| Worktree in a tab | `directory` | Opens a tab in the directory of the task |
-| Messages (nocti tasks show) | `messages` | Shows `nocti tasks show T-N` in a pager over the pane. From a shell, it prints the text |
-| Cancel the task | `cancel` | Runs `nocti tasks cancel T-N`. The menu asks first |
+| Answer the question… | `answer TEXT...` | Asks for the answer to the oldest question of the task that has none, then runs `nocti tasks answer T-N --question N -- TEXT`. An empty answer runs nothing. `nocti` says what the answer did, such as `T-N: answered`, or why it changed nothing. From the menu or the panel, a notice shows that text. From a shell, the command prints it. The row is gray for a task with no such question |
+| **Big or small**, then **Big** or **Small** | `big`, `small` | Runs `nocti tasks route T-N big` or `small`. From the panel, a dialog asks for the size |
+| Give to bot…, then a bot | `give BOT` | Runs `nocti tasks give T-N BOT`. From the panel, a dialog asks for the bot |
+| Open PR REPO#N | `pr [N]` | Opens the pull request in your browser. The panel shows `REPO#N` beside **Open PR** |
+| Worktree (in a tab) | `directory` | Opens a tab in the directory of the task |
+| Messages (nocti tasks show) | `messages` | Shows `nocti tasks show T-N --color` in `less -R -c -~` in a popup over the pane, with the title `nocti tasks show T-N \| less` and the keys `q close · ↑ ↓ scroll` in its bottom edge. The popup takes 90% of the pane. With room, the fields are at the left and the goals at the right (`--width`). From a shell, it prints the text |
+| Cancel the task | `cancel` | Runs `nocti tasks cancel T-N`. A dialog asks first |
 
 The package changes a task only through `nocti tasks`. After each action it runs `aglow run agent-fleet refresh`
 and reads its own state again. It moves the focus only for **Open pane**. A new task, notice or request never
@@ -279,7 +285,7 @@ The package sets these commands while it runs, 24 at most. Each one is also a co
 | Command | Palette title | What it does |
 | --- | --- | --- |
 | `slot-holders` | Show who holds the slots · 2/2 held · 1 waits | Shows the Slots tab. From a shell, it prints the tab |
-| `free-slot-N`, for each held slot that is not exclusive | Free slot 1 · Aster · idle 6m | Reads the slots again. When the slot still has the holder of the title, it asks, then runs `tools/run-slot --free N`. With another holder, or when it cannot read the slots, it stops nothing and says so. `aglow run bots free-slot-N yes` does not ask |
+| `free-slot-N`, for each held slot that is not exclusive | Free slot 1 · Aster · idle 6m | The palette title is red when the slot idles 6 minutes or more. Reads the slots again. When the slot still has the holder of the title, it asks, then runs `tools/run-slot --free N`. With another holder, or when it cannot read the slots, it stops nothing and says so. `aglow run bots free-slot-N yes` does not ask |
 | `set-KEY`, for each setting of the task list that is `on` or `off` | Ask me before a slot over 15 min: on | Runs `nocti tasks set KEY off`, or `on`. The title says the state now |
 
 The manifest adds `panel`, `refresh`, `bot-config` and `spawn`:
@@ -290,7 +296,7 @@ The manifest adds `panel`, `refresh`, `bot-config` and `spawn`:
 | `aglow run bots panel tab TAB` | Shows the tab `slots`, `board`, `pr_waits` or `notices` |
 | `aglow run bots panel print [TAB]` | Prints the rows of a tab |
 | `aglow run bots refresh` | Reads the state again, and tells Agent Fleet to read its sections again |
-| `aglow run bots bot-config [BOT]` | Shows `nocti config BOT` in a pager over the pane, with the `ask_rules` of the entry of the bot. Without a bot, a dialog asks for one. From a shell, it prints the text. The palette title is "Show the configuration of a bot…" |
+| `aglow run bots bot-config [BOT]` | Shows `nocti config BOT --color` in `less -R -c -~` in a popup over the pane. The popup title is `Name's configuration · env file and ask rules`. The text has the `ask_rules` of the entry of the bot. Without a bot, a dialog asks for one. From a shell, it prints the text. The palette title is "Show the configuration of a bot…" |
 
 ## Spawn a bot
 
@@ -309,14 +315,17 @@ The manifest adds `panel`, `refresh`, `bot-config` and `spawn`:
 Result: the package runs `tools/change start SET REPO...` for a new change set. It runs
 `nocti check DIR AGENT --bot ID` with the environment of the bot (see [`nocti check`](NOCTI.md#the-directory-of-a-task)).
 When the check passes, it gives the task to the bot with `nocti tasks give`, and starts the command of the bot in
-a tab, a split of the pane or a detached mux session. A notice shows the lines of the check and the place. The
-session gets the first prompt `Claim the task T-N of the shared task list with task_claim, and do it.` when the
-entry of the bot has a `prompt_flag`. A detached session gets the `env` of the preset through the environment of
-`afterglow mux new`, not through its command line.
+a tab, a split of the pane or a detached mux session. Before the start, a popup with the title
+`5 · Preset check · its exit code decides` shows the command, the lines of the check in color and
+`exit 0 · opens Name in PLACE`. Close it with `q`, and the start goes on. A popup that the run or the host
+cancels stops the spawn. When the popup cannot open, the start goes on. A notice shows the lines of the check and
+the place. The session gets the first prompt `Claim the task T-N of the shared task list with task_claim, and do
+it.` when the entry of the bot has a `prompt_flag`. A detached session gets the `env` of the preset through the
+environment of `afterglow mux new`, not through its command line.
 
-A check that fails starts nothing, and the error says why. When the start itself fails after the check, the task
-stays given to the bot, and the error says so. `aglow run bots spawn BOT T-N|none DIR` gives the three
-choices as arguments, and opens no dialog.
+A check that fails starts nothing. Its popup ends with the exit status and `starts nothing`, and the error says
+why. When the start itself fails after the check, the task stays given to the bot, and the error says so.
+`aglow run bots spawn BOT T-N|none DIR` gives the three choices as arguments, and opens no dialog.
 
 The Spawn dialog of Agent Fleet starts the same bots from its presets. It has no task step and no change set step.
 
@@ -333,8 +342,9 @@ skips when one of these variables is not set. With both set, a program that is m
 | `BOTS_TEST_AFTERGLOW_HARNESS` | The directory `afterglow/tests` of an Afterglow checkout, for `nested_desktop.py` |
 
 The test needs `kwin_wayland` and `dbus-run-session`. It types into the prompt of an answer with the emulated
-keyboard of that KWin. It opens no other dialog and no menu, and it does not click an item of the panel. It does
-not read the notice of an answer from the menu. Check these in your own window.
+keyboard of that KWin. It also opens the actions of a task from the task list with the keys and routes the task
+with **Big or small**. It opens no other dialog, no popup and no menu, and it does not click an item of the panel.
+It does not read the notice of an answer from the menu. Check these in your own window.
 
 ## Limits
 

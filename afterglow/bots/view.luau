@@ -452,6 +452,44 @@ function M.pullUrl(forge: any, pr: any): string?
     return forge .. "/" .. repo .. "/pull/" .. number
 end
 
+-- The actions panel of the task @p task in the task list: a title, the
+-- actions and a note. @p hasPane tells whether a pane shows the task. The ids
+-- are the actions of the `task` command, and `size` and `give`, which ask
+-- for big or small and for the bot next. An action that cannot run now is
+-- not in the list.
+function M.taskActions(task: any, bots: { string }, hasPane: boolean, forge: any): any
+    local items: { any } = {}
+    if hasPane then
+        table.insert(items, { id = "pane", title = "Open pane" })
+    end
+    if task.question ~= nil then
+        table.insert(items, { id = "answer", title = "Answer the question…", tone = "blocked" })
+    end
+    if task.active then
+        table.insert(items, { id = "size", title = "Big or small" })
+        if #bots > 0 then
+            table.insert(items, { id = "give", title = "Give to bot…" })
+        end
+    end
+    for index, pr in ipairs(task.prs) do
+        if M.pullUrl(forge, pr) then
+            table.insert(items, { id = "pr:" .. tostring(index), title = "Open PR", detail = M.clean(pr, 60) })
+        end
+    end
+    if string.sub(task.directory, 1, 1) == "/" then
+        table.insert(items, { id = "directory", title = "Worktree", detail = "(a new tab)" })
+    end
+    table.insert(items, { id = "messages", title = "Messages", detail = "(nocti tasks show)" })
+    if task.active then
+        table.insert(items, { id = "cancel", title = "Cancel the task", tone = "error" })
+    end
+    return {
+        title = task.id .. " · actions",
+        note = "The actions change the task only through nocti tasks. Open pane focuses the pane whose agent_x_task is " .. task.id .. ".",
+        items = items,
+    }
+end
+
 -- The menu of the task @p task. @p bots are the bots that take a task, and
 -- @p hasPane tells whether a pane shows the task. The ids are the actions of
 -- the `task` command: pane, messages, answer, big, small, give:BOT, pr:N,
@@ -551,6 +589,8 @@ function M.runtimeCommands(panel: any): { [string]: any }
             commands["free-slot-" .. tostring(slot.slot)] = {
                 summary = string.format("Stop the run that holds build slot %d. It stops only the scope of the slot, after its lock, unit and pid match, and refuses an --exclusive run", slot.slot),
                 palette = string.format("Free slot %d · %s%s", slot.slot, if holder ~= "" then M.displayName(holder) else "no name", idle),
+                -- An idle slot is the one to free: red, as its row in the Slots tab.
+                tone = if idle ~= "" then "error" else nil,
                 slot = slot.slot,
                 holder = holder,
                 pid = if type(slot.pid) == "number" and slot.pid >= 1 and slot.pid == math.floor(slot.pid) then slot.pid else nil,
@@ -565,7 +605,7 @@ end
 function M.commandSpecs(commands: { [string]: any }): { [string]: any }
     local specs = {}
     for name, command in pairs(commands) do
-        specs[name] = { summary = command.summary, palette = command.palette }
+        specs[name] = { summary = command.summary, palette = command.palette, tone = command.tone }
     end
     return specs
 end
@@ -580,7 +620,7 @@ function M.commandsKey(commands: { [string]: any }): string
     table.sort(names)
     local parts = {}
     for _, name in ipairs(names) do
-        table.insert(parts, name .. "\1" .. commands[name].palette)
+        table.insert(parts, name .. "\1" .. commands[name].palette .. "\1" .. (commands[name].tone or ""))
     end
     return table.concat(parts, "\2")
 end
