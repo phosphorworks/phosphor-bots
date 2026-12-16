@@ -256,9 +256,11 @@ std::optional<Json> askHookAnswer(const Json& hook, const std::vector<AskRule>& 
     const auto rule = askFor((*input)["command"].get<std::string>(), cwd, rules);
     if (!rule)
         return std::nullopt;
-    return Json{
+    Json answer = {
         {"hookSpecificOutput",
          {{"hookEventName", "PreToolUse"}, {"permissionDecision", "ask"}, {"permissionDecisionReason", rule->reason}}}};
+    // In place: a JSON value converts to an optional in two ways, and GCC warns of the choice (-Wconversion).
+    return std::optional<Json>(std::in_place, std::move(answer));
 }
 
 } // namespace Nocti
