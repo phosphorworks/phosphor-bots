@@ -139,20 +139,206 @@ Json fullTask(TaskList& list, const Task& task)
     return out;
 }
 
-/// The text of `tasks show`: one field on each line, its label in a column of 11, the lines of a long value
-/// under each other. @p pulls is what pr-wait says (`--status --json`), or null. @p verifier says which account
-/// the next verifier run uses, for a task that opted in.
-std::string taskText(const Json& task, const Json& pulls, const std::string& verifier)
+/// How a text of the command line looks: the width of the terminal in cells (0: unknown), and whether it has
+/// colors (the SGR sequences of a terminal, which `less -R` shows).
+struct Look
+{
+    std::size_t width = 0;
+    bool color = false;
+};
+
+/// The SGR parameters of the tones of a text.
+constexpr const char* Muted = "90";
+constexpr const char* Strong = "1";
+constexpr const char* Accent = "36";
+constexpr const char* Blocked = "33";
+constexpr const char* Bad = "31";
+constexpr const char* Good = "32";
+
+/// A part of a line in one look: the SGR parameters of a tone, or none.
+struct Part
+{
+    std::string text;
+    std::string sgr;
+};
+
+/// A line of parts. A line that a column wraps goes on under its cell @c hang.
+struct Line
+{
+    std::vector<Part> parts;
+    std::size_t hang = 0;
+};
+
+/// One part: with colors, in its tone and with each control character a space, so that a text of a task
+/// cannot send a sequence of its own to the terminal. Without colors, as it is.
+std::string partText(const std::string& text, const std::string& sgr, bool color)
+{
+    if (!color)
+        return text;
+    std::string clean;
+    for (const auto& cell : textCells(text))
+        clean += cell.text;
+    return sgr.empty() || clean.empty() ? clean : std::format("\x1b[{}m{}\x1b[0m", sgr, clean);
+}
+
+/// @p line on one line, as long as it is.
+std::string lineText(const Line& line, bool color)
 {
     std::string out;
-    const auto field = [&out](const std::string& label, const std::string& value) {
+    for (const auto& part : line.parts)
+        out += partText(part.text, part.sgr, color);
+    return out;
+}
+
+/// A line of a column: its text and its cells.
+struct ColumnLine
+{
+    std::string text;
+    std::size_t cells = 0;
+};
+
+/// @p line in lines of @p width cells at most: cut after a word where one fits, else inside the word. The lines
+/// after the first start at the cell of its hang, when the column has room for 8 cells after it.
+std::vector<ColumnLine> wrapLine(const Line& line, std::size_t width, bool color)
+{
+    struct Glyph
+    {
+        std::string text;
+        std::size_t cells;
+        std::size_t part;
+    };
+    std::vector<Glyph> glyphs;
+    for (std::size_t p = 0; p < line.parts.size(); ++p)
+        for (auto& cell : textCells(line.parts[p].text))
+            glyphs.push_back({std::move(cell.text), std::size_t(cell.cells), p});
+    const std::size_t hang = width >= line.hang + 8 ? line.hang : 0;
+    std::vector<ColumnLine> out;
+    std::size_t at = 0;
+    bool first = true;
+    do {
+        const std::size_t room = first ? width : width - hang;
+        std::size_t end = at;
+        std::size_t used = 0;
+        std::size_t space = std::string::npos; ///< the last space after a word, where the line can end
+        while (end < glyphs.size() && used + glyphs[end].cells <= room) {
+            // In the first line, the spaces of the label are no place to cut.
+            if (glyphs[end].text == " " && end > at && used > (first ? hang : 0) && glyphs[end - 1].text != " ")
+                space = end;
+            used += glyphs[end].cells;
+            ++end;
+        }
+        if (end < glyphs.size() && glyphs[end].text == " " && end > at)
+            space = end;
+        std::size_t cut = end < glyphs.size() && space != std::string::npos ? space : end;
+        if (cut == at && at < glyphs.size())
+            cut = at + 1; // a character wider than the room
+        std::size_t last = cut;
+        while (last > at && glyphs[last - 1].text == " ")
+            --last;
+        ColumnLine made;
+        if (!first) {
+            made.text = std::string(hang, ' ');
+            made.cells = hang;
+        }
+        for (std::size_t i = at; i < last;) {
+            const std::size_t part = glyphs[i].part;
+            std::string run;
+            for (; i < last && glyphs[i].part == part; ++i) {
+                run += glyphs[i].text;
+                made.cells += glyphs[i].cells;
+            }
+            made.text += color && !line.parts[part].sgr.empty()
+                ? std::format("\x1b[{}m{}\x1b[0m", line.parts[part].sgr, run)
+                : run;
+        }
+        out.push_back(std::move(made));
+        at = cut;
+        while (at < glyphs.size() && glyphs[at].text == " ")
+            ++at;
+        first = false;
+    } while (at < glyphs.size());
+    return out;
+}
+
+/// The narrowest terminal in which `tasks show` puts the goals beside the fields.
+constexpr std::size_t TwoColumns = 88;
+/// The cells between the two columns.
+constexpr std::size_t ColumnGap = 4;
+
+/// @p left and @p right as a text: beside each other when the width has room for two columns, else one after
+/// the other, as they are.
+std::string columnsText(const std::vector<Line>& left, const std::vector<Line>& right, const Look& look)
+{
+    std::string out;
+    if (look.width < TwoColumns) {
+        for (const auto* lines : {&left, &right})
+            for (const auto& line : *lines)
+                if (!line.parts.empty())
+                    out += lineText(line, look.color) + "\n";
+        return out;
+    }
+    const auto wrapped = [&look](const std::vector<Line>& lines, std::size_t width) {
+        std::vector<ColumnLine> all;
+        for (const auto& line : lines)
+            for (auto& made : wrapLine(line, width, look.color))
+                all.push_back(std::move(made));
+        return all;
+    };
+    if (right.empty()) {
+        for (const auto& line : wrapped(left, look.width))
+            out += line.text + "\n";
+        return out;
+    }
+    const std::size_t leftWidth = (look.width - ColumnGap) / 2;
+    const auto one = wrapped(left, leftWidth);
+    const auto two = wrapped(right, look.width - ColumnGap - leftWidth);
+    for (std::size_t i = 0; i < std::max(one.size(), two.size()); ++i) {
+        std::string line = i < one.size() ? one[i].text : std::string();
+        if (i < two.size() && !two[i].text.empty())
+            line += std::string(leftWidth - (i < one.size() ? one[i].cells : 0) + ColumnGap, ' ') + two[i].text;
+        out += line + "\n";
+    }
+    return out;
+}
+
+/// The tone of the state of a task.
+std::string stateSgr(const std::string& state, bool waits)
+{
+    if (waits)
+        return Blocked;
+    if (state == "done")
+        return Good;
+    if (state == "failed")
+        return Bad;
+    if (state == "open")
+        return Muted;
+    return Accent;
+}
+
+/// The tone of the verdict of a goal.
+std::string verdictSgr(const std::string& verdict)
+{
+    return verdict == "met" ? Good : verdict == "not met" ? Bad : Muted;
+}
+
+/// The text of `tasks show`: one field on each line, its label in a column of 11, the lines of a long value
+/// under each other. @p pulls is what pr-wait says (`--status --json`), or null. @p verifier says which account
+/// the next verifier run uses, for a task that opted in. In a terminal of TwoColumns cells or more, the goals
+/// stand beside the fields.
+std::string taskText(const Json& task, const Json& pulls, const std::string& verifier, const Look& look)
+{
+    const bool two = look.width >= TwoColumns;
+    std::vector<Line> left;
+    std::vector<Line> right;
+    const auto field = [](std::vector<Line>& into, const std::string& label, const std::string& value,
+                          const std::string& sgr = {}) {
         std::size_t start = 0;
         bool first = true;
         // A value of more lines keeps its lines, each under the first.
         do {
             const std::size_t end = value.find('\n', start);
             const std::string line = value.substr(start, end == std::string::npos ? std::string::npos : end - start);
-            out += std::format("{:<11}{}\n", first ? label : "", line);
+            into.push_back({{{std::format("{:<11}", first ? label : ""), Muted}, {line, sgr}}, 11});
             first = false;
             start = end == std::string::npos ? value.size() + 1 : end + 1;
         } while (start <= value.size());
@@ -160,18 +346,24 @@ std::string taskText(const Json& task, const Json& pulls, const std::string& ver
     const auto text = [&task](const char* key) {
         return task.contains(key) && task[key].is_string() ? task[key].get<std::string>() : std::string();
     };
-    field("task", text("id") + "  " + text("state"));
-    field("request", text("request"));
+    const bool waits =
+        task.contains("needs_owner") && task["needs_owner"].is_boolean() && task["needs_owner"].get<bool>();
+    left.push_back({{{std::format("{:<11}", "task"), Muted},
+                     {text("id"), Strong},
+                     {"  ", {}},
+                     {text("state"), stateSgr(text("state"), waits)}},
+                    11});
+    field(left, "request", text("request"));
     std::string route = text("size").empty() ? std::string("not decided") : text("size");
     if (!text("route_step").empty()) {
         route += " · the " + text("route_step");
         if (task["route_probability"].is_number())
             route += std::format(", p {:.2f}", task["route_probability"].get<double>());
     }
-    field("route", route);
+    field(left, "route", route);
     if (!text("bot").empty())
-        field("bot", text("bot") + (text("account").empty() ? "" : " · " + text("account")));
-    field("directory", text("directory").empty() ? std::string("none") : text("directory"));
+        field(left, "bot", text("bot") + (text("account").empty() ? "" : " · " + text("account")));
+    field(left, "directory", text("directory").empty() ? std::string("none") : text("directory"));
     for (const auto& pr : task["prs"]) {
         std::string line = pr.get<std::string>();
         // The checks of the pull request, when pr-wait watches it.
@@ -187,7 +379,7 @@ std::string taskText(const Json& task, const Json& pulls, const std::string& ver
                                               fieldNumber(entry, "checks_total"))
                                 : " · pr-wait: " + cleanText(result, 40);
                         }
-        field("pr", line);
+        field(left, "pr", line);
     }
     const int total = int(task["goals"].size());
     int met = 0;
@@ -197,9 +389,9 @@ std::string taskText(const Json& task, const Json& pulls, const std::string& ver
     if (!text("progress").empty())
         progress += (progress.empty() ? "" : " · ") + std::string("on: ") + text("progress");
     if (!progress.empty())
-        field("progress", progress);
+        field(left, "progress", progress);
     if (!text("reason").empty())
-        field("reason", text("reason"));
+        field(left, "reason", text("reason"), Bad);
     bool asked = false;
     for (const auto& question : task["questions"]) {
         asked = true;
@@ -208,18 +400,24 @@ std::string taskText(const Json& task, const Json& pulls, const std::string& ver
             line += "\n- " + option.get<std::string>();
         line += "\nanswer: "
             + (question["answer"].is_string() ? question["answer"].get<std::string>() : std::string("none yet"));
-        field("question", line);
+        field(left, "question", line);
     }
     if (!asked)
-        field("question", "none");
-    field("report", task["report"].is_string() ? task["report"].get<std::string>() : std::string("none yet"));
+        field(left, "question", "none");
+    field(left, "report", task["report"].is_string() ? task["report"].get<std::string>() : std::string("none yet"));
     if (!task["events"].empty()) {
-        out += "events\n";
+        // An empty line has no parts: one column leaves it out.
+        if (two)
+            left.push_back({});
+        left.push_back({{{"events", Muted}}, 0});
         for (const auto& event : task["events"])
-            out += std::format(
-                "  {}  {}{}{}\n", clockText(event["at"].get<std::int64_t>()), event["kind"].get<std::string>(),
-                event["bot"].get<std::string>().empty() ? "" : " by " + event["bot"].get<std::string>(),
-                event["detail"].get<std::string>().empty() ? "" : ": " + event["detail"].get<std::string>());
+            left.push_back(
+                {{{std::format(
+                       "  {}  {}{}{}", clockText(event["at"].get<std::int64_t>()), event["kind"].get<std::string>(),
+                       event["bot"].get<std::string>().empty() ? "" : " by " + event["bot"].get<std::string>(),
+                       event["detail"].get<std::string>().empty() ? "" : ": " + event["detail"].get<std::string>()),
+                   Muted}},
+                 9});
     }
     const bool verify = task["verify"].get<bool>();
     if (total > 0 || verify || !text("verify_state").empty()) {
@@ -232,21 +430,44 @@ std::string taskText(const Json& task, const Json& pulls, const std::string& ver
         }
         if (verify && !verifier.empty())
             head += "\n" + verifier;
-        field("goals", head);
+        field(right, "goals", head, Muted);
+        if (two && total > 0)
+            right.push_back({});
         for (const auto& goal : task["goals"]) {
             const std::string verdict = goal["verdict"].get<std::string>();
             const std::string note = goal["note"].get<std::string>();
-            out += std::format("  {:<9}{}{}\n", verdict.empty() ? "open" : verdict, goal["text"].get<std::string>(),
-                               note.empty() ? "" : ": " + note);
+            const std::string shown = verdict.empty() ? "open" : verdict;
+            right.push_back({{{"  ", {}},
+                              {std::format("{:<9}", shown), verdictSgr(shown)},
+                              {goal["text"].get<std::string>() + (note.empty() ? "" : ": " + note), {}}},
+                             11});
         }
         if (verify) {
-            out += "Read-only tools: Read, Grep, Glob, with git log, git diff, gh view and list run before.\n";
-            out += "Three \"not met\" in a row go to Needs you.\n";
+            if (two)
+                right.push_back({});
+            right.push_back(
+                {{{"Read-only tools: Read, Grep, Glob, with git log, git diff, gh view and list run before.", Muted}},
+                 0});
+            right.push_back({{{"Three \"not met\" in a row go to Needs you.", Muted}}, 0});
         }
         if (const int streak = task["not_met_streak"].get<int>(); streak > 0)
-            out += std::format("{} {} in a row with a goal not met.\n", streak, streak == 1 ? "run" : "runs");
+            right.push_back(
+                {{{std::format("{} {} in a row with a goal not met.", streak, streak == 1 ? "run" : "runs"), Bad}}, 0});
     }
-    return out;
+    return columnsText(left, right, look);
+}
+
+/// The width of `--width N`: a whole number of cells, 20-1000. No option is no width.
+std::size_t widthOf(const Arguments& arguments)
+{
+    if (!arguments.has("--width"))
+        return 0;
+    const std::string text = arguments.value("--width");
+    std::size_t width = 0;
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), width);
+    if (error != std::errc() || end != text.data() + text.size() || width < 20 || width > 1000)
+        throw UsageError("--width is a number of cells from 20 to 1000");
+    return width;
 }
 
 std::string dbPath(const Arguments& arguments)
@@ -294,9 +515,9 @@ StatusSources sourcesOf(const Arguments& arguments, TaskList& list, const CliEnv
 int tasksMode(const std::vector<std::string>& args, std::ostream& out, const CliEnv& env, std::int64_t now)
 {
     // The options of `add`, `answer` and `goal` stand before the text: after its first word, all is text.
-    const Arguments arguments(args, 1, {"--json", "--all", "--active", "--today", "--big", "--small", "--verify"},
-                              {"--db", "--dir", "--bot", "--question", "--root"},
-                              {{"add", 2}, {"answer", 3}, {"goal", 3}});
+    const Arguments arguments(
+        args, 1, {"--json", "--all", "--active", "--today", "--big", "--small", "--verify", "--color"},
+        {"--db", "--dir", "--bot", "--question", "--root", "--width"}, {{"add", 2}, {"answer", 3}, {"goal", 3}});
     const bool json = arguments.has("--json");
     const std::string verb = arguments.words.empty() ? "list" : arguments.words[0];
     static const std::set<std::string> verbs = {"list",   "show", "add",   "route", "give",  "cancel",
@@ -306,6 +527,9 @@ int tasksMode(const std::vector<std::string>& args, std::ostream& out, const Cli
             "\"{}\" is not list, show, add, route, give, cancel, answer, set, needs, goal or verify", verb));
     if (arguments.has("--question") && verb != "answer")
         throw UsageError("--question is an option of answer");
+    if ((arguments.has("--width") || arguments.has("--color")) && verb != "show")
+        throw UsageError("--width and --color are options of show");
+    const Look look{widthOf(arguments), arguments.has("--color")};
     TaskList list(dbPath(arguments), env.now);
     const auto show = [&](const Task& task) {
         if (json)
@@ -364,7 +588,7 @@ int tasksMode(const std::vector<std::string>& args, std::ostream& out, const Cli
             verifier = chosen ? std::format("Claude in print mode on {} ({})", chosen->account, chosen->bot)
                               : "no verifier now: " + why;
         }
-        out << taskText(full, pulls.is_discarded() ? Json(nullptr) : pulls, verifier);
+        out << taskText(full, pulls.is_discarded() ? Json(nullptr) : pulls, verifier, look);
         return 0;
     }
     if (verb == "add") {
@@ -625,7 +849,7 @@ int fleetMode(const std::vector<std::string>& args, std::ostream& out, const Cli
 
 int checkMode(const std::vector<std::string>& args, std::ostream& out, const CliEnv& env)
 {
-    const Arguments arguments(args, 1, {"--json"}, {"--root", "--bot", "--db"});
+    const Arguments arguments(args, 1, {"--json", "--color"}, {"--root", "--bot", "--db"});
     if (arguments.words.size() != 2)
         throw UsageError("check needs a directory and an agent (claude or agy)");
     if (arguments.words[1] != "claude" && arguments.words[1] != "agy")
@@ -688,14 +912,16 @@ int checkMode(const std::vector<std::string>& args, std::ostream& out, const Cli
                    .dump(2)
             << "\n";
     } else {
+        // With --color: the mark of a passed check green, of a warning yellow, the result muted or a refusal red.
+        const bool color = arguments.has("--color");
         for (const auto& line : verdict.passed)
-            out << "✓ " << line << "\n";
+            out << partText("✓", Good, color) << " " << partText(line, {}, color) << "\n";
         for (const auto& line : warnings)
-            out << "▲ " << line << "\n";
+            out << partText("▲", Blocked, color) << " " << partText(line, {}, color) << "\n";
         if (verdict.ok)
-            out << std::format("ok: {} ({})\n", verdict.checkout, verdict.kind);
+            out << partText(std::format("ok: {} ({})", verdict.checkout, verdict.kind), Muted, color) << "\n";
         else
-            out << verdict.reason << "\n";
+            out << partText(verdict.reason, Bad, color) << "\n";
     }
     return verdict.ok ? 0 : 1;
 }
@@ -794,7 +1020,7 @@ int askHookMode(const std::vector<std::string>& args, std::istream& in, std::ost
 /// `nocti config BOT`: what the task list and the rule table say of one bot, for a view. It reads no env file.
 int configMode(const std::vector<std::string>& args, std::ostream& out, const CliEnv& env, std::int64_t now)
 {
-    const Arguments arguments(args, 1, {}, {"--db", "--rules"});
+    const Arguments arguments(args, 1, {"--color"}, {"--db", "--rules"});
     if (arguments.words.size() != 1 || !validBot(arguments.words[0]))
         throw UsageError("config needs the id of one bot");
     const std::string id = arguments.words[0];
@@ -816,8 +1042,10 @@ int configMode(const std::vector<std::string>& args, std::ostream& out, const Cl
         rules = parseAskRules(Json::parse(*text, nullptr, false));
     }
     rules.insert(rules.end(), defaultAskRules().begin(), defaultAskRules().end());
-    const auto field = [&out](const std::string& label, const std::string& value) {
-        out << std::format("{:<12}{}\n", label, value);
+    // With --color: the labels muted, the values plain.
+    const bool color = arguments.has("--color");
+    const auto field = [&out, color](const std::string& label, const std::string& value) {
+        out << partText(std::format("{:<12}", label), Muted, color) << partText(value, {}, color) << "\n";
     };
     // "a tag: no tag without the owner's word" is "a tag" in the list.
     const auto subject = [](const std::string& reason) {
@@ -866,7 +1094,8 @@ int configMode(const std::vector<std::string>& args, std::ostream& out, const Cl
                           : "none now: " + why));
     field("ask before", joinNames(asks));
     field("no ask", joinNames(passes));
-    out << "A rule can make a bot ask. It never allows what the settings of the client deny.\n";
+    out << partText("A rule can make a bot ask. It never allows what the settings of the client deny.", Muted, color)
+        << "\n";
     return 0;
 }
 

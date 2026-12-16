@@ -21,6 +21,18 @@ namespace Nocti {
 /// to @p bytes bytes at most, with "…" when it was longer.
 std::string cleanText(const std::string& text, std::size_t bytes);
 
+/// A character of a text as a terminal shows it: its UTF-8 bytes and the cells that it takes (0 for a mark that
+/// joins the character before it, 2 for a wide character, else 1).
+struct TextCell
+{
+    std::string text;
+    int cells = 1;
+};
+
+/// The characters of @p text with their cells, as cleanText cleans them: a hidden character is a space, and a
+/// byte that is not UTF-8 is U+FFFD.
+std::vector<TextCell> textCells(const std::string& text);
+
 /// A part of a text that a view shows in one color: a tone of Agent Fleet (muted, strong, accent, working,
 /// blocked, done, error, idle or violet), or the default color for an empty tone.
 struct Span
