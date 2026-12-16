@@ -177,7 +177,7 @@ Json gatherStatus(TaskList& tasks, const StatusSources& sources)
         row["task"] = nullptr;
         for (const auto& task : active)
             if (task.bot == bot.bot && task.state != "open") {
-                row["task"] = toJson(task);
+                row["task"] = taskCard(tasks, task);
                 break;
             }
         status["bots"].push_back(std::move(row));
@@ -185,7 +185,7 @@ Json gatherStatus(TaskList& tasks, const StatusSources& sources)
     status["tasks"] = Json::array();
     int open = 0;
     for (const auto& task : active) {
-        status["tasks"].push_back(toJson(task));
+        status["tasks"].push_back(taskCard(tasks, task));
         open += task.state == "open";
     }
     status["counts"] = {{"open", open},

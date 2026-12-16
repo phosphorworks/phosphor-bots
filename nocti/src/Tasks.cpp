@@ -128,12 +128,24 @@ CREATE TABLE IF NOT EXISTS asks (
     closed INTEGER NOT NULL DEFAULT 0
 );
 )sql",
+    // 3: the result of the last verifier run of a task, and the configuration directory of a bot. The columns
+    // come from TaskList::addColumn in the constructor, because ALTER TABLE has no IF NOT EXISTS.
+    "",
 };
 constexpr int SchemaVersion = 1 + int(std::size(Migrations));
 
+/// The columns of the format 3: table, column, definition.
+constexpr const char* FormatThreeColumns[][3] = {
+    {"tasks", "verify_state", "TEXT NOT NULL DEFAULT ''"},  {"tasks", "verify_reason", "TEXT NOT NULL DEFAULT ''"},
+    {"tasks", "verify_bot", "TEXT NOT NULL DEFAULT ''"},    {"tasks", "verify_at", "INTEGER NOT NULL DEFAULT 0"},
+    {"tasks", "verify_told", "INTEGER NOT NULL DEFAULT 1"}, {"tasks", "verify_report", "INTEGER NOT NULL DEFAULT 0"},
+    {"bots", "config_dir", "TEXT NOT NULL DEFAULT ''"},
+};
+
 constexpr const char* TaskColumns =
     "id, request, directory, state, bot, account, size, route_step, route_probability, source, origin, prs, "
-    "progress, reason, verify, not_met_streak, needs_owner, created, updated, claimed, finished";
+    "progress, reason, verify, not_met_streak, needs_owner, created, updated, claimed, finished, verify_run, "
+    "verify_state, verify_reason, verify_bot, verify_at";
 
 std::vector<std::string> stringList(const std::string& text)
 {
@@ -329,6 +341,11 @@ Task readTask(const auto& row)
     task.updated = row.number(18);
     task.claimed = row.number(19);
     task.finished = row.number(20);
+    task.verifyRun = row.text(21);
+    task.verifyState = row.text(22);
+    task.verifyReason = row.text(23);
+    task.verifyBot = row.text(24);
+    task.verifyAt = row.number(25);
     return task;
 }
 
@@ -392,8 +409,12 @@ TaskList::TaskList(const std::string& path, Now now)
                 exec(Schema);
                 version = 1;
             }
-            for (; version < SchemaVersion; ++version)
+            for (; version < SchemaVersion; ++version) {
                 exec(Migrations[version - 1]);
+                if (version + 1 == 3)
+                    for (const auto& column : FormatThreeColumns)
+                        addColumn(column[0], column[1], column[2]);
+            }
             exec(std::format("PRAGMA user_version = {}", SchemaVersion).c_str());
         }
         transaction.commit();
@@ -407,6 +428,18 @@ TaskList::TaskList(const std::string& path, Now now)
 TaskList::~TaskList()
 {
     sqlite3_close(m_db);
+}
+
+void TaskList::addColumn(const std::string& table, const std::string& column, const std::string& definition)
+{
+    {
+        Statement has(*this, "SELECT 1 FROM pragma_table_info(?) WHERE name = ?");
+        has.bind(table).bind(column);
+        if (has.step())
+            return;
+    }
+    // The names are constants of this file: no text of a user reaches this statement.
+    exec(std::format("ALTER TABLE {} ADD COLUMN {} {}", table, column, definition).c_str());
 }
 
 void TaskList::exec(const char* sql)
@@ -591,14 +624,16 @@ Task TaskList::finish(std::int64_t id, const std::string& bot, const std::string
     if (!before.active())
         throw TaskError(std::format("{} is {} already", before.name(), before.state));
     Statement(*this,
-              "UPDATE tasks SET state = ?, reason = ?, finished = ?, updated = ?, needs_owner = 0 "
-              "WHERE id = ? AND bot = ? AND state IN ('claimed', 'working', 'review')")
+              // A task that is done still waits for the owner when the verifier said so: its report is checked.
+              "UPDATE tasks SET state = ?1, reason = ?2, finished = ?3, updated = ?3, needs_owner = (?1 = 'done' AND "
+              "verify = 1 AND not_met_streak >= ?6) WHERE id = ?4 AND bot = ?5 AND state IN ('claimed', 'working', "
+              "'review')")
         .bind(result)
         .bind(reason)
         .bind(now())
-        .bind(now())
         .bind(id)
         .bind(bot)
+        .bind(std::int64_t(NotMetAsk))
         .run();
     closeWaitNotices(id);
     log(id, bot, result, "");
@@ -708,12 +743,18 @@ Task TaskList::give(std::int64_t id, const std::string& bot)
     if (before.bot == bot && (before.state != "open" || before.routeStep == "owner"))
         return before;
     Statement(*this,
-              "UPDATE tasks SET state = 'open', bot = ?, account = '', reason = '', route_step = 'owner', "
-              "route_probability = NULL, claimed = 0, updated = ? WHERE id = ?")
+              // The verdicts were of the work of the bot before: the new bot starts with none, and its report
+              // gets a run of its own.
+              "UPDATE tasks SET state = 'open', bot = ?1, account = '', reason = '', route_step = 'owner', "
+              "route_probability = NULL, claimed = 0, updated = ?2, not_met_streak = 0, verify_run = '', "
+              "verify_state = '', verify_reason = '', verify_bot = '', verify_at = 0, verify_told = 1, "
+              "verify_report = 0, needs_owner = EXISTS (SELECT 1 FROM questions WHERE task = ?3 AND answer IS NULL) "
+              "WHERE id = ?3")
         .bind(bot)
         .bind(now())
         .bind(id)
         .run();
+    Statement(*this, "UPDATE goals SET verdict = '', note = '' WHERE task = ?").bind(id).run();
     closeWaitNotices(id);
     log(id, bot, "given", before.bot);
     transaction.commit();
@@ -889,25 +930,38 @@ void TaskList::markDelivered(std::int64_t question)
     transaction.commit();
 }
 
-void TaskList::setGoals(std::int64_t id, const std::vector<std::string>& goals)
+void TaskList::setGoals(std::int64_t id, const std::vector<std::string>& goals, std::optional<bool> verify)
 {
     Transaction transaction(*this);
-    require(id);
+    const Task task = require(id);
     std::vector<std::string> before;
     for (const auto& goal : this->goals(id))
         before.push_back(goal.text);
-    if (before == goals)
+    const bool newGoals = before != goals;
+    const bool newVerify = verify && *verify != task.verify;
+    if (!newGoals && !newVerify)
         return;
-    Statement(*this, "DELETE FROM goals WHERE task = ?").bind(id).run();
-    int position = 0;
-    for (const auto& goal : goals)
-        Statement(*this, "INSERT INTO goals (task, position, text) VALUES (?, ?, ?)")
+    if (newGoals) {
+        Statement(*this, "DELETE FROM goals WHERE task = ?").bind(id).run();
+        int position = 0;
+        for (const auto& goal : goals)
+            Statement(*this, "INSERT INTO goals (task, position, text) VALUES (?, ?, ?)")
+                .bind(id)
+                .bind(std::int64_t(++position))
+                .bind(goal)
+                .run();
+        // New goals have no verdict: the next report, or the report that there is, gets a new run.
+        Statement(*this,
+                  "UPDATE tasks SET not_met_streak = 0, verify_run = '', verify_state = '', verify_reason = '', "
+                  "verify_bot = '', verify_at = 0, verify_told = 1, verify_report = 0, needs_owner = EXISTS (SELECT 1 "
+                  "FROM questions WHERE task = ?2 AND answer IS NULL), updated = ?1 WHERE id = ?2")
+            .bind(now())
             .bind(id)
-            .bind(std::int64_t(++position))
-            .bind(goal)
             .run();
-    Statement(*this, "UPDATE tasks SET not_met_streak = 0, updated = ? WHERE id = ?").bind(now()).bind(id).run();
-    log(id, "", "goals", std::to_string(goals.size()));
+        log(id, "", "goals", std::to_string(goals.size()));
+    }
+    if (newVerify)
+        writeVerify(id, *verify);
     transaction.commit();
 }
 
@@ -930,8 +984,10 @@ void TaskList::setReport(std::int64_t id, const std::string& bot, const std::str
     if (const auto before = report(id); before && before->text == text)
         return;
     Statement(*this,
+              // A new text is newer than the text before it, also in the same second: a verifier run that read
+              // the old text does not count for the new one.
               "INSERT INTO reports (task, text, bot, updated) VALUES (?1, ?2, ?3, ?4) "
-              "ON CONFLICT (task) DO UPDATE SET text = ?2, bot = ?3, updated = ?4")
+              "ON CONFLICT (task) DO UPDATE SET text = ?2, bot = ?3, updated = MAX(?4, updated + 1)")
         .bind(id)
         .bind(text)
         .bind(bot)
@@ -950,7 +1006,8 @@ std::optional<Report> TaskList::report(std::int64_t id)
     return Report{read.text(0), read.text(1), read.number(2)};
 }
 
-Task TaskList::setVerdicts(std::int64_t id, const std::string& run, const std::vector<Goal>& verdicts)
+Task TaskList::setVerdicts(std::int64_t id, const std::string& run, const std::vector<Goal>& verdicts,
+                           const std::string& verifier, const RunBasis* basis)
 {
     if (run.empty())
         throw TaskError("a verifier run needs its name");
@@ -962,6 +1019,8 @@ Task TaskList::setVerdicts(std::int64_t id, const std::string& run, const std::v
         if (last.step() && last.text(0) == run)
             return require(id); // a repeat of the same run
     }
+    if (basis && !basisHolds(id, *basis))
+        return require(id); // the run read other goals: its verdicts are of nothing that the task has
     bool notMet = false;
     for (const auto& verdict : verdicts) {
         if (verdict.verdict != "met" && verdict.verdict != "not met")
@@ -978,14 +1037,19 @@ Task TaskList::setVerdicts(std::int64_t id, const std::string& run, const std::v
     }
     Statement(*this,
               "UPDATE tasks SET not_met_streak = CASE WHEN ?1 THEN not_met_streak + 1 ELSE 0 END, "
-              "verify_run = ?2, updated = ?3 WHERE id = ?4")
+              "verify_run = ?2, updated = ?3, verify_state = CASE WHEN ?1 THEN 'not met' ELSE 'met' END, "
+              "verify_reason = '', verify_bot = ?5, verify_at = ?3, verify_told = 0, "
+              "verify_report = MAX(verify_report, ?6) WHERE id = ?4")
         .bind(std::int64_t(notMet))
         .bind(run)
         .bind(now())
         .bind(id)
+        .bind(verifier)
+        .bind(basis ? basis->reportAt : std::int64_t(0))
         .run();
     Statement(*this,
-              "UPDATE tasks SET needs_owner = (not_met_streak >= ?1) OR EXISTS "
+              // A task that failed does not wait for the owner because of the verifier, as in finish().
+              "UPDATE tasks SET needs_owner = (state <> 'failed' AND not_met_streak >= ?1) OR EXISTS "
               "(SELECT 1 FROM questions WHERE task = ?2 AND answer IS NULL) WHERE id = ?2")
         .bind(std::int64_t(NotMetAsk))
         .bind(id)
@@ -995,14 +1059,138 @@ Task TaskList::setVerdicts(std::int64_t id, const std::string& run, const std::v
     return require(id);
 }
 
+Task TaskList::failVerification(std::int64_t id, const std::string& run, const std::string& reason,
+                                const std::string& verifier, const RunBasis* basis)
+{
+    if (run.empty())
+        throw TaskError("a verifier run needs its name");
+    Transaction transaction(*this);
+    const Task before = require(id);
+    if (before.verifyRun == run)
+        return before; // a repeat of the same run
+    if (basis && !basisHolds(id, *basis))
+        return before;
+    Statement(*this,
+              "UPDATE tasks SET verify_run = ?, verify_state = 'failed', verify_reason = ?, verify_bot = ?, "
+              "verify_at = ?, verify_told = 0, updated = ?, verify_report = MAX(verify_report, ?) WHERE id = ?")
+        .bind(run)
+        .bind(reason)
+        .bind(verifier)
+        .bind(now())
+        .bind(now())
+        .bind(basis ? basis->reportAt : std::int64_t(0))
+        .bind(id)
+        .run();
+    log(id, "", "verdicts", "failed");
+    transaction.commit();
+    return require(id);
+}
+
+bool TaskList::basisHolds(std::int64_t id, const RunBasis& basis)
+{
+    const Task task = require(id);
+    if (!task.verify)
+        return false;
+    std::vector<std::string> texts;
+    for (const auto& goal : goals(id))
+        texts.push_back(goal.text);
+    return texts == basis.goals;
+}
+
+void TaskList::writeVerify(std::int64_t id, bool verify)
+{
+    // A task that leaves the verifier does not wait for the owner because of it.
+    Statement(*this,
+              "UPDATE tasks SET verify = ?1, updated = ?2, not_met_streak = CASE WHEN ?1 THEN not_met_streak ELSE 0 "
+              "END, needs_owner = (?1 AND not_met_streak >= ?4) OR EXISTS (SELECT 1 FROM questions WHERE task = ?3 "
+              "AND answer IS NULL) WHERE id = ?3")
+        .bind(std::int64_t(verify))
+        .bind(now())
+        .bind(id)
+        .bind(std::int64_t(NotMetAsk))
+        .run();
+    log(id, "", "verify", verify ? "on" : "off");
+}
+
+Task TaskList::setVerify(std::int64_t id, bool verify)
+{
+    Transaction transaction(*this);
+    const Task before = require(id);
+    if (before.verify == verify)
+        return before;
+    writeVerify(id, verify);
+    transaction.commit();
+    return require(id);
+}
+
+std::string TaskList::runOf(const Report& report)
+{
+    return std::format("report-{}", report.updated);
+}
+
+std::vector<Task> TaskList::verifyDue(const std::string& bot)
+{
+    std::vector<Task> out;
+    if (bot.empty())
+        return out;
+    Statement read(*this,
+                   std::format("SELECT {} FROM tasks WHERE bot = ? AND verify = 1 AND state NOT IN ('open', 'failed') "
+                               "AND EXISTS (SELECT 1 FROM goals WHERE goals.task = tasks.id) AND EXISTS (SELECT 1 "
+                               "FROM reports WHERE reports.task = tasks.id AND reports.updated > tasks.verify_report) "
+                               "ORDER BY id",
+                               TaskColumns));
+    read.bind(bot);
+    while (read.step())
+        out.push_back(readTask(read));
+    return out;
+}
+
+std::vector<Task> TaskList::notMetTasks()
+{
+    Statement read(*this,
+                   std::format("SELECT {} FROM tasks WHERE verify = 1 AND not_met_streak >= ? AND "
+                               "state <> 'failed' ORDER BY id",
+                               TaskColumns));
+    read.bind(std::int64_t(NotMetAsk));
+    std::vector<Task> out;
+    while (read.step())
+        out.push_back(readTask(read));
+    return out;
+}
+
+std::vector<Task> TaskList::pendingVerdicts(const std::string& bot)
+{
+    std::vector<Task> out;
+    if (bot.empty())
+        return out;
+    Statement read(*this,
+                   std::format("SELECT {} FROM tasks WHERE bot = ? AND state <> 'open' AND verify_told = 0 AND "
+                               "verify_state <> '' ORDER BY id",
+                               TaskColumns));
+    read.bind(bot);
+    while (read.step())
+        out.push_back(readTask(read));
+    return out;
+}
+
+void TaskList::markVerdictTold(std::int64_t id, const std::string& run)
+{
+    Transaction transaction(*this);
+    Statement(*this, "UPDATE tasks SET verify_told = 1 WHERE id = ? AND verify_run = ? AND verify_told = 0")
+        .bind(id)
+        .bind(run)
+        .run();
+    transaction.commit();
+}
+
 void TaskList::registerBot(const BotRow& bot)
 {
     Transaction transaction(*this);
     Statement(
         *this,
-        "INSERT INTO bots (bot, account, agent, roles, models, state_dir, seen) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) "
-        "ON CONFLICT (bot) DO UPDATE SET account = ?2, agent = ?3, roles = ?4, models = ?5, state_dir = ?6, "
-        "seen = ?7")
+        "INSERT INTO bots (bot, account, agent, roles, models, state_dir, seen, config_dir) VALUES (?1, ?2, ?3, ?4, "
+        "?5, ?6, ?7, ?8) ON CONFLICT (bot) DO UPDATE SET account = ?2, agent = ?3, roles = ?4, models = ?5, "
+        "state_dir = ?6, seen = ?7, config_dir = ?8")
         .bind(bot.bot)
         .bind(bot.account)
         .bind(bot.agent)
@@ -1010,6 +1198,7 @@ void TaskList::registerBot(const BotRow& bot)
         .bind(bot.models)
         .bind(bot.stateDir)
         .bind(now())
+        .bind(bot.configDir)
         .run();
     transaction.commit();
 }
@@ -1017,12 +1206,12 @@ void TaskList::registerBot(const BotRow& bot)
 std::vector<BotRow> TaskList::bots()
 {
     Statement read(*this,
-                   "SELECT bot, account, agent, roles, models, state_dir, cooldown_until, cooldown_reason, seen "
-                   "FROM bots ORDER BY bot");
+                   "SELECT bot, account, agent, roles, models, state_dir, cooldown_until, cooldown_reason, seen, "
+                   "config_dir FROM bots ORDER BY bot");
     std::vector<BotRow> out;
     while (read.step())
         out.push_back({read.text(0), read.text(1), read.text(2), read.text(3), read.text(4), read.text(5),
-                       read.number(6), read.text(7), read.number(8)});
+                       read.number(6), read.text(7), read.number(8), read.text(9)});
     return out;
 }
 
@@ -1272,7 +1461,12 @@ Json toJson(const Task& task)
                 {"created", task.created},
                 {"updated", task.updated},
                 {"claimed", task.claimed},
-                {"finished", task.finished}};
+                {"finished", task.finished},
+                {"verify_run", task.verifyRun},
+                {"verify_state", task.verifyState},
+                {"verify_reason", task.verifyReason},
+                {"verify_bot", task.verifyBot},
+                {"verify_at", task.verifyAt}};
     out["route_probability"] = task.routeProbability ? Json(*task.routeProbability) : Json(nullptr);
     return out;
 }
@@ -1313,7 +1507,8 @@ Json toJson(const BotRow& bot)
             {"models", bot.models},
             {"cooldown_until", bot.cooldownUntil},
             {"cooldown_reason", bot.cooldownReason},
-            {"seen", bot.seen}};
+            {"seen", bot.seen},
+            {"config_dir", bot.configDir}};
 }
 
 } // namespace Nocti

@@ -5,6 +5,7 @@
 
 #include "SlotWatch.h"
 #include "Status.h"
+#include "Verifier.h"
 
 #include <algorithm>
 #include <format>
@@ -76,10 +77,51 @@ Json needsOwner(TaskList& list, const std::string& program)
                          {"call", ask.call},
                          {"directory", ask.directory},
                          {"actions", Json::array()}});
+    // The third verifier run in a row with a goal not met: the bot did not get there, and the owner decides.
+    for (const auto& task : list.notMetTasks()) {
+        Json notMet = Json::array();
+        std::string reason;
+        for (const auto& goal : list.goals(task.id)) {
+            if (goal.verdict != "not met")
+                continue;
+            notMet.push_back({{"goal", goal.position}, {"text", goal.text}, {"note", goal.note}});
+            reason += std::format("{}goal {}{}", reason.empty() ? "" : ", ", goal.position,
+                                  goal.note.empty() ? "" : ": " + goal.note);
+        }
+        items.push_back(
+            {{"kind", "verify"},
+             {"bot", task.bot},
+             {"task", task.name()},
+             {"request", cutLine(task.request, 200)},
+             {"text",
+              cutLine(std::format("{} verifier runs in a row with a goal not met: {}", task.notMetStreak, reason),
+                      300)},
+             {"since", task.verifyAt},
+             {"streak", task.notMetStreak},
+             {"reason", reason},
+             {"not_met", std::move(notMet)},
+             {"actions", Json::array({{{"label", "Show"}, {"argv", {program, "tasks", "show", task.name()}}}})}});
+    }
     std::stable_sort(items.begin(), items.end(), [](const Json& a, const Json& b) {
         return a["since"].get<std::int64_t>() < b["since"].get<std::int64_t>();
     });
     return Json(std::move(items));
+}
+
+Json taskCard(TaskList& list, const Task& task)
+{
+    Json card = toJson(task);
+    const auto goals = list.goals(task.id);
+    const auto report = list.report(task.id);
+    int met = 0;
+    for (const auto& goal : goals)
+        met += goal.verdict == "met";
+    card["report_sent"] = report.has_value();
+    card["report_at"] = report ? report->updated : 0;
+    card["goals_total"] = goals.size();
+    card["goals_met"] = met;
+    card["verify_line"] = verifyLine(task, goals);
+    return card;
 }
 
 std::string needsText(const Json& needs)

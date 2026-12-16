@@ -57,12 +57,14 @@ The first three commands print rows in the format of Agent Fleet
 | Row | Title | Lines | Link to a pane |
 | --- | --- | --- | --- |
 | The router (a bot with the agent `router`) | `ID · router` | The model and its median time for a message. The counts of hand-offs, open tasks and messages. The time since its start. The data is in `router.json` of the router | None |
-| A bot | `ID · ACCOUNT` | The task with its state, size and request. The roles, the agent with its models, and the directory. The two usage windows with their age, and the cooldown. Then the notes: `holds slot N for TIME`, `waits for a build slot TIME`, `waits for you`, `report sent`, and the progress line of the bot | The pane whose `agent_x_account` is the account |
+| A bot | `ID · ACCOUNT` | The task with its state, size and request. The roles, the agent with its models, and the directory. The two usage windows with their age, and the cooldown. Then the notes: `holds slot N for TIME`, `waits for a build slot TIME`, `waits for you`, `report sent`, the last verifier run (`3/3 goals met` or `check failed`), and the progress line of the bot | The pane whose `agent_x_account` is the account |
 | The tasks | `tasks · N open · M done today` | The open tasks, 4 at most | None |
 | A top bar row | `slots N/2 held · M waits`, then `bots up TIME` | None | None |
 | A question of a bot (`task_ask`) | `T-N · BOT asks` | The question. With no answer to choose from, or with more than 4, also the command of another answer | The pane whose `agent_x_task` is the task. Each of the first 4 answers is an action that runs `nocti tasks answer T-N --question N -- ANSWER` |
 | A call that an ask rule stopped | `T-N · BOT asks before a call` | The reason of the rule. The row never has the command | The pane whose `agent_x_task` is the task |
 | A build slot that one run holds over 15 minutes | The text of the notice of the slot watcher | `build slot`, and the bot | The pane whose `agent_x_task` is the task of the bot |
+| A task after 3 verifier runs in a row with a goal not met | `T-N waits for you` | The request. Then the count of the runs, and each goal that is not met with the note of the verifier | The pane whose `agent_x_task` is the task |
+| A verifier run with every goal met, or a check that failed | `T-N: 3/3 goals met · BOT did the work`, or `T-N: check failed: REASON` | The request. Then `verifier`, the bot whose account ran it, and the time | The pane whose `agent_x_task` is the task |
 | A task that waits for you for another cause | `T-N waits for you` | The request and the reason | The pane whose `agent_x_task` is the task |
 | An open task that no bot can take | `T-N stays open: REASON` | The request | None |
 | A pull request of `pr-wait` with a result | `REPO#N: checks passed 7/7`, or `REPO#N: RESULT` for a result such as `failed` or `conflict` | The count of the checks | None. The action **Show PR** opens the pull request with `xdg-open` |
@@ -202,7 +204,7 @@ The panel is a dock of 8 rows at the bottom of each window: 1 row of tabs, 1 hea
 | Tab | Rows |
 | --- | --- |
 | Slots | Each build slot with its holder, its time, its state (`runs`, `idle 6m`, `exclusive`) and its command. Then each run that waits for a slot |
-| Board | Each active task with its state, its bot and its request. Under it, the reason why it stays open, the question that waits for an answer, and `report sent` |
+| Board | Each active task with its state, its bot and its request. Under it, the reason why it stays open, the question that waits for an answer, `report sent`, and the last verifier run |
 | PR waits | Each pull request of a run of `pr-wait`, with its result, its checks and `merges when green` |
 | Notices | The open notices of the task list |
 

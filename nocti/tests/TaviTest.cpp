@@ -76,8 +76,16 @@ struct World
         if (tune)
             tune(config);
         for (const auto& worker : config.routeBots) {
-            tasks->registerBot(
-                {worker.bot, worker.bot + "-account", worker.agent, {}, {}, dir.dir("state/" + worker.bot), 0, {}, 0});
+            tasks->registerBot({worker.bot,
+                                worker.bot + "-account",
+                                worker.agent,
+                                {},
+                                {},
+                                dir.dir("state/" + worker.bot),
+                                0,
+                                {},
+                                0,
+                                {}});
             sessions.insert(worker.bot);
         }
         make();

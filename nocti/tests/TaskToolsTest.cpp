@@ -7,7 +7,10 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
+#include <chrono>
 #include <mutex>
+#include <thread>
 #include <sstream>
 
 using namespace Nocti;
@@ -459,4 +462,191 @@ TEST(TaskTools, AListThatCannotOpenGivesNoAnswersAndDoesNotThrow)
     const auto first = logged.find("the answers of the task list: the task list: no file");
     ASSERT_NE(first, std::string::npos) << logged;
     EXPECT_EQ(logged.find("the answers of the task list", first + 1), std::string::npos) << logged;
+}
+
+TEST(TaskTools, GoalSetsTheGoalsOfATaskOfTheBot)
+{
+    World world;
+    world.nocti.open({{"request", "add the parser"}, {"directory", world.worktree}});
+    const std::size_t before = world.refreshes();
+    Json answer = world.nocti.goal({{"task", "T-1"}, {"goals", {"it builds", "the parser has a test"}}});
+    EXPECT_EQ(answer, (Json{{"task", "T-1"}, {"goals", 2}, {"verify", false}}));
+    EXPECT_GT(world.refreshes(), before);
+    ASSERT_EQ(world.list->goals(1).size(), 2U);
+    EXPECT_EQ(world.list->goals(1)[1].text, "the parser has a test");
+    // The verifier is opt-in for each task. Without the key it stays as it is.
+    answer = world.nocti.goal({{"task", "T-1"}, {"goals", {"it builds"}}, {"verify", true}});
+    EXPECT_EQ(answer["verify"], true);
+    EXPECT_EQ(world.nocti.goal({{"task", "T-1"}, {"goals", {"it builds"}}})["verify"], true);
+    EXPECT_EQ(world.nocti.goal({{"task", "T-1"}, {"goals", {"it builds"}}, {"verify", false}})["verify"], false);
+    // A report of a task that the verifier checks says what comes next.
+    world.nocti.goal({{"task", "T-1"}, {"goals", {"it builds"}}, {"verify", true}});
+    EXPECT_NE(world.nocti.report({{"task", "T-1"}, {"text", "done"}})["next"].get<std::string>().find("verdict"),
+              std::string::npos);
+
+    const std::vector<std::pair<Json, std::string>> wrong = {
+        {{{"task", "T-1"}}, "goals is needed"},
+        {{{"task", "T-1"}, {"goals", Json::array()}}, "goals is needed"},
+        {{{"task", "T-1"}, {"goals", "it builds"}}, "goals is needed"},
+        {{{"task", "T-1"}, {"goals", {"a", 7}}}, "a goal is a text"},
+        {{{"task", "T-1"}, {"goals", {std::string(TaskTools::GoalBytes + 1, 'x')}}}, "a goal is a text"},
+        {{{"task", "T-1"}, {"goals", Json::array({"1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"})}},
+         "10 goals at most"},
+        {{{"task", "T-1"}, {"goals", {"a"}}, {"verify", "yes"}}, "verify is true or false"},
+        {{{"task", "T-9"}, {"goals", {"a"}}}, "T-9 is not in the task list"},
+    };
+    for (const auto& [arguments, said] : wrong)
+        EXPECT_NE(failure([&] {
+                      world.nocti.goal(arguments);
+                  }).find(said),
+                  std::string::npos)
+            << said;
+    EXPECT_NE(failure([&] {
+                  world.phee.goal({{"task", "T-1"}, {"goals", {"mine"}}});
+              }).find("phee does not have T-1"),
+              std::string::npos);
+    EXPECT_EQ(world.list->goals(1).size(), 1U);
+    // The limits themselves pass: 10 goals, and 500 bytes.
+    Json ten = Json::array();
+    for (int i = 1; i <= 10; ++i)
+        ten.push_back("goal " + std::to_string(i));
+    ten[9] = std::string(TaskTools::GoalBytes, 'g');
+    EXPECT_EQ(world.nocti.goal({{"task", "T-1"}, {"goals", ten}})["goals"], 10);
+    // A task that is open again, and a task that ended, take no goals from the bot.
+    world.list->give(1, "phee");
+    world.list->give(1, "nocti");
+    EXPECT_NE(failure([&] {
+                  world.nocti.goal({{"task", "T-1"}, {"goals", {"again"}}});
+              }).find("nocti does not have T-1"),
+              std::string::npos);
+    world.list->claim(1, "nocti", "claude-1");
+    world.list->finish(1, "nocti", "done");
+    EXPECT_NE(failure([&] {
+                  world.nocti.goal({{"task", "T-1"}, {"goals", {"again"}}});
+              }).find("nocti does not have T-1"),
+              std::string::npos);
+    EXPECT_EQ(world.list->goals(1).size(), 10U);
+}
+
+TEST(TaskTools, TheVerifierRunsAfterTheReportAndTheBotHearsTheVerdict)
+{
+    World world;
+    world.list->registerBot({"nocti", "claude-1", "claude", "", "", "", 0, {}, 0, "/home/owner/.claude-nocti"});
+    world.list->registerBot({"phee", "claude-2", "claude", "", "", "", 0, {}, 0, "/home/owner/.claude-phee"});
+    std::mutex mutex;
+    std::vector<ProcessRequest> requests;
+    std::string output =
+        R"({"run": "run-mark", "goals": [{"goal": 1, "verdict": "met"}, {"goal": 2, "verdict": "not met", "note": "no test"}]})";
+    TaskTools::Options options = world.optionsOf("nocti", "claude-1");
+    VerifierSources sources;
+    sources.run = [&](const ProcessRequest& request) {
+        const std::lock_guard lock(mutex);
+        requests.push_back(request);
+        ProcessResult result;
+        result.started = true;
+        result.status = 0;
+        result.output = output;
+        return result;
+    };
+    sources.usageOf = [](const BotRow&) {
+        return Usage{};
+    };
+    sources.environment = [] {
+        return std::vector<std::string>{"PATH=/usr/bin"};
+    };
+    sources.token = [] {
+        return std::string("run-mark");
+    };
+    options.verifier = sources;
+    TaskTools tools(options, world.opener(), &world.fleet);
+    std::vector<std::pair<std::string, std::map<std::string, std::string>>> told;
+    const auto tell = [&](const std::string& content, std::map<std::string, std::string> meta) {
+        told.emplace_back(content, std::move(meta));
+    };
+
+    tools.open({{"request", "add the parser"}, {"directory", world.worktree}});
+    tools.goal({{"task", "T-1"}, {"goals", {"it builds", "the parser has a test"}}, {"verify", true}});
+    // No report yet: nothing to check.
+    EXPECT_FALSE(tools.startVerifier());
+    tools.report({{"task", "T-1"}, {"text", "Done."}});
+    EXPECT_TRUE(tools.startVerifier());
+    tools.joinVerifier();
+    EXPECT_FALSE(tools.startVerifier()) << "one run for one report";
+    // The same report text again starts no run, and the answer of the tool says so.
+    EXPECT_NE(tools.report({{"task", "T-1"}, {"text", "Done."}})["next"].get<std::string>().find("no new check starts"),
+              std::string::npos);
+    ASSERT_EQ(requests.size(), 1U);
+    EXPECT_EQ(requests[0].directory, world.worktree);
+    EXPECT_EQ(requests[0].environment.back(), "CLAUDE_CONFIG_DIR=/home/owner/.claude-phee");
+    EXPECT_EQ(world.list->get(1)->verifyRun, TaskList::runOf(*world.list->report(1)));
+
+    EXPECT_EQ(tools.deliverVerdicts(tell), 1);
+    EXPECT_EQ(tools.deliverVerdicts(tell), 0);
+    ASSERT_EQ(told.size(), 1U);
+    EXPECT_EQ(told[0].first,
+              "The verifier checked T-1: 1 of 2 goals are met. Not met: goal 2 (no test). Correct the "
+              "work, then send a new report with task_report.");
+    EXPECT_EQ(told[0].second,
+              (std::map<std::string, std::string>{{"kind", "verdict"}, {"task", "T-1"}, {"result", "not met"}}));
+    // The verdict of a task of another bot is not for this session, and tools with no verifier start none.
+    EXPECT_EQ(world.phee.deliverVerdicts(tell), 0);
+    EXPECT_FALSE(world.nocti.startVerifier());
+
+    // A failed check says that no goal counts as met.
+    world.list->failVerification(1, "manual-1", "the verifier ended with the exit status 1", "phee");
+    EXPECT_EQ(tools.deliverVerdicts(tell), 1);
+    EXPECT_EQ(told.back().first,
+              "The verifier could not check T-1: the verifier ended with the exit status 1. No goal counts as met.");
+    EXPECT_EQ(told.back().second.at("result"), "failed");
+    // The third run in a row with a goal not met says that the task waits for the owner.
+    const std::vector<Goal> bad = {{1, "", "met", ""}, {2, "", "not met", "no test"}};
+    world.list->setVerdicts(1, "manual-2", bad, "phee");
+    world.list->setVerdicts(1, "manual-3", bad, "phee");
+    EXPECT_EQ(tools.deliverVerdicts(tell), 1);
+    EXPECT_NE(told.back().first.find("This is run 3 in a row with a goal not met: the task waits for the owner."),
+              std::string::npos)
+        << told.back().first;
+    // Every goal met.
+    world.list->setVerdicts(1, "manual-4", {{1, "", "met", ""}, {2, "", "met", ""}}, "phee");
+    EXPECT_EQ(tools.deliverVerdicts(tell), 1);
+    EXPECT_EQ(told.back().first, "The verifier checked T-1: 2 of 2 goals are met.");
+    EXPECT_EQ(tools.deliverVerdicts({}), 0);
+}
+
+TEST(TaskTools, AVerifierRunThatStillRunsStopsWithTheTools)
+{
+    World world;
+    world.list->registerBot({"phee", "claude-2", "claude", "", "", "", 0, {}, 0, DefaultConfigDir});
+    std::atomic<bool> running{false};
+    std::atomic<bool> stopped{false};
+    {
+        TaskTools::Options options = world.optionsOf("nocti", "claude-1");
+        VerifierSources sources;
+        sources.run = [&](const ProcessRequest& request) {
+            running = true;
+            // As the real runner does: it ends when the cancel flag is set.
+            while (!request.cancel->load())
+                std::this_thread::yield();
+            stopped = true;
+            ProcessResult result;
+            result.started = true;
+            result.late = true;
+            return result;
+        };
+        options.verifier = sources;
+        TaskTools tools(options, world.opener(), nullptr);
+        tools.open({{"request", "add the parser"}, {"directory", world.worktree}});
+        tools.goal({{"task", "T-1"}, {"goals", {"it builds"}}, {"verify", true}});
+        tools.report({{"task", "T-1"}, {"text", "Done."}});
+        ASSERT_TRUE(tools.startVerifier());
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!running && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::yield();
+        ASSERT_TRUE(running) << "the run did not reach its program";
+        EXPECT_FALSE(tools.startVerifier()) << "one run at a time";
+    }
+    EXPECT_TRUE(stopped);
+    // A stop is no check: nothing is written, and the next session of the bot runs the verifier.
+    EXPECT_EQ(world.list->get(1)->verifyState, "");
+    EXPECT_EQ(world.list->verifyDue("nocti").size(), 1U);
 }

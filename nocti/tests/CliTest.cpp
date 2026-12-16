@@ -41,6 +41,8 @@ struct Shell : TestDir
     std::map<std::string, std::string> answers;
     std::int64_t clock = Now;
     bool refresh = true; ///< given to the mode, so that the environment of the test run decides nothing
+    std::vector<ProcessRequest> verifierRuns; ///< what `tasks verify` started: no real program starts
+    ProcessResult verifierAnswer;
 
     Shell()
         : TestDir("cli")
@@ -64,6 +66,19 @@ struct Shell : TestDir
         };
         env.cwd = path.string();
         env.fleetRefresh = refresh;
+        env.verifier.run = [this](const ProcessRequest& request) {
+            verifierRuns.push_back(request);
+            return verifierAnswer;
+        };
+        env.verifier.usageOf = [](const BotRow&) {
+            return Usage{};
+        };
+        env.verifier.environment = [] {
+            return std::vector<std::string>{"PATH=/usr/bin"};
+        };
+        env.verifier.token = [] {
+            return std::string("run-mark");
+        };
         std::istringstream in(input);
         std::ostringstream out;
         std::ostringstream err;
@@ -229,6 +244,123 @@ TEST(Cli, AnswerAndSet)
     EXPECT_EQ(Json::parse(shell.run({"tasks", "set", "slot-ask", "--json"}).out), (Json{{"slot-ask", "on"}}));
     EXPECT_EQ(shell.run({"tasks", "set", "usage-stop", "200"}).status, 1);
     EXPECT_EQ(shell.run({"tasks", "set", "color", "red"}).status, 1);
+}
+
+TEST(Cli, GoalsReportAndVerdictsOfATask)
+{
+    Shell shell;
+    const std::string work = shell.dir("work");
+    shell.run({"tasks", "add", "--verify", "--dir", work, "add", "the", "parser"});
+    EXPECT_EQ(shell.run({"tasks", "goal", "T-1", "it", "builds", "--with", "no", "warnings"}).out, "T-1: 1 goal\n");
+    EXPECT_EQ(shell.run({"tasks", "goal", "T-1", "the parser has a test"}).out, "T-1: 2 goals\n");
+    EXPECT_EQ(shell.run({"tasks", "goal", "T-1", "the parser has a test"}).out, "T-1: 2 goals\n"); // a repeat
+    EXPECT_EQ(Json::parse(shell.run({"tasks", "goal", "T-1", "--json", "the docs name the key"}).out)["goals"].size(),
+              3U);
+    {
+        TaskList list(shell.file("tasks.db"), [&shell] {
+            return shell.clock;
+        });
+        list.registerBot({"nocti", "claude-1", "claude", "", "", "", 0, {}, 0, "/home/owner/.claude-nocti"});
+        list.registerBot(
+            {"phee", "claude-2", "claude", "", "verifier=sonnet", "", 0, {}, 0, "/home/owner/.claude-phee"});
+        list.claim(1, "nocti", "claude-1");
+        list.setReport(1, "nocti", "Done. The build is clean.");
+    }
+    // The card of a list says that the report is there.
+    Json listed = Json::parse(shell.run({"tasks", "list", "--json"}).out);
+    EXPECT_EQ(listed[0]["report_sent"], true);
+    EXPECT_EQ(listed[0]["goals_total"], 3);
+    EXPECT_EQ(Json::parse(shell.run({"status", "--json"}).out)["tasks"][0]["report_sent"], true);
+
+    // One run now: two of three goals are met, and the exit status says that not all are.
+    shell.verifierAnswer.started = true;
+    shell.verifierAnswer.status = 0;
+    shell.verifierAnswer.output =
+        R"(Checked. {"run": "run-mark", "goals": [{"goal": 1, "verdict": "met", "note": "clean"},
+        {"goal": 2, "verdict": "not met", "note": "no test covers it"}, {"goal": 3, "verdict": "met"}]})";
+    Outcome run = shell.run({"tasks", "verify", "T-1"});
+    EXPECT_EQ(run.status, 1);
+    EXPECT_EQ(run.out, "T-1: 2 of 3 goals met, checked on the account of phee\nNot met: goal 2: no test covers it\n");
+    ASSERT_EQ(shell.verifierRuns.size(), 1U);
+    EXPECT_EQ(shell.verifierRuns[0].argv, verifierArgv("sonnet"));
+    EXPECT_EQ(shell.verifierRuns[0].directory, work);
+    EXPECT_EQ(shell.verifierRuns[0].environment.back(), "CLAUDE_CONFIG_DIR=/home/owner/.claude-phee");
+    EXPECT_EQ(shell.started.back(), (std::vector<std::string>{"aglow", "run", "agent-fleet", "refresh"}));
+
+    // show prints the request, the goals with their verdicts, the report and the verdict line.
+    const std::string shown = shell.run({"tasks", "show", "T-1"}).out;
+    for (const char* line :
+         {"Request: add the parser", "  1. it builds --with no warnings [met]: clean",
+          "  2. the parser has a test [not met]: no test covers it", "  3. the docs name the key [met]", "Verifier: on",
+          "Verdict: 2/3 goals met · nocti did the work, checked on the account of phee at ",
+          "  1 run in a row with a goal not met", "Report:\nDone. The build is clean."})
+        EXPECT_NE(shown.find(line), std::string::npos) << line << "\n" << shown;
+    const Json full = Json::parse(shell.run({"tasks", "show", "T-1", "--json"}).out);
+    EXPECT_EQ(full["goals"][1]["verdict"], "not met");
+    EXPECT_EQ(full["report"], "Done. The build is clean.");
+    EXPECT_EQ(full["report_sent"], true);
+    EXPECT_EQ(full["goals_met"], 2);
+    EXPECT_EQ(full["verify_state"], "not met");
+    EXPECT_EQ(full["verify_line"], "2/3 goals met · nocti did the work");
+
+    // After the third run in a row with a goal not met, the task waits for the owner, with the reason.
+    shell.clock += 10;
+    shell.run({"tasks", "verify", "T-1"});
+    shell.clock += 10;
+    const Json third = Json::parse(shell.run({"tasks", "verify", "T-1", "--json"}).out);
+    EXPECT_EQ(third["result"], "not met");
+    EXPECT_EQ(third["met"], 2);
+    EXPECT_EQ(third["total"], 3);
+    EXPECT_EQ(third["verifier"], "phee");
+    EXPECT_EQ(third["not_met_streak"], 3);
+    EXPECT_EQ(third["needs_owner"], true);
+    const Json needs = Json::parse(shell.run({"tasks", "needs", "--json"}).out);
+    ASSERT_EQ(needs.size(), 1U);
+    EXPECT_EQ(needs[0]["kind"], "verify");
+    EXPECT_EQ(needs[0]["reason"], "goal 2: no test covers it");
+
+    // A run with no valid verdict is a failed check, never "met".
+    shell.clock += 10;
+    shell.verifierAnswer.status = 1;
+    run = shell.run({"tasks", "verify", "T-1"});
+    EXPECT_EQ(run.status, 1);
+    EXPECT_EQ(run.out, "T-1: the check failed: the verifier ended with the exit status 1\n");
+    EXPECT_NE(shell.run({"tasks", "show", "T-1"})
+                  .out.find("Verdict: check failed: the verifier ended with the exit status 1"),
+              std::string::npos);
+    // Every goal met: the exit status 0.
+    shell.clock += 10;
+    shell.verifierAnswer.status = 0;
+    shell.verifierAnswer.output =
+        R"({"run": "run-mark", "goals": [{"goal": 1, "verdict": "met"}, {"goal": 2, "verdict": "met"},
+        {"goal": 3, "verdict": "met"}]})";
+    run = shell.run({"tasks", "verify", "T-1"});
+    EXPECT_EQ(run.status, 0);
+    EXPECT_EQ(run.out, "T-1: 3 of 3 goals met, checked on the account of phee\n");
+    EXPECT_EQ(shell.run({"tasks", "needs"}).out, "nothing waits for the owner\n");
+
+    // The verifier is opt-in: a task that left it is not checked.
+    EXPECT_EQ(shell.run({"tasks", "verify", "T-1", "off"}).status, 0);
+    const std::size_t runs = shell.verifierRuns.size();
+    run = shell.run({"tasks", "verify", "T-1"});
+    EXPECT_EQ(run.status, 1);
+    EXPECT_NE(run.err.find("T-1 did not opt in to the verifier"), std::string::npos) << run.err;
+    EXPECT_EQ(shell.verifierRuns.size(), runs);
+    EXPECT_EQ(Json::parse(shell.run({"tasks", "verify", "T-1", "on", "--json"}).out)["verify"], true);
+    EXPECT_EQ(shell.run({"tasks", "verify", "T-1", "maybe"}).status, 2);
+    EXPECT_EQ(shell.run({"tasks", "verify"}).status, 2);
+    EXPECT_EQ(shell.run({"tasks", "goal", "T-1"}).status, 2);
+    EXPECT_EQ(shell.run({"tasks", "goal", "T-9", "x"}).status, 1);
+    // A goal has 500 bytes at most, and a task 10 goals.
+    EXPECT_EQ(shell.run({"tasks", "goal", "T-1", std::string(500, 'g')}).out, "T-1: 4 goals\n");
+    const Outcome longGoal = shell.run({"tasks", "goal", "T-1", std::string(501, 'g')});
+    EXPECT_EQ(longGoal.status, 2);
+    EXPECT_NE(longGoal.err.find("a goal has 500 bytes at most"), std::string::npos);
+    for (int i = 5; i <= 10; ++i)
+        EXPECT_EQ(shell.run({"tasks", "goal", "T-1", "goal " + std::to_string(i)}).status, 0);
+    const Outcome eleventh = shell.run({"tasks", "goal", "T-1", "one too many"});
+    EXPECT_EQ(eleventh.status, 1);
+    EXPECT_NE(eleventh.err.find("T-1 has 10 goals already"), std::string::npos);
 }
 
 TEST(Cli, WrongCommandLinesSayWhy)

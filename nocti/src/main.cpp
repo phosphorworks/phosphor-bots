@@ -129,11 +129,22 @@ int main(int argc, char** argv)
     }
     const auto taskList = lazyTaskList(tasksPath);
     // The task list knows the bot from its first session on. A list that cannot open does not stop the bot.
-    const auto recordBot = [&instructionsConfig, taskList, agent, &fleet] {
+    // The configuration directory of this bot's Claude Code sessions: a verifier run on the account of this
+    // bot uses it. NOCTI_CLAUDE_CONFIG_DIR names it, else the CLAUDE_CONFIG_DIR of the session that started
+    // this process, else it is the default directory of Claude Code.
+    std::string claudeDir = instructionsConfig.claudeConfigDir;
+    if (const char* fromSession = std::getenv("CLAUDE_CONFIG_DIR"); claudeDir.empty() && fromSession && *fromSession) {
+        std::error_code error;
+        claudeDir = std::filesystem::absolute(fromSession, error).string();
+    }
+    claudeDir = recordedConfigDir(claudeDir, std::getenv("HOME") ? std::getenv("HOME") : "");
+    const auto recordBot = [&instructionsConfig, taskList, agent, &fleet, claudeDir] {
         // The header of the bot's pane names the account from the start of the session. A row of the Bots
         // section finds the pane by it.
         if (!instructionsConfig.account.empty())
             fleet.paneVars({{"agent_x_account", instructionsConfig.account}});
+        // Only a Claude bot has such a directory.
+        const std::string configDir = agent() == "claude" ? claudeDir : std::string();
         try {
             const auto list = taskList();
             list->registerBot({instructionsConfig.bot,
@@ -144,7 +155,8 @@ int main(int argc, char** argv)
                                instructionsConfig.stateDir,
                                0,
                                {},
-                               0});
+                               0,
+                               configDir});
             if (list->setting("work-root").empty()) {
                 std::error_code error;
                 const std::string root =
@@ -160,14 +172,18 @@ int main(int argc, char** argv)
                          [&bot] {
                              return bot.refusal();
                          },
-                         recordBot},
+                         recordBot, VerifierSources{}},
                         taskList, &fleet);
     taskTools.registerTools(mcp);
     // An answer to a question of the bot (task_ask) reaches the session at the next tick.
     bot.onTick = [&bot, &taskTools] {
-        taskTools.deliverAnswers([&bot](const std::string& content, std::map<std::string, std::string> meta) {
+        const auto tell = [&bot](const std::string& content, std::map<std::string, std::string> meta) {
             bot.tell(content, std::move(meta));
-        });
+        };
+        taskTools.deliverAnswers(tell);
+        // The verifier of a task that opted in runs after its report, and its result is an event too.
+        taskTools.startVerifier();
+        taskTools.deliverVerdicts(tell);
     };
     // Discord hears nothing until the session is initialized.
     mcp.onInitialized = [&bot, recordBot, &taskTools] {

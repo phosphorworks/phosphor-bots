@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Fleet.h"
+#include "Verifier.h"
 
 #include <cstdint>
 #include <functional>
@@ -25,6 +26,7 @@ struct CliEnv
     std::optional<bool> fleetRefresh;
     /// The path of this program, for the command lines that `fleet` prints. Empty: the path of the process.
     std::string program;
+    VerifierSources verifier; ///< what `tasks verify` reads and starts; its defaults: the real program
 };
 
 /// The modes of `nocti` that are commands, not a bot: `tasks`, `status`, `fleet`, `check`, `ask-hook`, `usage`,
@@ -33,7 +35,8 @@ struct CliEnv
 ///
 ///   nocti tasks [list [--all|--active|--today] | show T-N | add [--dir DIR] [--bot BOT] [--big|--small]
 ///               [--verify] REQUEST... | route T-N big|small | give T-N BOT | cancel T-N |
-///               answer T-N [--question N] TEXT... | needs | set [KEY [VALUE]]] [--json] [--db FILE]
+///               answer T-N [--question N] TEXT... | needs | goal T-N TEXT... | verify T-N [on|off] |
+///               set [KEY [VALUE]]] [--json] [--db FILE]
 ///   nocti status [--json] [--root DIR] [--db FILE]
 ///   nocti fleet bots | topbar | needs [--root DIR] [--db FILE]   rows for Agent Fleet of Afterglow, as JSON
 ///   nocti fleet panel | spawn [--root DIR] [--db FILE]           what the `bots` package shows, as JSON

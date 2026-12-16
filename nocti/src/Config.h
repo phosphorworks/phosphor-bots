@@ -52,6 +52,9 @@ struct Config
     std::string taskRoles; ///< NOCTI_TASK_ROLES: lead, worker, reviewer and verifier, the roles it takes
     std::map<std::string, std::string> models; ///< NOCTI_MODELS: role=model, the model of each role
     std::string modelsText; ///< NOCTI_MODELS as written
+    /// NOCTI_CLAUDE_CONFIG_DIR: the configuration directory of its Claude Code sessions, for a verifier run on its
+    /// account. Empty: the CLAUDE_CONFIG_DIR of the session that starts it.
+    std::string claudeConfigDir;
     std::string tasksDb; ///< NOCTI_TASKS_DB: the shared task list; empty: defaultTasksPath()
     std::string workRoot; ///< NOCTI_WORK_ROOT: the folder that holds the repositories; empty: found from a directory
     bool fleetRefresh = true; ///< NOCTI_FLEET_REFRESH: 0 leaves Agent Fleet alone after a write to the task list

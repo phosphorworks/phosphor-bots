@@ -82,7 +82,8 @@ struct FleetFacts
 FleetFacts gatherFleet(TaskList& tasks, const StatusSources& sources);
 
 /// The rows of the Bots section: one card for each router, one for each other bot (account, task, roles,
-/// agent, directory, usage windows with their age, cooldown, the wait for a build slot, "report sent"), then
+/// agent, directory, usage windows with their age, cooldown, the wait for a build slot, "report sent", the
+/// last verifier run), then
 /// one row that counts the tasks and lists the open ones. A card links the pane whose `agent_x_account` is
 /// the account of the bot.
 std::vector<Row> botRows(const FleetFacts& facts);

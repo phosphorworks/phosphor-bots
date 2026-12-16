@@ -107,10 +107,10 @@ struct World : TestDir
             return Now - 50;
         })
     {
-        list.registerBot({"tavi", "", "router", "lead", "", dir("state/tavi"), 0, {}, 0});
+        list.registerBot({"tavi", "", "router", "lead", "", dir("state/tavi"), 0, {}, 0, {}});
         list.registerBot(
-            {"nocti", "claude-1", "claude", "worker,reviewer", "worker=opus", dir("state/nocti"), 0, {}, 0});
-        list.registerBot({"phee", "claude-2", "claude", "", "", dir("state/phee"), 0, {}, 0});
+            {"nocti", "claude-1", "claude", "worker,reviewer", "worker=opus", dir("state/nocti"), 0, {}, 0, {}});
+        list.registerBot({"phee", "claude-2", "claude", "", "", dir("state/phee"), 0, {}, 0, {}});
         list.setCooldown("phee", Now + 3600, "a rate limit");
         write("state/tavi/router.json",
               Json{{"format", 1},
@@ -353,6 +353,105 @@ TEST(Rows, ATaskThatWaitsForTheOwnerLinksItsPane)
     EXPECT_NE(cards["rows"][1]["lines"][3].get<std::string>().find("waits for you"), std::string::npos);
 }
 
+TEST(Rows, TheVerifierRunsShowOnTheCardAndInTheNeedsYouTab)
+{
+    World world;
+    world.list.setGoals(1, {"the rebuild is green", "the log has no warning"}, true);
+    world.list.setReport(1, "nocti", "SECRET-REPORT-TEXT");
+    // Every goal met: a row that is done, and the count on the card.
+    world.list.setVerdicts(1, "run-1", {{1, "", "met", ""}, {2, "", "met", ""}}, "phee");
+    FleetFacts facts = world.facts();
+    Json rows = rowsJson(needsRows(facts));
+    const Json* met = rowTitled(rows, "T-1: 2/2 goals met · nocti did the work");
+    ASSERT_TRUE(met) << rows.dump(2);
+    EXPECT_EQ((*met)["state"], "done");
+    EXPECT_EQ((*met)["lines"][0], "check the OBS rebuild of 3.6.2");
+    EXPECT_TRUE((*met)["lines"][1].get<std::string>().starts_with("verifier · on the account of phee · "));
+    EXPECT_EQ((*met)["pane_var"], (Json{{"name", "agent_x_task"}, {"value", "T-1"}}));
+    Json cards = rowsJson(botRows(facts));
+    EXPECT_NE(cards["rows"][1]["lines"][3].get<std::string>().find("report sent · 2/2 goals met"), std::string::npos)
+        << cards.dump(2);
+    EXPECT_NE(panelJson(facts).dump().find("verifier: 2/2 goals met"), std::string::npos);
+    const auto all = [](const FleetFacts& read) {
+        return rowsText(needsRows(read)) + rowsText(botRows(read)) + panelJson(read).dump();
+    };
+    // No row, no card and no tab has the text of the report.
+    EXPECT_EQ(all(facts).find("SECRET-REPORT-TEXT"), std::string::npos);
+
+    // A goal not met is the bot's to correct: no row. After three runs in a row the task waits for the owner,
+    // with the goal and the note of the verifier.
+    const std::vector<Goal> bad = {{1, "", "met", ""}, {2, "", "not met", "a warning at line 40"}};
+    world.list.setVerdicts(1, "run-2", bad, "phee");
+    rows = rowsJson(needsRows(world.facts()));
+    EXPECT_FALSE(rowTitled(rows, "T-1:")) << rows.dump(2);
+    EXPECT_FALSE(rowTitled(rows, "T-1 waits for you"));
+    world.list.setVerdicts(1, "run-3", bad, "phee");
+    world.list.setVerdicts(1, "run-4", bad, "phee");
+    facts = world.facts();
+    rows = rowsJson(needsRows(facts));
+    const Json* waits = rowTitled(rows, "T-1 waits for you");
+    ASSERT_TRUE(waits) << rows.dump(2);
+    EXPECT_EQ((*waits)["state"], "blocked");
+    EXPECT_EQ((*waits)["lines"][0], "check the OBS rebuild of 3.6.2");
+    EXPECT_EQ((*waits)["lines"][1], "3 verifier runs in a row with a goal not met: goal 2: a warning at line 40");
+    EXPECT_EQ((*waits)["pane_var"], (Json{{"name", "agent_x_task"}, {"value", "T-1"}}));
+    int forTask = 0;
+    for (const auto& row : rows["rows"])
+        forTask += row["title"].get<std::string>().starts_with("T-1");
+    EXPECT_EQ(forTask, 1) << "one row for the task";
+    cards = rowsJson(botRows(facts));
+    EXPECT_NE(cards["rows"][1]["lines"][3].get<std::string>().find("1/2 goals met"), std::string::npos);
+    EXPECT_EQ(all(facts).find("SECRET-REPORT-TEXT"), std::string::npos);
+    // A check that fails for the next report of that task adds no second row for the task.
+    world.list.failVerification(1, "run-5", "the verifier ended with the exit status 1", "phee");
+    rows = rowsJson(needsRows(world.facts()));
+    forTask = 0;
+    for (const auto& row : rows["rows"])
+        forTask += row["title"].get<std::string>().starts_with("T-1");
+    EXPECT_EQ(forTask, 1) << rows.dump(2);
+    EXPECT_TRUE(rowTitled(rows, "T-1 waits for you"));
+
+    // A task that its bot ended as done still waits, and has its row.
+    world.list.finish(1, "nocti", "done");
+    rows = rowsJson(needsRows(world.facts()));
+    waits = rowTitled(rows, "T-1 waits for you");
+    ASSERT_TRUE(waits) << rows.dump(2);
+    EXPECT_EQ((*waits)["lines"][0], "check the OBS rebuild of 3.6.2");
+    EXPECT_NE((*waits)["lines"].dump().find("goal 2: a warning at line 40"), std::string::npos);
+
+    // A check that failed is a row with the reason, and the card says so.
+    World other;
+    other.list.setGoals(1, {"the rebuild is green"}, true);
+    other.list.failVerification(1, "run-1", "the verifier ended with the exit status 1", "phee");
+    facts = other.facts();
+    rows = rowsJson(needsRows(facts));
+    const Json* failed = rowTitled(rows, "T-1: check failed: the verifier ended with the exit status 1");
+    ASSERT_TRUE(failed) << rows.dump(2);
+    EXPECT_EQ((*failed)["state"], "error");
+    EXPECT_NE(rowsJson(botRows(facts))["rows"][1]["lines"][3].get<std::string>().find("check failed"),
+              std::string::npos);
+    // The Board tab has the line with the state of an error.
+    bool boardLine = false;
+    const Json panel = panelJson(facts);
+    for (const auto& row : panel["tabs"]["board"]["rows"])
+        if (row["text"].get<std::string>().find("verifier: check failed") != std::string::npos) {
+            boardLine = true;
+            EXPECT_EQ(row["state"], "error");
+        }
+    EXPECT_TRUE(boardLine);
+
+    // The owner gives a task with a met run to another bot: the verdict was of the work of the bot before,
+    // so no row says that the new bot did the work.
+    World given;
+    given.list.setGoals(1, {"the rebuild is green"}, true);
+    given.list.setVerdicts(1, "run-1", {{1, "", "met", ""}}, "phee");
+    ASSERT_TRUE(rowTitled(rowsJson(needsRows(given.facts())), "T-1: 1/1 goals met"));
+    given.list.give(1, "phee");
+    EXPECT_FALSE(rowTitled(rowsJson(needsRows(given.facts())), "T-1:"));
+    EXPECT_EQ(given.list.get(1)->verifyState, "");
+    EXPECT_EQ(given.list.goals(1)[0].verdict, "");
+}
+
 TEST(Rows, EverySourceOfTheNeedsYouTabIsInOneList)
 {
     // A later kind of row is one more source in needsSources().
@@ -436,7 +535,7 @@ TEST(Rows, ControlCharactersAndBrokenTextOfTheListNeverReachARow)
     task.source = "cli";
     const Task made = world.list.add(task);
     world.list.setReason(made.id, "bad\treason\x01");
-    world.list.registerBot({"aster", "agy\n1", "agy", "worker\x1b", "", world.dir("state/aster"), 0, {}, 0});
+    world.list.registerBot({"aster", "agy\n1", "agy", "worker\x1b", "", world.dir("state/aster"), 0, {}, 0, {}});
     const FleetFacts facts = world.facts();
     const auto clean = [](const std::string& text) {
         for (const unsigned char c : text)

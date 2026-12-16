@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -36,6 +37,34 @@ private:
 /// How the bot starts the commands of other programs. The tests give their own, so no test starts a program
 /// of the user (aglow, afterglow, the tools of the workspace).
 using CommandRunner = std::function<std::optional<std::string>(const std::vector<std::string>& argv)>;
+
+/// One start of a program that reads its standard input and prints an answer: the verifier.
+struct ProcessRequest
+{
+    std::vector<std::string> argv; ///< an argument list: no shell reads it
+    std::string directory; ///< Where it runs. Empty: where this process runs.
+    std::vector<std::string> environment; ///< the whole environment, each entry NAME=VALUE
+    std::string input; ///< what it reads on its standard input
+    int seconds = 60; ///< how long it may take
+    const std::atomic<bool>* cancel = nullptr; ///< set to true, it stops the program
+};
+
+struct ProcessResult
+{
+    bool started = false; ///< false: no such program, or no directory
+    bool late = false; ///< it took too long or was stopped, and its processes are gone
+    int status = -1; ///< Its exit status. -1 when a signal ended it.
+    std::string output; ///< its standard output, a megabyte at most
+    bool truncated = false; ///< it printed more than that, and the rest is gone
+};
+
+/// Starts the program of @p request with its environment, in its directory, and waits for it. The program is
+/// found on the PATH of this process. Its error output goes nowhere. A program that takes too long is
+/// stopped, with the processes that it started. Under the test marker only a stub of the test run starts.
+ProcessResult runProcess(const ProcessRequest& request);
+
+/// How the verifier starts its program. The tests give their own.
+using ProcessRunner = std::function<ProcessResult(const ProcessRequest& request)>;
 
 /// What the bot tells Agent Fleet of the Afterglow window that shows its pane. Each call runs
 /// `aglow run agent-fleet COMMAND` on a thread of its own, so a tool's answer never waits for it, and a
