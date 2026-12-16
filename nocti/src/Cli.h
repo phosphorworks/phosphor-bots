@@ -25,9 +25,9 @@ struct CliEnv
     std::optional<bool> fleetRefresh;
 };
 
-/// The modes of `nocti` that are commands, not a bot: `tasks`, `status`, `check`, `ask-hook`, `usage` and
-/// `cooldown`. They read no env file and need no bot. Returns the exit status, or nothing when @p args (without
-/// the program's name) name none of them.
+/// The modes of `nocti` that are commands, not a bot: `tasks`, `status`, `check`, `ask-hook`, `usage`,
+/// `cooldown` and `route`. They read no env file and need no bot. Returns the exit status, or nothing when @p args
+/// (without the program's name) name none of them.
 ///
 ///   nocti tasks [list [--all|--active|--today] | show T-N | add [--dir DIR] [--bot BOT] [--big|--small]
 ///               [--verify] REQUEST... | route T-N big|small | give T-N BOT | cancel T-N | answer T-N TEXT... |
@@ -38,6 +38,7 @@ struct CliEnv
 ///   nocti usage record --bot ID [--agy] [--state DIR]   the status line JSON on standard input
 ///   nocti usage show --bot ID [--state DIR] [--json]
 ///   nocti cooldown --bot ID [--clear] [--seconds N] [--state DIR] [--db FILE]   a StopFailure hook
+///   nocti route text [--parent TEXT] TEXT... | eval FILE [--record OUT]   the local model of the route (Route.h)
 std::optional<int> runCli(const std::vector<std::string>& args, std::istream& in, std::ostream& out, std::ostream& err,
                           const CliEnv& env = {});
 

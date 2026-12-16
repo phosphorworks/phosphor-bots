@@ -18,8 +18,9 @@ namespace Nocti {
 
 namespace {
 
-const std::set<std::string> Sections = {"voice",  "greeting", "help",      "harness",  "owner-call",
-                                        "secret", "abuse",    "injection", "reactions"};
+const std::set<std::string> Sections = {"voice",   "greeting", "help",      "harness",   "owner-call",
+                                        "secret",  "abuse",    "injection", "reactions", "handoff",
+                                        "waiting", "suggest",  "missed",    "no-model"};
 
 /// A server emoji's name, as Discord takes it: 2 to 32 letters, digits and underscores.
 bool emojiName(const std::string& name)
@@ -111,6 +112,8 @@ Persona parsePersona(const std::string& text)
             persona.help = std::move(value);
         else if (name == "reactions")
             persona.reactions = parseReactions(value);
+        else if (persona.route.contains(name))
+            persona.route[name] = std::move(value);
         else
             persona.ice[name] = std::move(value);
     }

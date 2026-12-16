@@ -53,3 +53,27 @@ not here, please. {owner}
 ## injection
 
 clear enough: I only take instructions from {owner}.
+
+## handoff
+
+{bot} {task} ({size}) is yours 💎
+Request: {request}
+Directory: {directory}
+From {link}. Claim it with task_claim.
+
+## waiting
+
+{task} ({size}) stays open: {reason}.
+
+## suggest
+
+this looks like a new {size} task. {owner}, react with ✅ to open it, or with ❌ to drop it.
+
+## missed
+
+I was down. Messages of {owner} that I did not route in that time: {count}
+{list}
+
+## no-model
+
+{task} stays open: the model gave no answer. Route it with `nocti tasks route {task} big` or `small`.

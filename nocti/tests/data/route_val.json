@@ -1,0 +1,2144 @@
+[
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 0.00010955021322775154,
+    "followup": 0.9968406667519659,
+    "small": 0.003049783034806289
+   }
+  },
+  "kind": "f_decision",
+  "label": "followup",
+  "parent": "I found two ways to store the per-monitor layouts:\n**A.** One JSON file per monitor.\n**B.** One file with a map keyed by the monitor id.\nA is simpler to migrate. B is what the settings store already expects. I suggest B. OK?",
+  "text": "okay does A block doing B later"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 2.9446965281271163e-05,
+    "followup": 0.9991213939306878,
+    "small": 0.0008491591040309234
+   }
+  },
+  "kind": "f_decision",
+  "label": "followup",
+  "parent": "I found two ways to store the per-monitor layouts:\n**A.** One JSON file per monitor.\n**B.** One file with a map keyed by the monitor id.\nA is simpler to migrate. B is what the settings store already expects. I suggest B. OK?",
+  "text": "B then, continue with the migration"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 0.0006034176503318665,
+    "followup": 0.0031528782161896174,
+    "small": 0.9962437041334785
+   }
+  },
+  "kind": "s_status_mention",
+  "label": "small",
+  "parent": "",
+  "text": "<@1400000000000000001> link"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 6.385790733797378e-05,
+    "followup": 0.9983761308237658,
+    "small": 0.0015600112688962436
+   }
+  },
+  "kind": "f_design",
+  "label": "followup",
+  "parent": "The workspace switcher mockup is done. It shows a row of thumbnails with the window icons on each. The active workspace has an accent border. It is a draft, see the story Shell, Workspaces.",
+  "text": "Wasn't there supposed to be a dark variant?"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 2.1011613961896666e-05,
+    "followup": 0.00046294354072252904,
+    "small": 0.9995160448453155
+   }
+  },
+  "kind": "s_action",
+  "label": "small",
+  "parent": "",
+  "text": "merge the docs PR"
+ },
+ {
+  "answer": {
+   "label": "big",
+   "probabilities": {
+    "big": 0.9999877158173879,
+    "followup": 4.252382929383905e-06,
+    "small": 8.031799682749519e-06
+   }
+  },
+  "kind": "b",
+  "label": "big",
+  "parent": "",
+  "text": "new project: a clipboard manager for the shell with history, search and images. research and design first"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 3.4346322074802334e-05,
+    "followup": 0.00014544680914094696,
+    "small": 0.9998202068687843
+   }
+  },
+  "kind": "s_action_reply",
+  "label": "small",
+  "parent": "The docs page for shader packs is out of date in 6 places. I can correct only the wrong commands, or rewrite the page to the standard shape. The rewrite is about an hour of work. Which?",
+  "text": "write the release notes for 0.5.2"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 6.1056625141668325e-06,
+    "followup": 0.9997925910721791,
+    "small": 0.0002013032653067263
+   }
+  },
+  "kind": "f_any",
+  "label": "followup",
+  "parent": "I rebased the branch onto main and pushed it. The conflict was in `CMakePresets.json` only. CI runs now.",
+  "text": "as expected"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 7.706708553643193e-06,
+    "followup": 0.00021440327566591615,
+    "small": 0.9997778900157804
+   }
+  },
+  "kind": "s_status",
+  "label": "small",
+  "parent": "",
+  "text": "what are you working on right now"
+ },
+ {
+  "answer": {
+   "label": "big",
+   "probabilities": {
+    "big": 0.9999600920079004,
+    "followup": 1.7833588680986455e-05,
+    "small": 2.2074403418664494e-05
+   }
+  },
+  "kind": "b_reply",
+  "label": "big",
+  "parent": "The workspace switcher mockup is done. It shows a row of thumbnails with the window icons on each. The active workspace has an accent border. It is a draft, see the story Shell, Workspaces.",
+  "text": "Architect a settings sync between machines. what gets synced, where it lives, conflicts when you can"
+ },
+ {
+  "answer": {
+   "label": "big",
+   "probabilities": {
+    "big": 0.9998387146924871,
+    "followup": 5.82654690147295e-05,
+    "small": 0.00010301983849821015
+   }
+  },
+  "kind": "b_reply",
+  "label": "big",
+  "parent": "The docs page for shader packs is out of date in 6 places. I can correct only the wrong commands, or rewrite the page to the standard shape. The rewrite is about an hour of work. Which?",
+  "text": "plan a welcome app for first run: what it shows, how it finds the installed apps, mockups for each page ok?"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 9.99214696353129e-06,
+    "followup": 0.9997297080534696,
+    "small": 0.00026029979956685025
+   }
+  },
+  "kind": "f_any",
+  "label": "followup",
+  "parent": "The workspace switcher mockup is done. It shows a row of thumbnails with the window icons on each. The active workspace has an accent border. It is a draft, see the story Shell, Workspaces.",
+  "text": "oh and fine by me"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 3.169662705757216e-05,
+    "followup": 0.002630839592641811,
+    "small": 0.9973374637803005
+   }
+  },
+  "kind": "s_action_reply",
+  "label": "small",
+  "parent": "The workspace switcher mockup is done. It shows a row of thumbnails with the window icons on each. The active workspace has an accent border. It is a draft, see the story Shell, Workspaces.",
+  "text": "run the asan build for that"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 5.355614303903652e-06,
+    "followup": 0.9998381900874194,
+    "small": 0.00015645429827674214
+   }
+  },
+  "kind": "f_status",
+  "label": "followup",
+  "parent": "The audit found 9 items. 6 are fixed in the same pull request. 3 are judgment calls and I listed them in the pull request body.",
+  "text": "That's fine, no rush"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 4.905843860736855e-06,
+    "followup": 0.9998135275280203,
+    "small": 0.00018156662811887438
+   }
+  },
+  "kind": "f_done",
+  "label": "followup",
+  "parent": "The pin moved in all three apps. The pull requests are PlasmaZones#240, Afterglow#322 and Lambent#57. All are green and merged.",
+  "text": "good, that one was annoying"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 4.909798786734013e-06,
+    "followup": 0.00018965841908263136,
+    "small": 0.9998054317821307
+   }
+  },
+  "kind": "s_status",
+  "label": "small",
+  "parent": "",
+  "text": "where are we with the nightly?"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 7.12145267704723e-05,
+    "followup": 0.9981046579667029,
+    "small": 0.001824127506526616
+   }
+  },
+  "kind": "f_decision",
+  "label": "followup",
+  "parent": "I found two ways to store the per-monitor layouts:\n**A.** One JSON file per monitor.\n**B.** One file with a map keyed by the monitor id.\nA is simpler to migrate. B is what the settings store already expects. I suggest B. OK?",
+  "text": "A costs more time than it is worth"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 2.5667077419524953e-06,
+    "followup": 0.9999162195731471,
+    "small": 8.121371911093323e-05
+   }
+  },
+  "kind": "f_any",
+  "label": "followup",
+  "parent": "The Nix recipe builds again. The hash of the vendored archive was stale. packaging#92 is merged.",
+  "text": "good"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 0.0009947526330072276,
+    "followup": 0.04321512409961029,
+    "small": 0.9557901232673826
+   }
+  },
+  "kind": "s_action_reply",
+  "label": "small",
+  "parent": "The audit found 9 items. 6 are fixed in the same pull request. 3 are judgment calls and I listed them in the pull request body.",
+  "text": "quick one: the desktop file has the wrong icon name"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 6.930031899351706e-05,
+    "followup": 0.9981892132311039,
+    "small": 0.0017414864499026238
+   }
+  },
+  "kind": "f_design",
+  "label": "followup",
+  "parent": "Here is the first draft of the lock screen: a clock at the top left, the password field in the center, and the media controls at the bottom. The wallpaper is blurred by 24 px. Screenshots are in the pull request.",
+  "text": "two buttons is much clearer"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 4.811935936239378e-06,
+    "followup": 0.00033592184279162955,
+    "small": 0.9996592662212722
+   }
+  },
+  "kind": "s_status",
+  "label": "small",
+  "parent": "",
+  "text": "still working on it?"
+ },
+ {
+  "answer": {
+   "label": "big",
+   "probabilities": {
+    "big": 0.9999817471273068,
+    "followup": 7.892822973490144e-06,
+    "small": 1.0360049719617848e-05
+   }
+  },
+  "kind": "b",
+  "label": "big",
+  "parent": "",
+  "text": "quick thing, work out how packages for afterglow get discovered, installed, updated and sandboxed. that's a whole design"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 8.234607293491748e-05,
+    "followup": 0.9685282091411392,
+    "small": 0.03138944478592582
+   }
+  },
+  "kind": "f_noparent",
+  "label": "followup",
+  "parent": "",
+  "text": "No need to hurry with that one"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 7.250517040273977e-06,
+    "followup": 0.9998248920606647,
+    "small": 0.00016785742229500562
+   }
+  },
+  "kind": "f_any",
+  "label": "followup",
+  "parent": "The test `test_layout_roundtrip` fails in 1 of 30 runs. I think it is a real race in the loader, not a flaky test. I want to spend time on the root cause. Go ahead?",
+  "text": "right"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 5.417978968767096e-05,
+    "followup": 0.9988460258666076,
+    "small": 0.001099794343704762
+   }
+  },
+  "kind": "f_design",
+  "label": "followup",
+  "parent": "Here is the first draft of the lock screen: a clock at the top left, the password field in the center, and the media controls at the bottom. The wallpaper is blurred by 24 px. Screenshots are in the pull request.",
+  "text": "the blur is too strong, you cant see the wallpaper at all"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 5.931529916109642e-06,
+    "followup": 0.00018222415383642034,
+    "small": 0.9998118443162475
+   }
+  },
+  "kind": "s_status",
+  "label": "small",
+  "parent": "",
+  "text": "how long until it's merged"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 7.795767105435817e-05,
+    "followup": 0.9963426315736063,
+    "small": 0.0035794107553393456
+   }
+  },
+  "kind": "f_done",
+  "label": "followup",
+  "parent": "The Nix recipe builds again. The hash of the vendored archive was stale. packaging#92 is merged.",
+  "text": "why was the hash stale?"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 2.3403645580127194e-05,
+    "followup": 0.0004746525404888425,
+    "small": 0.999501943813931
+   }
+  },
+  "kind": "s_status",
+  "label": "small",
+  "parent": "",
+  "text": "Where did we leave the shader cache thing"
+ },
+ {
+  "answer": {
+   "label": "big",
+   "probabilities": {
+    "big": 0.9999728430575031,
+    "followup": 9.302238874824689e-06,
+    "small": 1.785470362206747e-05
+   }
+  },
+  "kind": "b_reply",
+  "label": "big",
+  "parent": "I found two ways to store the per-monitor layouts:\n**A.** One JSON file per monitor.\n**B.** One file with a map keyed by the monitor id.\nA is simpler to migrate. B is what the settings store already expects. I suggest B. OK?",
+  "text": "New project: a clipboard manager for the shell with history, search and images. research and design first"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 0.00028501874481651136,
+    "followup": 0.9890330851356585,
+    "small": 0.010681896119525077
+   }
+  },
+  "kind": "f_decision",
+  "label": "followup",
+  "parent": "The test `test_layout_roundtrip` fails in 1 of 30 runs. I think it is a real race in the loader, not a flaky test. I want to spend time on the root cause. Go ahead?",
+  "text": "yo app id plus order works"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 4.5812339021478826e-05,
+    "followup": 0.0015587087308386457,
+    "small": 0.9983954789301398
+   }
+  },
+  "kind": "s_status_mention",
+  "label": "small",
+  "parent": "",
+  "text": "<@1400000000000000001> still working on it"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 3.2644516121131233e-05,
+    "followup": 0.0006327176326105731,
+    "small": 0.9993346378512683
+   }
+  },
+  "kind": "s_status",
+  "label": "small",
+  "parent": "",
+  "text": "link?"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 1.8005890915495177e-05,
+    "followup": 0.0005301179294188909,
+    "small": 0.9994518761796656
+   }
+  },
+  "kind": "s_action",
+  "label": "small",
+  "parent": "",
+  "text": "pls rebae #244"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 5.754201102638867e-06,
+    "followup": 0.00022316302326174652,
+    "small": 0.9997710827756356
+   }
+  },
+  "kind": "s_status",
+  "label": "small",
+  "parent": "",
+  "text": "what's the state of the lambent work ok?"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 0.00035609365296167023,
+    "followup": 0.964393194514722,
+    "small": 0.035250711832316275
+   }
+  },
+  "kind": "f_decision",
+  "label": "followup",
+  "parent": "The docs page for shader packs is out of date in 6 places. I can correct only the wrong commands, or rewrite the page to the standard shape. The rewrite is about an hour of work. Which?",
+  "text": "do B"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 4.007019615799194e-05,
+    "followup": 0.003037152883336266,
+    "small": 0.9969227769205057
+   }
+  },
+  "kind": "s_status_reply",
+  "label": "small",
+  "parent": "I rebased the branch onto main and pushed it. The conflict was in `CMakePresets.json` only. CI runs now.",
+  "text": "anything blockd?"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 4.358044482914208e-06,
+    "followup": 0.0001890006013670176,
+    "small": 0.99980664135415
+   }
+  },
+  "kind": "s_action",
+  "label": "small",
+  "parent": "",
+  "text": "quick one: the desktop file has the wrong icon name"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 0.00010575788358717163,
+    "followup": 0.9974961591614862,
+    "small": 0.0023980829549266934
+   }
+  },
+  "kind": "f_done",
+  "label": "followup",
+  "parent": "I rebased the branch onto main and pushed it. The conflict was in `CMakePresets.json` only. CI runs now.",
+  "text": "Wsn't it supposed to be 1.2.4?"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 2.111858583321452e-06,
+    "followup": 0.00011816902110751972,
+    "small": 0.9998797191203092
+   }
+  },
+  "kind": "s_action",
+  "label": "small",
+  "parent": "",
+  "text": "CI is red in components, take a look"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 5.778215226415766e-06,
+    "followup": 0.0004282027457788183,
+    "small": 0.9995660190389948
+   }
+  },
+  "kind": "s_status",
+  "label": "small",
+  "parent": "",
+  "text": "which PR is that?"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 1.3197708030184379e-05,
+    "followup": 0.9995716717922705,
+    "small": 0.00041513049969934645
+   }
+  },
+  "kind": "f_any",
+  "label": "followup",
+  "parent": "Here is the first draft of the lock screen: a clock at the top left, the password field in the center, and the media controls at the bottom. The wallpaper is blurred by 24 px. Screenshots are in the pull request.",
+  "text": "undderstood"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 2.0352482161629924e-06,
+    "followup": 0.9999422602867926,
+    "small": 5.570446499120411e-05
+   }
+  },
+  "kind": "f_any",
+  "label": "followup",
+  "parent": "The workspace switcher mockup is done. It shows a row of thumbnails with the window icons on each. The active workspace has an accent border. It is a draft, see the story Shell, Workspaces.",
+  "text": "Yep"
+ },
+ {
+  "answer": {
+   "label": "big",
+   "probabilities": {
+    "big": 0.9999820524788365,
+    "followup": 6.1735141827602996e-06,
+    "small": 1.1774006980730585e-05
+   }
+  },
+  "kind": "b",
+  "label": "big",
+  "parent": "",
+  "text": "okay New feature for afterglow: split panes with layouts you can save. design the model and the keybindings"
+ },
+ {
+  "answer": {
+   "label": "big",
+   "probabilities": {
+    "big": 0.9999559401083932,
+    "followup": 1.4522785155867784e-05,
+    "small": 2.9537106451030023e-05
+   }
+  },
+  "kind": "b_reply",
+  "label": "big",
+  "parent": "The audit found 9 items. 6 are fixed in the same pull request. 3 are judgment calls and I listed them in the pull request body.",
+  "text": "also investigate moving the daemon from d-bus to a socket protocol and propose a design with the tradeoffs"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 5.220893030308805e-05,
+    "followup": 0.9984037810064806,
+    "small": 0.0015440100632162575
+   }
+  },
+  "kind": "f_design",
+  "label": "followup",
+  "parent": "The workspace switcher mockup is done. It shows a row of thumbnails with the window icons on each. The active workspace has an accent border. It is a draft, see the story Shell, Workspaces.",
+  "text": "The clear button is too easy to hit by accident"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 5.797472805887541e-06,
+    "followup": 0.9998508318066988,
+    "small": 0.0001433707204953756
+   }
+  },
+  "kind": "f_any",
+  "label": "followup",
+  "parent": "I rebased the branch onto main and pushed it. The conflict was in `CMakePresets.json` only. CI runs now.",
+  "text": "Right"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 2.904006922045133e-06,
+    "followup": 0.9999263441841042,
+    "small": 7.075180897371653e-05
+   }
+  },
+  "kind": "f_any",
+  "label": "followup",
+  "parent": "The Nix recipe builds again. The hash of the vendored archive was stale. packaging#92 is merged.",
+  "text": "oh nice"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 0.00012544404104128322,
+    "followup": 0.9973458457322143,
+    "small": 0.0025287102267444227
+   }
+  },
+  "kind": "f_design",
+  "label": "followup",
+  "parent": "The workspace switcher mockup is done. It shows a row of thumbnails with the window icons on each. The active workspace has an accent border. It is a draft, see the story Shell, Workspaces.",
+  "text": "one column is right"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 7.608247761627765e-06,
+    "followup": 0.0002934922691891495,
+    "small": 0.9996988994830492
+   }
+  },
+  "kind": "s_action",
+  "label": "small",
+  "parent": "",
+  "text": "quick thing, can you bump the pin in lambent"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 7.3328869442348625e-06,
+    "followup": 0.00031925126361350087,
+    "small": 0.9996734158494422
+   }
+  },
+  "kind": "s_status_mention",
+  "label": "small",
+  "parent": "",
+  "text": "<@1400000000000000001> how's it going"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 1.8767914724964707e-06,
+    "followup": 0.00015791770315844698,
+    "small": 0.9998402055053691
+   }
+  },
+  "kind": "s_action",
+  "label": "small",
+  "parent": "",
+  "text": "quick thing, cherry pick the hotplug fix to the release branch..."
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 2.2447443578770363e-06,
+    "followup": 0.00023680957716708853,
+    "small": 0.9997609456784751
+   }
+  },
+  "kind": "s_status",
+  "label": "small",
+  "parent": "",
+  "text": "anything blocked?"
+ },
+ {
+  "answer": {
+   "label": "big",
+   "probabilities": {
+    "big": 0.9999488901571073,
+    "followup": 2.2576602498928134e-05,
+    "small": 2.853324039378109e-05
+   }
+  },
+  "kind": "b",
+  "label": "big",
+  "parent": "",
+  "text": "plan a welcome app for first run: what it shows, how it finds the installed apps, mockups for each page"
+ },
+ {
+  "answer": {
+   "label": "big",
+   "probabilities": {
+    "big": 0.9999769526752148,
+    "followup": 5.946524713501648e-06,
+    "small": 1.7100800071685453e-05
+   }
+  },
+  "kind": "b",
+  "label": "big",
+  "parent": "",
+  "text": "design the lock screen. needs research on the session-lock protocol and a mockup"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 5.5263738347033466e-05,
+    "followup": 0.0012268732766281991,
+    "small": 0.9987178629850247
+   }
+  },
+  "kind": "s_status_reply",
+  "label": "small",
+  "parent": "The pin moved in all three apps. The pull requests are PlasmaZones#240, Afterglow#322 and Lambent#57. All are green and merged.",
+  "text": "wher are we on the docs page"
+ },
+ {
+  "answer": {
+   "label": "big",
+   "probabilities": {
+    "big": 0.9999635213554718,
+    "followup": 1.523071920542035e-05,
+    "small": 2.124792532267738e-05
+   }
+  },
+  "kind": "b_reply",
+  "label": "big",
+  "parent": "The workspace switcher mockup is done. It shows a row of thumbnails with the window icons on each. The active workspace has an accent border. It is a draft, see the story Shell, Workspaces.",
+  "text": "work out how packages for afterglow get discovered, installed, updated and sandboxed. that's a whole design please"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 9.36863947340483e-06,
+    "followup": 0.9997307332586439,
+    "small": 0.00025989810188264706
+   }
+  },
+  "kind": "f_decision",
+  "label": "followup",
+  "parent": "The docs page for shader packs is out of date in 6 places. I can correct only the wrong commands, or rewrite the page to the standard shape. The rewrite is about an hour of work. Which?",
+  "text": "sure take the time"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 6.217291773350539e-06,
+    "followup": 0.9997748266210226,
+    "small": 0.00021895608720411537
+   }
+  },
+  "kind": "f_status",
+  "label": "followup",
+  "parent": "I looked at the three open reports. Two are the same bug (the daemon loses the layout after sleep). The third is a feature request for per-app rules.",
+  "text": "good progress"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 0.0004981283447970608,
+    "followup": 0.694719808540973,
+    "small": 0.30478206311423
+   }
+  },
+  "kind": "s_status_reply",
+  "label": "small",
+  "parent": "Here is the first draft of the lock screen: a clock at the top left, the password field in the center, and the media controls at the bottom. The wallpaper is blurred by 24 px. Screenshots are in the pull request.",
+  "text": "link?"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 4.288067291702881e-05,
+    "followup": 0.9989945466024385,
+    "small": 0.000962572724644503
+   }
+  },
+  "kind": "f_done",
+  "label": "followup",
+  "parent": "The pin moved in all three apps. The pull requests are PlasmaZones#240, Afterglow#322 and Lambent#57. All are green and merged.",
+  "text": "ok The label should be enhancement, not bug"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 1.3729463246832233e-05,
+    "followup": 0.9995941952956312,
+    "small": 0.00039207524112195067
+   }
+  },
+  "kind": "f_decision",
+  "label": "followup",
+  "parent": "The docs page for shader packs is out of date in 6 places. I can correct only the wrong commands, or rewrite the page to the standard shape. The rewrite is about an hour of work. Which?",
+  "text": "ok do it"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 0.00011569054518909446,
+    "followup": 0.995308454387559,
+    "small": 0.0045758550672519455
+   }
+  },
+  "kind": "f_design",
+  "label": "followup",
+  "parent": "Here is the first draft of the lock screen: a clock at the top left, the password field in the center, and the media controls at the bottom. The wallpaper is blurred by 24 px. Screenshots are in the pull request.",
+  "text": "okay Is the drop-down keyboard accessible?"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 1.636923713447379e-05,
+    "followup": 0.9995005323262347,
+    "small": 0.0004830984366308202
+   }
+  },
+  "kind": "f_decision",
+  "label": "followup",
+  "parent": "The docs page for shader packs is out of date in 6 places. I can correct only the wrong commands, or rewrite the page to the standard shape. The rewrite is about an hour of work. Which?",
+  "text": "Option A"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 0.0006954973034486628,
+    "followup": 0.6260348920453105,
+    "small": 0.37326961065124087
+   }
+  },
+  "kind": "s_action_reply",
+  "label": "small",
+  "parent": "The audit found 9 items. 6 are fixed in the same pull request. 3 are judgment calls and I listed them in the pull request body.",
+  "text": "Then tag it"
+ },
+ {
+  "answer": {
+   "label": "big",
+   "probabilities": {
+    "big": 0.999979963503498,
+    "followup": 8.13117087682153e-06,
+    "small": 1.1905325625110724e-05
+   }
+  },
+  "kind": "b",
+  "label": "big",
+  "parent": "",
+  "text": "design how window rules should work: matching, priorities, the settings page. look at what kwin does"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 0.00016744140634085715,
+    "followup": 0.9967878761267833,
+    "small": 0.003044682466875866
+   }
+  },
+  "kind": "f_design",
+  "label": "followup",
+  "parent": "Here is the first draft of the lock screen: a clock at the top left, the password field in the center, and the media controls at the bottom. The wallpaper is blurred by 24 px. Screenshots are in the pull request.",
+  "text": "what hapens when there are no results?"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 2.0363241260214055e-05,
+    "followup": 0.9993338185787735,
+    "small": 0.0006458181799662621
+   }
+  },
+  "kind": "f_decision",
+  "label": "followup",
+  "parent": "I found two ways to store the per-monitor layouts:\n**A.** One JSON file per monitor.\n**B.** One file with a map keyed by the monitor id.\nA is simpler to migrate. B is what the settings store already expects. I suggest B. OK?",
+  "text": "hmm kkeep going"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 9.706932963948723e-06,
+    "followup": 0.9996848686182445,
+    "small": 0.00030542444879155095
+   }
+  },
+  "kind": "f_any",
+  "label": "followup",
+  "parent": "The test `test_layout_roundtrip` fails in 1 of 30 runs. I think it is a real race in the loader, not a flaky test. I want to spend time on the root cause. Go ahead?",
+  "text": "understood"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 3.8283630840294356e-05,
+    "followup": 0.001438233114695834,
+    "small": 0.9985234832544638
+   }
+  },
+  "kind": "s_status_reply",
+  "label": "small",
+  "parent": "The test `test_layout_roundtrip` fails in 1 of 30 runs. I think it is a real race in the loader, not a flaky test. I want to spend time on the root cause. Go ahead?",
+  "text": "what are you working on right now"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 7.587546105055777e-05,
+    "followup": 0.9916941980369494,
+    "small": 0.008229926502000039
+   }
+  },
+  "kind": "f_decision",
+  "label": "followup",
+  "parent": "I found two ways to store the per-monitor layouts:\n**A.** One JSON file per monitor.\n**B.** One file with a map keyed by the monitor id.\nA is simpler to migrate. B is what the settings store already expects. I suggest B. OK?",
+  "text": "wait, how long would B take?"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 4.573915884579579e-06,
+    "followup": 0.9998703097677217,
+    "small": 0.0001251163163937548
+   }
+  },
+  "kind": "f_any",
+  "label": "followup",
+  "parent": "The pin moved in all three apps. The pull requests are PlasmaZones#240, Afterglow#322 and Lambent#57. All are green and merged.",
+  "text": "ah I see"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 0.0001393091916848614,
+    "followup": 0.9966788993689615,
+    "small": 0.0031817914393536136
+   }
+  },
+  "kind": "f_done",
+  "label": "followup",
+  "parent": "I rebased the branch onto main and pushed it. The conflict was in `CMakePresets.json` only. CI runs now.",
+  "text": "does that include the nix recipe?"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 3.5151138070311345e-05,
+    "followup": 0.0006874705307514006,
+    "small": 0.9992773783311782
+   }
+  },
+  "kind": "s_status_mention",
+  "label": "small",
+  "parent": "",
+  "text": "<@1400000000000000001> where did we leave the shader cache thing"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 6.713350022330146e-06,
+    "followup": 0.9997871541027556,
+    "small": 0.00020613254722203248
+   }
+  },
+  "kind": "f_any",
+  "label": "followup",
+  "parent": "The Nix recipe builds again. The hash of the vendored archive was stale. packaging#92 is merged.",
+  "text": "K"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 5.761323127151864e-05,
+    "followup": 0.9974496421447733,
+    "small": 0.0024927446239552714
+   }
+  },
+  "kind": "f_noparent",
+  "label": "followup",
+  "parent": "",
+  "text": "fwiw the old behaivour was worse"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 1.0005513327954215e-05,
+    "followup": 0.00029487611256511295,
+    "small": 0.9996951183741069
+   }
+  },
+  "kind": "s_action_mention",
+  "label": "small",
+  "parent": "",
+  "text": "<@1400000000000000001> quick one: the desktop file has the wrong icon name"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 7.941212465505916e-05,
+    "followup": 0.0029227605486762793,
+    "small": 0.9969978273266686
+   }
+  },
+  "kind": "s_action_reply",
+  "label": "small",
+  "parent": "The pin moved in all three apps. The pull requests are PlasmaZones#240, Afterglow#322 and Lambent#57. All are green and merged.",
+  "text": "ok now cherry-pick it to v1.2"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 4.750438773745627e-05,
+    "followup": 0.0018996736786165824,
+    "small": 0.998052821933646
+   }
+  },
+  "kind": "s_status_reply",
+  "label": "small",
+  "parent": "The test `test_layout_roundtrip` fails in 1 of 30 runs. I think it is a real race in the loader, not a flaky test. I want to spend time on the root cause. Go ahead?",
+  "text": "what's the state of the lambent work"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 5.210975066569871e-05,
+    "followup": 0.9986327508381364,
+    "small": 0.0013151394111978257
+   }
+  },
+  "kind": "f_noparent",
+  "label": "followup",
+  "parent": "",
+  "text": "I guess that depends on what KWin does"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 1.9036747807903507e-05,
+    "followup": 0.00041814319678332477,
+    "small": 0.9995628200554088
+   }
+  },
+  "kind": "s_status_mention",
+  "label": "small",
+  "parent": "",
+  "text": "<@1400000000000000001> whta are you working on right now"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 9.141371428649347e-06,
+    "followup": 0.00034464664159204267,
+    "small": 0.9996462119869793
+   }
+  },
+  "kind": "s_status_mention",
+  "label": "small",
+  "parent": "",
+  "text": "ok <@1400000000000000001> anything blocked?"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 1.08071008221423e-05,
+    "followup": 0.9996869429641851,
+    "small": 0.00030224993499271074
+   }
+  },
+  "kind": "f_decision",
+  "label": "followup",
+  "parent": "The test `test_layout_roundtrip` fails in 1 of 30 runs. I think it is a real race in the loader, not a flaky test. I want to spend time on the root cause. Go ahead?",
+  "text": "whatever you recommend"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 4.524522234564059e-06,
+    "followup": 0.999848835856322,
+    "small": 0.0001466396214434483
+   }
+  },
+  "kind": "f_any",
+  "label": "followup",
+  "parent": "The Nix recipe builds again. The hash of the vendored archive was stale. packaging#92 is merged.",
+  "text": "as expected"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 2.3692445287752346e-05,
+    "followup": 0.9992835412810235,
+    "small": 0.00069276627368877
+   }
+  },
+  "kind": "f_status",
+  "label": "followup",
+  "parent": "The audit found 9 items. 6 are fixed in the same pull request. 3 are judgment calls and I listed them in the pull request body.",
+  "text": "oh annd 6 MB is fine"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 0.00010288361200699098,
+    "followup": 0.9978898713064563,
+    "small": 0.00200724508153666
+   }
+  },
+  "kind": "f_status",
+  "label": "followup",
+  "parent": "The audit found 9 items. 6 are fixed in the same pull request. 3 are judgment calls and I listed them in the pull request body.",
+  "text": "so two are really one bug"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 1.26216275026356e-05,
+    "followup": 0.9995857329434096,
+    "small": 0.00040164542908780924
+   }
+  },
+  "kind": "f_any",
+  "label": "followup",
+  "parent": "Here is the first draft of the lock screen: a clock at the top left, the password field in the center, and the media controls at the bottom. The wallpaper is blurred by 24 px. Screenshots are in the pull request.",
+  "text": "k"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 0.0002144001296428299,
+    "followup": 0.004149821040659654,
+    "small": 0.9956357788296974
+   }
+  },
+  "kind": "s_action_reply",
+  "label": "small",
+  "parent": "The audit found 9 items. 6 are fixed in the same pull request. 3 are judgment calls and I listed them in the pull request body.",
+  "text": "pls rebase #244"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 4.148212248722088e-05,
+    "followup": 0.9989154500155912,
+    "small": 0.0010430678619216033
+   }
+  },
+  "kind": "f_comment",
+  "label": "followup",
+  "parent": "Here is the first draft of the lock screen: a clock at the top left, the password field in the center, and the media controls at the bottom. The wallpaper is blurred by 24 px. Screenshots are in the pull request.",
+  "text": "I guess that depends on what KWin does"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 0.0001968444410166558,
+    "followup": 0.002280268160532439,
+    "small": 0.997522887398451
+   }
+  },
+  "kind": "s_action",
+  "label": "small",
+  "parent": "",
+  "text": "then tag it"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 0.00012227786024042147,
+    "followup": 0.0015321152789402736,
+    "small": 0.9983456068608194
+   }
+  },
+  "kind": "s_action_reply",
+  "label": "small",
+  "parent": "The audit found 9 items. 6 are fixed in the same pull request. 3 are judgment calls and I listed them in the pull request body.",
+  "text": "can you bump the pin in lambent"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 7.957993799876425e-05,
+    "followup": 0.9951184777719864,
+    "small": 0.00480194229001491
+   }
+  },
+  "kind": "f_status",
+  "label": "followup",
+  "parent": "The audit found 9 items. 6 are fixed in the same pull request. 3 are judgment calls and I listed them in the pull request body.",
+  "text": "that's the runner aagain"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 6.302055798716646e-06,
+    "followup": 0.9998032304638864,
+    "small": 0.00019046748031479859
+   }
+  },
+  "kind": "f_any",
+  "label": "followup",
+  "parent": "I looked at the three open reports. Two are the same bug (the daemon loses the layout after sleep). The third is a feature request for per-app rules.",
+  "text": "good"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 7.138624811245189e-06,
+    "followup": 0.9997983200834915,
+    "small": 0.00019454129169728908
+   }
+  },
+  "kind": "f_any",
+  "label": "followup",
+  "parent": "I looked at the three open reports. Two are the same bug (the daemon loses the layout after sleep). The third is a feature request for per-app rules.",
+  "text": "ohh nice"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 4.51906461754276e-06,
+    "followup": 0.9998662758388123,
+    "small": 0.00012920509657013432
+   }
+  },
+  "kind": "f_any",
+  "label": "followup",
+  "parent": "The Nix recipe builds again. The hash of the vendored archive was stale. packaging#92 is merged.",
+  "text": "hmm fine by me"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 0.00014913982442695377,
+    "followup": 0.726773323208219,
+    "small": 0.27307753696735404
+   }
+  },
+  "kind": "s_status_reply",
+  "label": "small",
+  "parent": "The Nix recipe builds again. The hash of the vendored archive was stale. packaging#92 is merged.",
+  "text": "which PR is that?"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 9.004173622798667e-05,
+    "followup": 0.9981381533308351,
+    "small": 0.0017718049329369205
+   }
+  },
+  "kind": "f_done",
+  "label": "followup",
+  "parent": "The pin moved in all three apps. The pull requests are PlasmaZones#240, Afterglow#322 and Lambent#57. All are green and merged.",
+  "text": "also that didn't fix it"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 9.307031597074792e-06,
+    "followup": 0.00038960067799240564,
+    "small": 0.9996010922904105
+   }
+  },
+  "kind": "s_status_mention",
+  "label": "small",
+  "parent": "",
+  "text": "<@1400000000000000001> how is it going"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 1.316162069282402e-05,
+    "followup": 0.0005059668627174812,
+    "small": 0.9994808715165897
+   }
+  },
+  "kind": "s_action",
+  "label": "small",
+  "parent": "",
+  "text": "run the asan build for taht"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 3.0147861221549446e-05,
+    "followup": 0.9981334880346204,
+    "small": 0.0018363641041581253
+   }
+  },
+  "kind": "f_design",
+  "label": "followup",
+  "parent": "The workspace switcher mockup is done. It shows a row of thumbnails with the window icons on each. The active workspace has an accent border. It is a draft, see the story Shell, Workspaces.",
+  "text": "Good, take it out of draft"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 7.099509539950392e-05,
+    "followup": 0.9960199876622015,
+    "small": 0.003909017242399008
+   }
+  },
+  "kind": "s_action_reply",
+  "label": "small",
+  "parent": "The workspace switcher mockup is done. It shows a row of thumbnails with the window icons on each. The active workspace has an accent border. It is a draft, see the story Shell, Workspaces.",
+  "text": "take it oout of draft and merge when green"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 1.590136198273288e-06,
+    "followup": 0.0001017422255013349,
+    "small": 0.9998966676383004
+   }
+  },
+  "kind": "s_status",
+  "label": "small",
+  "parent": "",
+  "text": "any progress on the packaging run"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 2.1992435679963764e-05,
+    "followup": 0.0007410702968833093,
+    "small": 0.9992369372674367
+   }
+  },
+  "kind": "s_status_mention",
+  "label": "small",
+  "parent": "",
+  "text": "<@1400000000000000001> which PR is that?"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 7.617438079487219e-06,
+    "followup": 0.9997077209476232,
+    "small": 0.00028466161429736316
+   }
+  },
+  "kind": "f_any",
+  "label": "followup",
+  "parent": "The pin moved in all three apps. The pull requests are PlasmaZones#240, Afterglow#322 and Lambent#57. All are green and merged.",
+  "text": "oh that explains it"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 3.6954815754971784e-05,
+    "followup": 0.9987890557773628,
+    "small": 0.0011739894068822922
+   }
+  },
+  "kind": "f_status",
+  "label": "followup",
+  "parent": "I looked at the three open reports. Two are the same bug (the daemon loses the layout after sleep). The third is a feature request for per-app rules.",
+  "text": "that's less than I expected"
+ },
+ {
+  "answer": {
+   "label": "big",
+   "probabilities": {
+    "big": 0.9999314514845306,
+    "followup": 2.631303765514417e-05,
+    "small": 4.223547781431635e-05
+   }
+  },
+  "kind": "b_reply",
+  "label": "big",
+  "parent": "The workspace switcher mockup is done. It shows a row of thumbnails with the window icons on each. The active workspace has an accent border. It is a draft, see the story Shell, Workspaces.",
+  "text": "also I want the editor to support nested zones. that's a big change to the model, so start with a design doc ok?"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 4.7067960776786724e-05,
+    "followup": 0.0018254817419253078,
+    "small": 0.9981274502972979
+   }
+  },
+  "kind": "s_status_reply",
+  "label": "small",
+  "parent": "The audit found 9 items. 6 are fixed in the same pull request. 3 are judgment calls and I listed them in the pull request body.",
+  "text": "How long until it's merged"
+ },
+ {
+  "answer": {
+   "label": "big",
+   "probabilities": {
+    "big": 0.9999471029676811,
+    "followup": 2.0202167242784197e-05,
+    "small": 3.2694865076118076e-05
+   }
+  },
+  "kind": "b_reply",
+  "label": "big",
+  "parent": "Here is the first draft of the lock screen: a clock at the top left, the password field in the center, and the media controls at the bottom. The wallpaper is blurred by 24 px. Screenshots are in the pull request.",
+  "text": "quick thing, new feature for afterglow: split panes with layouts you can save. design the model and the keybindings"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 0.0007953550038316623,
+    "followup": 0.48604234143954506,
+    "small": 0.5131623035566233
+   }
+  },
+  "kind": "f_done",
+  "label": "followup",
+  "parent": "The Nix recipe builds again. The hash of the vendored archive was stale. packaging#92 is merged.",
+  "text": "and which pull request was the second fix in?"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 7.841080679258288e-06,
+    "followup": 0.00035974123684582497,
+    "small": 0.9996324176824749
+   }
+  },
+  "kind": "s_action",
+  "label": "small",
+  "parent": "",
+  "text": "ok now cherry-pick it to v1.2"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 7.630866019562465e-06,
+    "followup": 0.0002588135837076568,
+    "small": 0.9997335555502728
+   }
+  },
+  "kind": "s_action_mention",
+  "label": "small",
+  "parent": "",
+  "text": "<@1400000000000000001> CI is red in components, take a look"
+ },
+ {
+  "answer": {
+   "label": "big",
+   "probabilities": {
+    "big": 0.9999796280116118,
+    "followup": 6.938951956615277e-06,
+    "small": 1.3433036431595474e-05
+   }
+  },
+  "kind": "b",
+  "label": "big",
+  "parent": "",
+  "text": "investigate moving the daemon from D-Bus to a socket protocol and propose a design with the tradeoffs thanks"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 9.07484238492729e-06,
+    "followup": 0.9997217012109951,
+    "small": 0.00026922394661998126
+   }
+  },
+  "kind": "f_any",
+  "label": "followup",
+  "parent": "The docs page for shader packs is out of date in 6 places. I can correct only the wrong commands, or rewrite the page to the standard shape. The rewrite is about an hour of work. Which?",
+  "text": "ok good to know"
+ },
+ {
+  "answer": {
+   "label": "big",
+   "probabilities": {
+    "big": 0.9999576410695937,
+    "followup": 1.888756383788484e-05,
+    "small": 2.3471366568491777e-05
+   }
+  },
+  "kind": "b_mention",
+  "label": "big",
+  "parent": "",
+  "text": "<@1400000000000000001> new project: a clipboard manager for the shell with history, search and images. research and design first thanks"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 8.118444605776433e-05,
+    "followup": 0.002023655514165318,
+    "small": 0.997895160039777
+   }
+  },
+  "kind": "s_action",
+  "label": "small",
+  "parent": "",
+  "text": "take it out of draft and merge when green"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 2.0655648364757328e-05,
+    "followup": 0.999398553201053,
+    "small": 0.0005807911505823379
+   }
+  },
+  "kind": "f_decision",
+  "label": "followup",
+  "parent": "The docs page for shader packs is out of date in 6 places. I can correct only the wrong commands, or rewrite the page to the standard shape. The rewrite is about an hour of work. Which?",
+  "text": "Not now"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 2.250212068042844e-05,
+    "followup": 0.0008869402934419219,
+    "small": 0.9990905575858777
+   }
+  },
+  "kind": "s_action_reply",
+  "label": "small",
+  "parent": "The workspace switcher mockup is done. It shows a row of thumbnails with the window icons on each. The active workspace has an accent border. It is a draft, see the story Shell, Workspaces.",
+  "text": "CI is red in components, take a look"
+ },
+ {
+  "answer": {
+   "label": "big",
+   "probabilities": {
+    "big": 0.9999550550804572,
+    "followup": 1.2950241096638466e-05,
+    "small": 3.1994678446055004e-05
+   }
+  },
+  "kind": "b_reply",
+  "label": "big",
+  "parent": "The docs page for shader packs is out of date in 6 places. I can correct only the wrong commands, or rewrite the page to the standard shape. The rewrite is about an hour of work. Which?",
+  "text": "Design the lock screen. needs research on the session-lock protocol and a mockup"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 1.2019380507832534e-05,
+    "followup": 0.00037953246774144597,
+    "small": 0.9996084481517508
+   }
+  },
+  "kind": "s_status_mention",
+  "label": "small",
+  "parent": "",
+  "text": "<@1400000000000000001> what's the state of the lambent work"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 3.115414497561473e-05,
+    "followup": 0.0003414171993300404,
+    "small": 0.9996274286556944
+   }
+  },
+  "kind": "s_action",
+  "label": "small",
+  "parent": "",
+  "text": "clean up the worktrees of the merged set pls"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 1.4746188779449537e-05,
+    "followup": 0.0003792507320084527,
+    "small": 0.9996060030792121
+   }
+  },
+  "kind": "s_action",
+  "label": "small",
+  "parent": "",
+  "text": "review Afterglow#330"
+ },
+ {
+  "answer": {
+   "label": "big",
+   "probabilities": {
+    "big": 0.9999813357782745,
+    "followup": 7.41399482620093e-06,
+    "small": 1.1250226899228599e-05
+   }
+  },
+  "kind": "b",
+  "label": "big",
+  "parent": "",
+  "text": "I want the editor to support nested zones. that's a big change to the model, so start with a design doc when you can"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 5.7304128823046415e-06,
+    "followup": 0.9998264071080364,
+    "small": 0.00016786247908134796
+   }
+  },
+  "kind": "f_decision",
+  "label": "followup",
+  "parent": "I found two ways to store the per-monitor layouts:\n**A.** One JSON file per monitor.\n**B.** One file with a map keyed by the monitor id.\nA is simpler to migrate. B is what the settings store already expects. I suggest B. OK?",
+  "text": "sounds right, do B"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 1.9177115679351172e-05,
+    "followup": 0.9993331756211092,
+    "small": 0.0006476472632114008
+   }
+  },
+  "kind": "f_any",
+  "label": "followup",
+  "parent": "The workspace switcher mockup is done. It shows a row of thumbnails with the window icons on each. The active workspace has an accent border. It is a draft, see the story Shell, Workspaces.",
+  "text": "Oh that explains it"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 1.9150399344065484e-05,
+    "followup": 0.0002487813790282641,
+    "small": 0.9997320682216277
+   }
+  },
+  "kind": "s_action",
+  "label": "small",
+  "parent": "",
+  "text": "Write the release notes for 0.5.2"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 2.4188687023970472e-05,
+    "followup": 0.9992919899608107,
+    "small": 0.0006838213521654303
+   }
+  },
+  "kind": "f_design",
+  "label": "followup",
+  "parent": "The workspace switcher mockup is done. It shows a row of thumbnails with the window icons on each. The active workspace has an accent border. It is a draft, see the story Shell, Workspaces.",
+  "text": "the old one was better honestly"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 0.0001289221532890002,
+    "followup": 0.9972633589293373,
+    "small": 0.0026077189173737353
+   }
+  },
+  "kind": "f_design",
+  "label": "followup",
+  "parent": "Here is the first draft of the lock screen: a clock at the top left, the password field in the center, and the media controls at the bottom. The wallpaper is blurred by 24 px. Screenshots are in the pull request.",
+  "text": "Use the accent color for the count"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 0.001097987147154748,
+    "followup": 0.04611304545255885,
+    "small": 0.9527889674002864
+   }
+  },
+  "kind": "s_action_reply",
+  "label": "small",
+  "parent": "Here is the first draft of the lock screen: a clock at the top left, the password field in the center, and the media controls at the bottom. The wallpaper is blurred by 24 px. Screenshots are in the pull request.",
+  "text": "Also fix it on the release branch"
+ },
+ {
+  "answer": {
+   "label": "big",
+   "probabilities": {
+    "big": 0.9999618493193122,
+    "followup": 1.3232578862419542e-05,
+    "small": 2.4918101825394566e-05
+   }
+  },
+  "kind": "b_mention",
+  "label": "big",
+  "parent": "",
+  "text": "<@1400000000000000001> design the lock screen. needs research on the session-lock protocol and a mockup"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 3.0620847413429665e-05,
+    "followup": 0.006841165629898642,
+    "small": 0.9931282135226879
+   }
+  },
+  "kind": "s_status_reply",
+  "label": "small",
+  "parent": "The Nix recipe builds again. The hash of the vendored archive was stale. packaging#92 is merged.",
+  "text": "stil working on it?"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 0.0010515118596837584,
+    "followup": 0.566748349258325,
+    "small": 0.43220013888199127
+   }
+  },
+  "kind": "s_status_reply",
+  "label": "small",
+  "parent": "The workspace switcher mockup is done. It shows a row of thumbnails with the window icons on each. The active workspace has an accent border. It is a draft, see the story Shell, Workspaces.",
+  "text": "Where di we leave the shader cache thing"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 9.78773586576006e-06,
+    "followup": 0.00019491736530480593,
+    "small": 0.9997952948988295
+   }
+  },
+  "kind": "s_action_reply",
+  "label": "small",
+  "parent": "I found two ways to store the per-monitor layouts:\n**A.** One JSON file per monitor.\n**B.** One file with a map keyed by the monitor id.\nA is simpler to migrate. B is what the settings store already expects. I suggest B. OK?",
+  "text": "cherry pick the hotplug fix to the release branch"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 1.0809172472738695e-05,
+    "followup": 0.999748381350487,
+    "small": 0.00024080947704019397
+   }
+  },
+  "kind": "f_any",
+  "label": "followup",
+  "parent": "I found two ways to store the per-monitor layouts:\n**A.** One JSON file per monitor.\n**B.** One file with a map keyed by the monitor id.\nA is simpler to migrate. B is what the settings store already expects. I suggest B. OK?",
+  "text": "Ah I see"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 0.001076882433393147,
+    "followup": 0.011075018101548956,
+    "small": 0.9878480994650579
+   }
+  },
+  "kind": "s_action_reply",
+  "label": "small",
+  "parent": "I rebased the branch onto main and pushed it. The conflict was in `CMakePresets.json` only. CI runs now.",
+  "text": "Meerge the docs PR"
+ },
+ {
+  "answer": {
+   "label": "big",
+   "probabilities": {
+    "big": 0.9999659026204074,
+    "followup": 1.3010679378354462e-05,
+    "small": 2.1086700214175228e-05
+   }
+  },
+  "kind": "b_mention",
+  "label": "big",
+  "parent": "",
+  "text": "<@1400000000000000001> new feature for afterglow: split panes with layouts you can save. design the model and the keybindings"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 0.00010717669372068421,
+    "followup": 0.9969902451965684,
+    "small": 0.0029025781097108826
+   }
+  },
+  "kind": "f_noparent",
+  "label": "followup",
+  "parent": "",
+  "text": "that won't work on x11 anyway"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 0.0002637653394607343,
+    "followup": 0.004061172244895149,
+    "small": 0.9956750624156441
+   }
+  },
+  "kind": "s_action",
+  "label": "small",
+  "parent": "",
+  "text": "also fix it on the release branch"
+ },
+ {
+  "answer": {
+   "label": "big",
+   "probabilities": {
+    "big": 0.9999567591502565,
+    "followup": 1.797983331153999e-05,
+    "small": 2.5261016432000706e-05
+   }
+  },
+  "kind": "b_reply",
+  "label": "big",
+  "parent": "The workspace switcher mockup is done. It shows a row of thumbnails with the window icons on each. The active workspace has an accent border. It is a draft, see the story Shell, Workspaces.",
+  "text": "Design how window rules should work: matching, priorities, the settings page. look at what kwin does"
+ },
+ {
+  "answer": {
+   "label": "big",
+   "probabilities": {
+    "big": 0.9999834642148185,
+    "followup": 6.715523976357779e-06,
+    "small": 9.820261205093312e-06
+   }
+  },
+  "kind": "b",
+  "label": "big",
+  "parent": "",
+  "text": "Could we support layouts per activity and per virtual desktop? needs a design for the model first, it affects the engine and both apps"
+ },
+ {
+  "answer": {
+   "label": "big",
+   "probabilities": {
+    "big": 0.9999689583708162,
+    "followup": 1.432046633081619e-05,
+    "small": 1.6721162852954576e-05
+   }
+  },
+  "kind": "b",
+  "label": "big",
+  "parent": "",
+  "text": "architect a settings sync between machines. what gets synced, where it lives, conflicts"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 1.5881792881357083e-05,
+    "followup": 0.00037163702716486624,
+    "small": 0.9996124811799538
+   }
+  },
+  "kind": "s_status_mention",
+  "label": "small",
+  "parent": "",
+  "text": "<@1400000000000000001> how long until it's merged"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 4.161328236282868e-05,
+    "followup": 0.9990336501720043,
+    "small": 0.0009247365456329651
+   }
+  },
+  "kind": "f_decision",
+  "label": "followup",
+  "parent": "I found two ways to store the per-monitor layouts:\n**A.** One JSON file per monitor.\n**B.** One file with a map keyed by the monitor id.\nA is simpler to migrate. B is what the settings store already expects. I suggest B. OK?",
+  "text": "so No keep it as is"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 5.092201058487616e-06,
+    "followup": 0.99987114854019,
+    "small": 0.00012375925875148075
+   }
+  },
+  "kind": "f_decision",
+  "label": "followup",
+  "parent": "I found two ways to store the per-monitor layouts:\n**A.** One JSON file per monitor.\n**B.** One file with a map keyed by the monitor id.\nA is simpler to migrate. B is what the settings store already expects. I suggest B. OK?",
+  "text": "wait, yes that's acceptable"
+ },
+ {
+  "answer": {
+   "label": "big",
+   "probabilities": {
+    "big": 0.9999429361208464,
+    "followup": 2.2836222990186825e-05,
+    "small": 3.42276561634215e-05
+   }
+  },
+  "kind": "b_reply",
+  "label": "big",
+  "parent": "The test `test_layout_roundtrip` fails in 1 of 30 runs. I think it is a real race in the loader, not a flaky test. I want to spend time on the root cause. Go ahead?",
+  "text": "Could we support layouts per activity and per virtual desktop? needs a design for the model first, it affects the engine and both apps"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 0.00012818947959700712,
+    "followup": 0.0024177432965487083,
+    "small": 0.9974540672238543
+   }
+  },
+  "kind": "s_action_reply",
+  "label": "small",
+  "parent": "I rebased the branch onto main and pushed it. The conflict was in `CMakePresets.json` only. CI runs now.",
+  "text": "Review Afterglow#330"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 3.7098905288616155e-05,
+    "followup": 0.001795433083033842,
+    "small": 0.9981674680116775
+   }
+  },
+  "kind": "s_status_reply",
+  "label": "small",
+  "parent": "The pin moved in all three apps. The pull requests are PlasmaZones#240, Afterglow#322 and Lambent#57. All are green and merged.",
+  "text": "what is the state of the release notes?"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 0.0001247998694763102,
+    "followup": 0.99702978496664,
+    "small": 0.0028454151638837165
+   }
+  },
+  "kind": "f_done",
+  "label": "followup",
+  "parent": "The pin moved in all three apps. The pull requests are PlasmaZones#240, Afterglow#322 and Lambent#57. All are green and merged.",
+  "text": "still happesn for me"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 2.994074735045731e-06,
+    "followup": 0.9999276178514998,
+    "small": 6.938807376519306e-05
+   }
+  },
+  "kind": "f_any",
+  "label": "followup",
+  "parent": "I found two ways to store the per-monitor layouts:\n**A.** One JSON file per monitor.\n**B.** One file with a map keyed by the monitor id.\nA is simpler to migrate. B is what the settings store already expects. I suggest B. OK?",
+  "text": "yep"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 7.027635617825672e-05,
+    "followup": 0.998306815233813,
+    "small": 0.00162290841000867
+   }
+  },
+  "kind": "f_decision",
+  "label": "followup",
+  "parent": "I found two ways to store the per-monitor layouts:\n**A.** One JSON file per monitor.\n**B.** One file with a map keyed by the monitor id.\nA is simpler to migrate. B is what the settings store already expects. I suggest B. OK?",
+  "text": "would that break existing configs?"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 4.020661464654509e-06,
+    "followup": 0.9998668766116572,
+    "small": 0.00012910272687817578
+   }
+  },
+  "kind": "f_any",
+  "label": "followup",
+  "parent": "The pin moved in all three apps. The pull requests are PlasmaZones#240, Afterglow#322 and Lambent#57. All are green and merged.",
+  "text": "and ok good to know"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 2.124646941362109e-05,
+    "followup": 0.9994315588907134,
+    "small": 0.0005471946398729362
+   }
+  },
+  "kind": "f_design",
+  "label": "followup",
+  "parent": "The workspace switcher mockup is done. It shows a row of thumbnails with the window icons on each. The active workspace has an accent border. It is a draft, see the story Shell, Workspaces.",
+  "text": "yes ship this one"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 0.00015476361232264396,
+    "followup": 0.5132821601651599,
+    "small": 0.4865630762225174
+   }
+  },
+  "kind": "f_status",
+  "label": "followup",
+  "parent": "I looked at the three open reports. Two are the same bug (the daemon loses the layout after sleep). The third is a feature request for per-app rules.",
+  "text": "ok so nothing is released yet"
+ },
+ {
+  "answer": {
+   "label": "small",
+   "probabilities": {
+    "big": 0.0005459133056115307,
+    "followup": 0.008242821163798934,
+    "small": 0.9912112655305896
+   }
+  },
+  "kind": "s_action_reply",
+  "label": "small",
+  "parent": "The pin moved in all three apps. The pull requests are PlasmaZones#240, Afterglow#322 and Lambent#57. All are green and merged.",
+  "text": "clean up the wrktrees of the merged set"
+ },
+ {
+  "answer": {
+   "label": "followup",
+   "probabilities": {
+    "big": 3.523054536949874e-05,
+    "followup": 0.9990277006311797,
+    "small": 0.0009370688234507672
+   }
+  },
+  "kind": "f_noparent",
+  "label": "followup",
+  "parent": "",
+  "text": "Yes exactly that"
+ }
+]

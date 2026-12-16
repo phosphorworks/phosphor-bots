@@ -424,6 +424,13 @@ Task TaskList::add(const NewTask& task)
     if (!validSize(task.size))
         throw TaskError(std::format("\"{}\" is not big or small", task.size));
     Transaction transaction(*this);
+    // One task for one message: a repeat of the same source and origin (after a crash) changes nothing.
+    if (task.once && !task.source.empty() && !task.origin.empty()) {
+        Statement same(*this, "SELECT id FROM tasks WHERE source = ? AND origin = ? ORDER BY id LIMIT 1");
+        same.bind(task.source).bind(task.origin);
+        if (same.step())
+            return require(same.number(0));
+    }
     Statement(*this,
               "INSERT INTO tasks (request, directory, bot, size, route_step, route_probability, source, origin, "
               "verify, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
@@ -490,6 +497,7 @@ bool TaskList::claim(std::int64_t id, const std::string& bot, const std::string&
             .bind(id)
             .run();
     if (changed == 1) {
+        closeWaitNotices(id);
         log(id, bot, "claimed", account);
         transaction.commit();
         return true;
@@ -566,9 +574,65 @@ Task TaskList::finish(std::int64_t id, const std::string& bot, const std::string
         .bind(id)
         .bind(bot)
         .run();
+    closeWaitNotices(id);
     log(id, bot, result, "");
     transaction.commit();
     return require(id);
+}
+
+Task TaskList::handOff(std::int64_t id, const std::string& bot, const std::string& directory, const std::string& size)
+{
+    if (bot.empty())
+        throw TaskError("a hand-off needs a bot");
+    Transaction transaction(*this);
+    const Task before = require(id);
+    if (before.state == "open" && before.bot == bot && before.directory == directory)
+        return before;
+    if (before.state != "open")
+        throw TaskError(std::format("{} is {}", before.name(), before.state));
+    if (!before.bot.empty())
+        throw TaskError(std::format("{} is for {}", before.name(), before.bot));
+    if (before.size != size)
+        throw TaskError(std::format("{} is {} now", before.name(), before.size.empty() ? "of no size" : before.size));
+    // The bot took or got another task since the router looked.
+    Statement other(*this, "SELECT id FROM tasks WHERE bot = ? AND id <> ? AND state NOT IN ('done', 'failed')");
+    other.bind(bot).bind(id);
+    if (other.step())
+        throw TaskError(std::format("{} has T-{}", bot, other.number(0)));
+    Statement(*this,
+              "UPDATE tasks SET bot = ?, directory = ?, reason = '', updated = ? WHERE id = ? AND "
+              "state = 'open' AND bot = ''")
+        .bind(bot)
+        .bind(directory)
+        .bind(now())
+        .bind(id)
+        .run();
+    closeWaitNotices(id);
+    log(id, bot, "handed", directory);
+    transaction.commit();
+    return require(id);
+}
+
+bool TaskList::takeBack(std::int64_t id, const std::string& bot, const std::string& reason)
+{
+    Transaction transaction(*this);
+    const int changed = Statement(*this,
+                                  "UPDATE tasks SET bot = '', reason = ?, updated = ? WHERE id = ? AND "
+                                  "state = 'open' AND bot = ? AND bot <> ''")
+                            .bind(reason)
+                            .bind(now())
+                            .bind(id)
+                            .bind(bot)
+                            .run();
+    if (changed == 1)
+        log(id, bot, "taken back", reason);
+    transaction.commit();
+    return changed == 1;
+}
+
+void TaskList::closeWaitNotices(std::int64_t id)
+{
+    Statement(*this, "UPDATE notices SET closed = 1 WHERE task = ? AND key <> '' AND closed = 0").bind(id).run();
 }
 
 void TaskList::setReason(std::int64_t id, const std::string& reason)
@@ -613,7 +677,9 @@ Task TaskList::give(std::int64_t id, const std::string& bot)
     const Task before = require(id);
     if (!before.active())
         throw TaskError(std::format("{} is {}", before.name(), before.state));
-    if (before.bot == bot)
+    // A repeat changes nothing. An open task that the router handed to this bot is not yet the owner's choice:
+    // the give is written, so that the router does not take the task back.
+    if (before.bot == bot && (before.state != "open" || before.routeStep == "owner"))
         return before;
     Statement(*this,
               "UPDATE tasks SET state = 'open', bot = ?, account = '', reason = '', route_step = 'owner', "
@@ -622,6 +688,7 @@ Task TaskList::give(std::int64_t id, const std::string& bot)
         .bind(now())
         .bind(id)
         .run();
+    closeWaitNotices(id);
     log(id, bot, "given", before.bot);
     transaction.commit();
     return require(id);
@@ -640,6 +707,7 @@ Task TaskList::cancel(std::int64_t id)
         .bind(now())
         .bind(id)
         .run();
+    closeWaitNotices(id);
     log(id, before.bot, "canceled", "");
     transaction.commit();
     return require(id);
@@ -959,13 +1027,35 @@ std::string TaskList::setting(const std::string& key)
     throw TaskError(std::format("\"{}\" is no setting of the task list", key));
 }
 
+namespace {
+
+/// @p value as the percentage of usage-stop: a whole number from 0 to 100.
+std::optional<int> usageStopOf(const std::string& value)
+{
+    int number = -1;
+    const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), number);
+    if (error != std::errc() || end != value.data() + value.size() || number < 0 || number > 100)
+        return std::nullopt;
+    return number;
+}
+
+} // namespace
+
+int TaskList::usageStop()
+{
+    if (const auto stored = usageStopOf(setting("usage-stop")))
+        return *stored;
+    for (const auto& known : listSettings())
+        if (known.key == "usage-stop")
+            return usageStopOf(known.fallback).value_or(100);
+    return 100;
+}
+
 void TaskList::setSetting(const std::string& key, const std::string& value)
 {
     setting(key); // refuses a key it does not know
     if (key == "usage-stop") {
-        int number = -1;
-        const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), number);
-        if (error != std::errc() || end != value.data() + value.size() || number < 0 || number > 100)
+        if (!usageStopOf(value))
             throw TaskError("usage-stop is a whole number from 0 to 100");
     } else if (key == "slot-ask" && value != "on" && value != "off") {
         throw TaskError("slot-ask is on or off");

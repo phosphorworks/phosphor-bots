@@ -129,6 +129,9 @@ struct NewTask
     std::string source;
     std::string origin;
     bool verify = false;
+    /// One task for this source and origin: when a task has both already, the call opens nothing and gives
+    /// that task. For the router, which can get one message a second time after a crash.
+    bool once = false;
 };
 
 /// What task_update changes. An empty field stays as it is.
@@ -171,6 +174,8 @@ public:
     TaskList(const TaskList&) = delete;
     TaskList& operator=(const TaskList&) = delete;
 
+    /// Opens a task. With NewTask::once, a source and an origin that a task has already open nothing, and the
+    /// call gives the task that there is.
     Task add(const NewTask& task);
     std::optional<Task> get(std::int64_t id);
     /// "all", "active" (not done and not failed) or "today" (done or failed since @p dayStart).
@@ -183,6 +188,14 @@ public:
     Task update(std::int64_t id, const std::string& bot, const TaskChange& change);
     /// Ends the task as done or failed. A repeat with the same result changes nothing.
     Task finish(std::int64_t id, const std::string& bot, const std::string& result, const std::string& reason = {});
+    /// The hand-off of the router: an open task that has no bot is for @p bot, in @p directory, and its
+    /// reason goes. What decided its route stays. A repeat changes nothing. Throws TaskError when the task is
+    /// not open, is for another bot, or no longer has the size @p size (the owner routed it since), and when
+    /// another task that is not ended is for @p bot.
+    Task handOff(std::int64_t id, const std::string& bot, const std::string& directory, const std::string& size);
+    /// Undoes a hand-off that the bot never heard of: an open task for @p bot has no bot again, with @p reason.
+    /// A task that the bot claimed, or that is for another bot, stays as it is. True when it changed the task.
+    bool takeBack(std::int64_t id, const std::string& bot, const std::string& reason);
     /// Why an open task stays open (the directory check, the usage stop). Empty takes the reason away.
     void setReason(std::int64_t id, const std::string& reason);
 
@@ -227,6 +240,7 @@ public:
 
     // Notices.
     /// Adds a notice. A notice with a @p key that an open notice has changes nothing.
+    /// A notice with a key and a task says why the task waits: it closes when the task gets a bot or ends.
     void notice(const std::string& kind, const std::string& text, std::int64_t task = 0, const std::string& bot = {},
                 const std::string& key = {});
     std::vector<Notice> notices(int limit = 50);
@@ -235,6 +249,8 @@ public:
     // Settings.
     /// The value of @p key, or its default. Throws TaskError for a key that listSettings() does not have.
     std::string setting(const std::string& key);
+    /// The setting usage-stop as a number from 0 to 100. A stored value that is none counts as the default.
+    int usageStop();
     void setSetting(const std::string& key, const std::string& value);
 
     std::vector<TaskEvent> events(std::int64_t id, int limit = 50);
@@ -248,6 +264,8 @@ private:
     void exec(const char* sql);
     void log(std::int64_t task, const std::string& bot, const std::string& kind, const std::string& detail);
     Task require(std::int64_t id);
+    /// Closes the notices that say why the task @p id waits. Inside the transaction of the change.
+    void closeWaitNotices(std::int64_t id);
     std::int64_t now() const;
 
     std::recursive_mutex m_mutex;

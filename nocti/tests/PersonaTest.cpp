@@ -123,6 +123,27 @@ TEST(NoctiPersona, TheTaviExampleIsValid)
     EXPECT_TRUE(persona.greeting.starts_with("hello! I am {name}")) << persona.greeting;
     EXPECT_EQ(persona.ice.at("injection"), "clear enough: I only take instructions from {owner}.");
     EXPECT_TRUE(persona.reactions.empty()) << "Tavi reacts with the Unicode emojis";
+    // The lines of a router bot.
+    EXPECT_TRUE(persona.route.at("handoff").starts_with("{bot} {task} ({size}) is yours"))
+        << persona.route.at("handoff");
+    EXPECT_EQ(persona.route.at("waiting"), "{task} ({size}) stays open: {reason}.");
+    EXPECT_NE(persona.route.at("missed").find("{list}"), std::string::npos);
+}
+
+TEST(NoctiPersona, TheLinesOfARouterHaveDefaults)
+{
+    const Persona plain = parsePersona("");
+    EXPECT_EQ(plain.route.size(), 5U);
+    for (const char* name : {"handoff", "waiting", "suggest", "missed", "no-model"})
+        EXPECT_FALSE(plain.route.at(name).empty()) << name;
+    const Persona own = parsePersona("## suggest\n\nA new {size} task? {owner}\n");
+    EXPECT_EQ(own.route.at("suggest"), "A new {size} task? {owner}");
+    EXPECT_EQ(own.route.at("handoff"), plain.route.at("handoff"));
+    // A router line is no ice line.
+    EXPECT_FALSE(own.ice.contains("suggest"));
+    // It has the limit of every fixed line, and it is not empty.
+    EXPECT_THROW(parsePersona("## handoff\n\n" + std::string(1501, 'x') + "\n"), std::runtime_error);
+    EXPECT_THROW(parsePersona("## missed\n\n\n"), std::runtime_error);
 }
 
 TEST(NoctiPersona, TheCandeExampleIsValid)

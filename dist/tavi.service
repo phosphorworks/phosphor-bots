@@ -1,0 +1,30 @@
+# SPDX-FileCopyrightText: 2026 Phosphor Works Team
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# A systemd user unit for a router bot of nocti (docs/NOCTI.md, "The router").
+# Copy it to ~/.config/systemd/user/tavi.service, and change the id of the bot
+# and the path of nocti when they differ. Then:
+#
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now tavi.service
+
+[Unit]
+Description=Tavi, the router of the bots (nocti)
+
+[Service]
+ExecStart=%h/.local/bin/nocti --bot tavi --daemon
+# The router waits for the network by itself, and a message that the model
+# cannot answer stays an open task. A new start comes 30 seconds after an
+# error. Exit status 2 is a wrong setting, a second router of the same bot or
+# a refusal by Discord: a new start does not help.
+Restart=on-failure
+RestartSec=30
+RestartPreventExitStatus=2
+# The router tells Agent Fleet of Afterglow to read the task list again. A
+# unit can have no display, so name the socket of the Afterglow window here
+# (this is the socket of the display wayland-0), or set NOCTI_FLEET_REFRESH=0
+# in the env file of the bot.
+#Environment=AFTERGLOW_SOCKET=%t/afterglow-wayland-0.sock
+
+[Install]
+WantedBy=default.target

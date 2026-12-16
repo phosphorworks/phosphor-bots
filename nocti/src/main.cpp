@@ -17,6 +17,7 @@
 #include "Service.h"
 #include "Session.h"
 #include "TaskTools.h"
+#include "Tavi.h"
 #include "Tasks.h"
 #include "Version.h"
 
@@ -39,6 +40,7 @@ int main(int argc, char** argv)
     std::string envPath;
     std::string id = DefaultBot;
     bool forceActive = false;
+    bool daemon = false;
     for (int i = 1; i < argc; ++i) {
         const std::string argument = argv[i];
         if (argument == "--version") {
@@ -51,6 +53,8 @@ int main(int argc, char** argv)
             id = argv[++i];
         else if (argument == "--active")
             forceActive = true;
+        else if (argument == "--daemon")
+            daemon = true;
     }
     if (!validBot(id)) {
         Log::info("nocti", "--bot: \"{}\" is not 1 to 32 lowercase letters, digits and dashes", id);
@@ -67,6 +71,9 @@ int main(int argc, char** argv)
         Log::info(id, "{}", error.what());
         return 2;
     }
+    // A router bot: no session and no MCP client.
+    if (daemon)
+        return runDaemon(std::move(config));
     const char* activeVar = std::getenv("NOCTI_ACTIVE");
     const SessionActivation session = detectSession(parentArgs(), id, activeVar ? activeVar : "", forceActive);
     config.channel = session.channel;

@@ -3,9 +3,12 @@
 
 #include "Config.h"
 
+#include <algorithm>
+
 #include "Card.h"
 #include "Files.h"
 #include "Outbound.h"
+#include "Route.h"
 
 #include <cctype>
 #include <cstdlib>
@@ -24,7 +27,8 @@ const Bots::KnownKeys KnownKeys = {
     "NOCTI_DIRECT_MINUTES", "NOCTI_GREET_HOURS", "NOCTI_GREET_PER_HOUR", "NOCTI_RELAY",          "NOCTI_NAME",
     "NOCTI_COMMAND",        "NOCTI_PERSONA",     "NOCTI_ROLES",          "NOCTI_AGENT_CHANNELS", "NOCTI_AGENT_FLOOR",
     "NOCTI_ADMIN_ROLE",     "NOCTI_CARD",        "NOCTI_ACCOUNT",        "NOCTI_TASK_ROLES",     "NOCTI_MODELS",
-    "NOCTI_TASKS_DB",       "NOCTI_WORK_ROOT",   "NOCTI_FLEET_REFRESH"};
+    "NOCTI_TASKS_DB",       "NOCTI_WORK_ROOT",   "NOCTI_FLEET_REFRESH",  "NOCTI_ROUTE_BOTS",     "NOCTI_ROUTE_MODEL",
+    "NOCTI_ROUTE_URL",      "NOCTI_ROUTE_ROLES"};
 
 /// The roles a bot can take in a task (NOCTI_TASK_ROLES, and the names of NOCTI_MODELS).
 const std::set<std::string, std::less<>> TaskRoles = {"lead", "worker", "reviewer", "verifier"};
@@ -206,6 +210,45 @@ Config parseConfig(const std::map<std::string, std::string>& values, const std::
             settingError(key, std::format("\"{}\" is not an absolute path", path));
     if (const auto refresh = get("NOCTI_FLEET_REFRESH"); !refresh.empty())
         config.fleetRefresh = settingFlag("NOCTI_FLEET_REFRESH", refresh);
+    for (const auto& entry : words(get("NOCTI_ROUTE_BOTS"))) {
+        const auto first = entry.find(':');
+        const auto second = first == std::string::npos ? first : entry.find(':', first + 1);
+        Config::RouteBot worker;
+        worker.bot = entry.substr(0, first);
+        const auto user =
+            second == std::string::npos ? std::nullopt : parseSnowflake(entry.substr(first + 1, second - first - 1));
+        worker.agent = second == std::string::npos ? std::string() : entry.substr(second + 1);
+        const bool twice = std::any_of(config.routeBots.begin(), config.routeBots.end(), [&](const auto& other) {
+            return other.bot == worker.bot || (user && other.user == *user);
+        });
+        if (!validBot(worker.bot) || !user || (worker.agent != "claude" && worker.agent != "agy") || twice)
+            settingError("NOCTI_ROUTE_BOTS",
+                         std::format("\"{}\" is not bot:user:agent, with the id of a bot, its Discord user id, and "
+                                     "claude or agy, each bot once",
+                                     entry));
+        worker.user = *user;
+        config.routeBots.push_back(std::move(worker));
+    }
+    config.routeRoles = settingIds("NOCTI_ROUTE_ROLES", get("NOCTI_ROUTE_ROLES"), "role");
+    if (const auto model = get("NOCTI_ROUTE_MODEL"); !model.empty()) {
+        // A model of Ollama can have a namespace (user/model:tag). The name goes into a JSON body only.
+        std::string plain = model;
+        std::erase(plain, '/');
+        if (!validModel(plain) || model.front() == '/' || model.back() == '/')
+            settingError("NOCTI_ROUTE_MODEL",
+                         std::format("\"{}\" is not the name of a model: 1 to 100 letters, digits and -_.:/", model));
+        config.routeModel = model;
+    }
+    if (auto url = get("NOCTI_ROUTE_URL"); !url.empty()) {
+        // The owner's messages go to this server, so it is on this computer. Its address has no path.
+        const auto local = localModelUrl(url);
+        if (!local)
+            settingError("NOCTI_ROUTE_URL",
+                         std::format("\"{}\" is not an address of this computer: http://127.0.0.1, "
+                                     "http://localhost or http://[::1], then a port if it has one, and no path",
+                                     url));
+        config.routeUrl = *local;
+    }
     return config;
 }
 

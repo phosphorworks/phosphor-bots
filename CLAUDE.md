@@ -29,18 +29,18 @@ stdio, and one program runs more bots (`--bot ID`), each with its own persona.
 
 | Folder | What it is |
 | --- | --- |
-| `common/` | `bots_common`, namespace `Bots`: HTTP through libcurl, Discord's REST API and gateway, GitHub's REST API with ETags and as a GitHub App, Cloudflare Access JWTs, a small HTTP server, logging, the brand colors (`Brand.h`). Also what more bots need: settings from the environment (`Settings`), the state file (`JsonFile`), the service bot's thread (`EventLoop`) and `main()` (`serviceMain()` in `Service.h`), repository names and aliases (`RepoNames`), the clock (`Time`), `idOf()` and the user agents (`Discord.h`) |
+| `common/` | `bots_common`, namespace `Bots`: HTTP through libcurl (plain HTTP only to this computer), the guard of a test run (`TestGuard`, with the sandbox of the test binaries in `tests/TestSandbox.cpp` and `tests/sandbox.sh`), Discord's REST API and gateway, GitHub's REST API with ETags and as a GitHub App, Cloudflare Access JWTs, a small HTTP server, logging, the brand colors (`Brand.h`). Also what more bots need: settings from the environment (`Settings`), the state file (`JsonFile`), the service bot's thread (`EventLoop`) and `main()` (`serviceMain()` in `Service.h`), repository names and aliases (`RepoNames`), the clock (`Time`), `idOf()` and the user agents (`Discord.h`) |
 | `wisp/` | `wisp`, namespace `Wisp`: links the issues and pull requests a message names, keeps a card for each open pull request and issue, and posts pushes to a default branch and releases |
 | `glim/` | `glim`: files a help forum post as a GitHub issue when someone mentions it, adds what is new on the next mention, says in the post when the issue closes, and serves the staff API |
-| `nocti/` | `nocti`: a Claude Code or Antigravity session on Discord as a bot, an MCP server on stdio with MCP Tasks. `Persona` holds a bot's voice and fixed lines, `Config` its settings and folders, and `Bot` the gateway, the tools and the drafts. `Tasks` is the shared task list in SQLite, and `TaskTools` has its MCP tools. `Cli` has the command modes with no bot (`nocti tasks`, `status`, `check`, `ask-hook`, `usage`, `cooldown`). `DirCheck` checks the directory of a task. `Usage` holds the usage file and the cooldown end. `AskRules` holds the rule table of the ask hook. `Status` gathers the facts of `nocti status`. `Fleet` makes the calls to Agent Fleet of Afterglow |
-| `dist/` | `nocti.env.sample`, `nocti-statusline.sh`, `nocti-agy-stop.sh`, and the example personas `nocti.persona.md`, `phee.persona.md`, `aster.persona.md`, `tavi.persona.md` and `cande.persona.md` |
+| `nocti/` | `nocti`: a Claude Code or Antigravity session on Discord as a bot, an MCP server on stdio with MCP Tasks. `Persona` holds a bot's voice and fixed lines, `Config` its settings and folders, and `Bot` the gateway, the tools and the drafts. `Tasks` is the shared task list in SQLite, and `TaskTools` has its MCP tools. `Cli` has the command modes with no bot (`nocti tasks`, `status`, `check`, `ask-hook`, `usage`, `cooldown`). `DirCheck` checks the directory of a task. `Usage` holds the usage file and the cooldown end. `AskRules` holds the rule table of the ask hook. `Status` gathers the facts of `nocti status`. `Fleet` makes the calls to Agent Fleet of Afterglow. `Route` holds the steps of the route, the choice of a bot and the client of the local model, and `Tavi` is the router bot (`--daemon`). `tests/data/route_val.json` holds the synthetic messages of the route with their recorded answers |
+| `dist/` | `nocti.env.sample`, `tavi.env.sample` and `tavi.service` (a router bot), `nocti-statusline.sh`, `nocti-agy-stop.sh`, and the example personas `nocti.persona.md`, `phee.persona.md`, `aster.persona.md`, `tavi.persona.md` and `cande.persona.md` |
 | `dist/freebsd/` | `build.sh`; `bot.rc.in` and `bot.post-install.in`, which `build.sh` fills in for each bot; and for each bot its package description and env sample |
 | `docs/` | `WISP.md`, `GLIM.md` and `NOCTI.md`: behavior, settings tables, install and security |
 
 Each bot is a static `<bot>_core` library, the executable (installed to `libexec/`, Nocti's to `bin/` because Claude
-Code starts it) and a `<bot>_tests` GoogleTest binary. A new bot is one more folder of this shape, added in the root
-`CMakeLists.txt`, with `bots_version_header(<Namespace>)` for its `Version.h`. A new service bot also gets one `bot`
-line in `dist/freebsd/build.sh`, a `.desc` and an `.env.sample`.
+Code starts it) and a `<bot>_tests` GoogleTest binary in the sandbox of the tests (`bots_test_sandbox()`). A new bot
+is one more folder of this shape, added in the root `CMakeLists.txt`, with `bots_version_header(<Namespace>)` for its
+`Version.h`. A new service bot also gets one `bot` line in `dist/freebsd/build.sh`, a `.desc` and an `.env.sample`.
 
 Code that more than one bot needs goes in `common/`. A bot keeps only what is its own: its job, its settings keys
 and their rules, and its state's form. Before writing a helper in a bot, look in `common/` for it.
@@ -68,6 +68,21 @@ clang and libc++, the tests and the packages. CI does not build with Clang on Li
 
 ## Rules
 
+- **A test and a manual run never reach the user's programs.** The owner's bots, Afterglow and AI accounts run on the
+  machine where you build. Every test binary links `common/tests/TestSandbox.cpp` (`bots_test_sandbox()` in the root
+  `CMakeLists.txt`). It sets `BOTS_TEST=1`, a `HOME`, XDG folders and a `TMPDIR` of its own, an `AFTERGLOW_SOCKET`, a
+  `WAYLAND_DISPLAY` and a session bus address where nothing listens, and stub programs first on `PATH` for `aglow`,
+  `afterglow`, `agy`, `claude`, `ollama`, `systemctl` and `systemd-run`. Under that marker, the real command runner,
+  the real HTTP transport and the gateway connection stop the process and name the call (`common/src/TestGuard.h`).
+  They also stop it when `HOME`, `XDG_STATE_HOME`, `XDG_CONFIG_HOME`, `XDG_RUNTIME_DIR`, `AFTERGLOW_SOCKET` or
+  `WAYLAND_DISPLAY` is not set, when one of the last three is outside the sandbox, or when the stubs are not first on
+  `PATH`. A test gives its own runner and transport. A new test binary calls `bots_test_sandbox()`. Run every built
+  bot by hand through `common/tests/sandbox.sh COMMAND...`, which sets the same. It does not change a path that the
+  command line names (`--env`, `--db`, `--state`). Only the measurement of the route model needs the real Ollama: run
+  it with `BOTS_SANDBOX_OLLAMA=1 common/tests/sandbox.sh build/nocti/nocti route eval FILE`, with `FILE` outside the
+  repository for real messages.
+- The owner's real messages are private. Never commit them, or a text made from them, as a fixture, an example or
+  a number for one message. Commit synthetic messages only, and give only counts for the real ones.
 - A setting is an environment key with a default, read in the bot's `Config.cpp`. A `WISP_`, `GLIM_` or `NOCTI_` key
   that the bot does not know stops it, and the log names the key. A new key goes in `KnownKeys`, the settings table of
   its `docs/` page and the `dist/freebsd/<bot>.env.sample` (Nocti's is `dist/nocti.env.sample`). The service reads
@@ -87,7 +102,9 @@ clang and libc++, the tests and the packages. CI does not build with Clang on Li
 ### License
 
 REUSE-style: the license texts are in `LICENSES/` (`GPL-3.0-or-later`, `CC0-1.0`). Code and documents are
-`GPL-3.0-or-later`. `.gitignore` is `CC0-1.0`. `REUSE.toml` licenses `.claude/settings.json`. nlohmann/json is MIT.
+`GPL-3.0-or-later`. `.gitignore` is `CC0-1.0`. `REUSE.toml` licenses the files that carry no header
+(`.claude/settings.json`, `CMakePresets.json`, the package descriptions and post-install scripts, the JSON test
+data). nlohmann/json is MIT.
 
 ## Code
 
