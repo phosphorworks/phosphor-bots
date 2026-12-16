@@ -1,0 +1,167 @@
+{
+  "Scripts": {
+    "config": {
+      "agent-fleet": {
+        "sections": [
+          {
+            "id": "bots",
+            "title": "Bots",
+            "command": [
+              "/home/USER/.local/bin/nocti",
+              "fleet",
+              "bots",
+              "--root",
+              "/home/USER/Projects/phosphor-works"
+            ],
+            "refresh_seconds": 30
+          }
+        ],
+        "topbar_items": [
+          {
+            "id": "bots",
+            "command": [
+              "/home/USER/.local/bin/nocti",
+              "fleet",
+              "topbar",
+              "--root",
+              "/home/USER/Projects/phosphor-works"
+            ],
+            "refresh_seconds": 30
+          }
+        ],
+        "needs_command": [
+          "/home/USER/.local/bin/nocti",
+          "fleet",
+          "needs",
+          "--root",
+          "/home/USER/Projects/phosphor-works"
+        ],
+        "needs_refresh_seconds": 30,
+        "agents": [
+          {
+            "id": "nocti",
+            "title": "Nocti (Claude account 1)",
+            "argv": [
+              "claude",
+              "--mcp-config",
+              "/home/USER/.claude-nocti/mcp.json",
+              "--dangerously-load-development-channels",
+              "server:nocti",
+              "--strict-mcp-config"
+            ],
+            "prompt_flag": "",
+            "env": {
+              "CLAUDE_CONFIG_DIR": "/home/USER/.claude-nocti",
+              "RUN_SLOT_HOLDER": "nocti"
+            },
+            "cwd": "/home/USER/Projects/phosphor-works/workspace",
+            "check": [
+              "/home/USER/.local/bin/nocti",
+              "check",
+              ".",
+              "claude"
+            ],
+            "open": "tab"
+          },
+          {
+            "id": "phee",
+            "title": "Phee (Claude account 2)",
+            "argv": [
+              "claude",
+              "--mcp-config",
+              "/home/USER/.claude-phee/mcp.json",
+              "--dangerously-load-development-channels",
+              "server:phee",
+              "--strict-mcp-config"
+            ],
+            "prompt_flag": "",
+            "env": {
+              "CLAUDE_CONFIG_DIR": "/home/USER/.claude-phee",
+              "RUN_SLOT_HOLDER": "phee"
+            },
+            "cwd": "/home/USER/Projects/phosphor-works/workspace",
+            "check": [
+              "/home/USER/.local/bin/nocti",
+              "check",
+              ".",
+              "claude"
+            ],
+            "open": "tab"
+          },
+          {
+            "id": "aster",
+            "title": "Aster (Antigravity)",
+            "argv": [
+              "agy",
+              "--agent",
+              "aster"
+            ],
+            "prompt_flag": "-i",
+            "env": {
+              "RUN_SLOT_HOLDER": "aster"
+            },
+            "cwd": "/home/USER/Projects/phosphor-works/workspace",
+            "check": [
+              "/home/USER/.local/bin/nocti",
+              "check",
+              ".",
+              "agy"
+            ],
+            "open": "tab"
+          }
+        ]
+      },
+      "bots": {
+        "nocti": "/home/USER/.local/bin/nocti",
+        "work_root": "/home/USER/Projects/phosphor-works",
+        "refresh_seconds": 15,
+        "bots": {
+          "nocti": {
+            "argv": [
+              "claude",
+              "--mcp-config",
+              "/home/USER/.claude-nocti/mcp.json",
+              "--dangerously-load-development-channels",
+              "server:nocti",
+              "--strict-mcp-config"
+            ],
+            "prompt_flag": "",
+            "env": {
+              "CLAUDE_CONFIG_DIR": "/home/USER/.claude-nocti",
+              "RUN_SLOT_HOLDER": "nocti"
+            },
+            "open": "tab"
+          },
+          "phee": {
+            "argv": [
+              "claude",
+              "--mcp-config",
+              "/home/USER/.claude-phee/mcp.json",
+              "--dangerously-load-development-channels",
+              "server:phee",
+              "--strict-mcp-config"
+            ],
+            "prompt_flag": "",
+            "env": {
+              "CLAUDE_CONFIG_DIR": "/home/USER/.claude-phee",
+              "RUN_SLOT_HOLDER": "phee"
+            },
+            "open": "tab"
+          },
+          "aster": {
+            "argv": [
+              "agy",
+              "--agent",
+              "aster"
+            ],
+            "prompt_flag": "-i",
+            "env": {
+              "RUN_SLOT_HOLDER": "aster"
+            },
+            "open": "tab"
+          }
+        }
+      }
+    }
+  }
+}

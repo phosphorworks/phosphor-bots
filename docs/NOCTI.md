@@ -371,6 +371,10 @@ After a write, `nocti` runs `aglow run agent-fleet refresh`, so that Agent Fleet
 It ignores a failure. A bot does not wait for the command. A command mode waits for it, for 5 seconds at most.
 `NOCTI_FLEET_REFRESH=0` turns the call off, in the env file for a bot and in the environment for a command mode.
 
+A bot in a pane of Afterglow also sets the header fields of its pane: `agent_x_account`, and `agent_x_route` and
+`agent_x_task` for the task that it has. It sets them at the start of its session, at a claim and at the end of a
+task. [The bots in Afterglow](AFTERGLOW.md#header-fields-of-a-pane) gives the values.
+
 ### The directory of a task
 
 Every task names its directory. Before a bot claims a task, the directory must pass this check:
@@ -466,6 +470,23 @@ words for a start with no shell. Its first word is `nocti`.
 The two tools of the workspace repository are under the `work-root` setting, or under `--root DIR`. A source that
 gives no answer in 5 seconds shows as `unknown`.
 
+### `nocti fleet`
+
+`nocti fleet` prints the same facts as JSON rows for Agent Fleet of Afterglow, and for the `bots` package. It reads
+no env file and needs no bot.
+
+| Command | For |
+| --- | --- |
+| `nocti fleet bots` | The Bots section of the sidebar (`sections`) |
+| `nocti fleet topbar` | The top bar item (`topbar_items`) |
+| `nocti fleet needs` | The "Needs you" tab (`needs_command`) |
+| `nocti fleet panel`, `nocti fleet tasks [--all\|--active\|--today\|--id T-N]`, `nocti fleet spawn` | The `bots` package |
+
+`--db FILE` and `--root DIR` work as for `nocti status`. Each command starts only the tools that its rows need, and
+it stops a tool after 2 seconds, because Agent Fleet stops a command after 5 seconds.
+[The bots in Afterglow](AFTERGLOW.md) gives the rows, the package and the configuration of Afterglow.
+`dist/afterglow.config.sample.json` is a sample of that configuration.
+
 ## Usage, cooldowns and accounts
 
 Each bot has one AI account. `NOCTI_ACCOUNT` in its env file names the account, and the bot gives that name to the
@@ -555,8 +576,11 @@ for each bot, here Phee:
 7. In `~/.config/phee/phee.env`, set `NOCTI_ACCOUNT` to the name of the account, such as `claude-2`.
 8. Start the bot's sessions with the directory and only its own server:
 
-       CLAUDE_CONFIG_DIR=~/.claude-phee claude --strict-mcp-config --mcp-config ~/.claude-phee/mcp.json \
-           --dangerously-load-development-channels server:phee
+       CLAUDE_CONFIG_DIR=~/.claude-phee claude --mcp-config ~/.claude-phee/mcp.json \
+           --dangerously-load-development-channels server:phee --strict-mcp-config
+
+   `--mcp-config` and `--dangerously-load-development-channels` each take a list. Put `--strict-mcp-config` last,
+   so that a first prompt after the command is not one more entry of a list.
 
    A new directory starts its sessions in auto mode. Set the permission mode that you want in its `settings.json`.
 
