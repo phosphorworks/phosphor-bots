@@ -12,6 +12,7 @@ add_library(nocti_core STATIC
     src/DirCheck.cpp
     src/Direct.cpp
     src/Fleet.cpp
+    src/Needs.cpp
     src/Nocti.cpp
     src/Outbound.cpp
     src/People.cpp
@@ -19,6 +20,7 @@ add_library(nocti_core STATIC
     src/Preharness.cpp
     src/Route.cpp
     src/Session.cpp
+    src/SlotWatch.cpp
     src/Status.cpp
     src/TaskTools.cpp
     src/Tasks.cpp
@@ -42,6 +44,7 @@ if(BUILD_TESTING)
         tests/DirCheckTest.cpp
         tests/DirectTest.cpp
         tests/FleetTest.cpp
+        tests/NeedsTest.cpp
         tests/NoctiTest.cpp
         tests/OutboundTest.cpp
         tests/PeopleTest.cpp
@@ -49,6 +52,7 @@ if(BUILD_TESTING)
         tests/PreharnessTest.cpp
         tests/RouteTest.cpp
         tests/SessionTest.cpp
+        tests/SlotWatchTest.cpp
         tests/StatusTest.cpp
         tests/TaskToolsTest.cpp
         tests/TasksTest.cpp

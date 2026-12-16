@@ -7,6 +7,7 @@
 #include "Config.h"
 #include "DirCheck.h"
 #include "Files.h"
+#include "Needs.h"
 #include "Route.h"
 #include "Status.h"
 #include "Tasks.h"
@@ -236,12 +237,15 @@ int tasksMode(const std::vector<std::string>& args, std::ostream& out, const Cli
 {
     // The options of `add` and `answer` stand before the text: after its first word, all is text.
     const Arguments arguments(args, 1, {"--json", "--all", "--active", "--today", "--big", "--small", "--verify"},
-                              {"--db", "--dir", "--bot"}, {{"add", 2}, {"answer", 3}});
+                              {"--db", "--dir", "--bot", "--question"}, {{"add", 2}, {"answer", 3}});
     const bool json = arguments.has("--json");
     const std::string verb = arguments.words.empty() ? "list" : arguments.words[0];
-    static const std::set<std::string> verbs = {"list", "show", "add", "route", "give", "cancel", "answer", "set"};
+    static const std::set<std::string> verbs = {"list",   "show",   "add", "route", "give",
+                                                "cancel", "answer", "set", "needs"};
     if (!verbs.contains(verb))
-        throw UsageError(std::format("\"{}\" is not list, show, add, route, give, cancel, answer or set", verb));
+        throw UsageError(std::format("\"{}\" is not list, show, add, route, give, cancel, answer, set or needs", verb));
+    if (arguments.has("--question") && verb != "answer")
+        throw UsageError("--question is an option of answer");
     TaskList list(dbPath(arguments), env.now);
     const auto show = [&](const Task& task) {
         if (json)
@@ -263,6 +267,13 @@ int tasksMode(const std::vector<std::string>& args, std::ostream& out, const Cli
             for (const auto& task : tasks)
                 out << taskLine(task) << "\n";
         }
+        return 0;
+    }
+    if (verb == "needs") {
+        if (arguments.words.size() != 1)
+            throw UsageError("needs takes no words");
+        const Json needs = needsOwner(list);
+        out << (json ? needs.dump(2) + "\n" : needsText(needs));
         return 0;
     }
     if (verb == "show") {
@@ -313,11 +324,29 @@ int tasksMode(const std::vector<std::string>& args, std::ostream& out, const Cli
         const std::string text = joined(arguments.words, 2);
         if (text.empty())
             throw UsageError("answer needs the answer");
-        const Question question = list.answer(id, text);
+        std::int64_t question = 0;
+        if (arguments.has("--question")) {
+            const std::string number = arguments.value("--question");
+            const auto [end, error] = std::from_chars(number.data(), number.data() + number.size(), question);
+            if (error != std::errc() || end != number.data() + number.size() || question <= 0)
+                throw UsageError("--question is the number of a question");
+        }
+        // An answer comes from more than one place (two windows, a shell): a repeat, and an answer for a
+        // question that is gone, change nothing, say so, and are no error.
+        const AnswerOutcome outcome = list.answerQuestion(id, text, question);
         if (json)
-            out << toJson(question).dump(2) << "\n";
-        else
+            out << Json{{"task", std::format("T-{}", id)},
+                        {"result", outcome.result},
+                        {"reason", outcome.reason},
+                        {"question", outcome.question ? toJson(*outcome.question) : Json(nullptr)}}
+                       .dump(2)
+                << "\n";
+        else if (outcome.result == "answered")
             out << std::format("T-{}: answered\n", id);
+        else
+            out << outcome.reason << "\n";
+        if (outcome.result != "answered")
+            return 0;
     } else if (verb == "set") {
         if (arguments.words.size() > 3)
             throw UsageError("set takes a key and a value");
@@ -388,17 +417,25 @@ int checkMode(const std::vector<std::string>& args, std::ostream& out)
     return verdict.ok ? 0 : 1;
 }
 
-int askHookMode(const std::vector<std::string>& args, std::istream& in, std::ostream& out)
+/// The bytes of a command line that a record of the ask hook keeps.
+constexpr std::size_t AskCommandBytes = 297; ///< with the "…" of a cut line, 300
+
+int askHookMode(const std::vector<std::string>& args, std::istream& in, std::ostream& out, const CliEnv& env)
 {
     const Json hook = Json::parse(readAll(in), nullptr, false);
     std::vector<AskRule> rules;
     // A hook that is set up wrong must not go by with no sign, and must not block every call either (the exit
     // status 2 of a hook does that): every Bash call then asks, and the reason says what is wrong.
     std::string problem;
+    std::string bot;
+    std::string db;
     try {
-        const Arguments arguments(args, 1, {}, {"--rules"});
+        const Arguments arguments(args, 1, {}, {"--rules", "--bot", "--db"});
         if (!arguments.words.empty())
             throw UsageError("ask-hook takes no words");
+        if (arguments.has("--bot"))
+            bot = botOf(arguments);
+        db = arguments.value("--db");
         if (arguments.has("--rules")) {
             std::string error;
             const auto text = Bots::readFile(arguments.value("--rules"), &error);
@@ -418,8 +455,44 @@ int askHookMode(const std::vector<std::string>& args, std::istream& in, std::ost
     if (!problem.empty())
         rules = {{".", std::format("{}. Correct it: until then, every command asks", problem), "ask", ""}};
     rules.insert(rules.end(), defaultAskRules().begin(), defaultAskRules().end());
-    if (const auto answer = askHookAnswer(hook, rules))
-        out << answer->dump() << "\n";
+    const auto field = [&hook](const char* key) {
+        return hook.is_object() && hook.contains(key) && hook[key].is_string() ? hook[key].get<std::string>()
+                                                                               : std::string();
+    };
+    // Another event than PreToolUse only closes records. PostToolUse and PostToolUseFailure say that their
+    // call ended, and Stop that the turn of the session ended.
+    const std::string event = field("hook_event_name");
+    const auto answer = event.empty() || event == "PreToolUse" ? askHookAnswer(hook, rules) : std::nullopt;
+    if (answer)
+        out << answer->dump() << "\n" << std::flush;
+    // With --bot, the task list keeps the reason while the call waits, so that a view shows it. A list that
+    // cannot be written changes nothing of the answer.
+    const std::string session = field("session_id");
+    const std::string call = field("tool_use_id");
+    const bool before = event.empty() || event == "PreToolUse";
+    // A call with an id that asks nothing says nothing of the other calls. The session can wait at a call
+    // while its other calls and its subagents go on.
+    if (bot.empty() || session.empty() || (before && !answer && !call.empty()))
+        return 0;
+    try {
+        TaskList list(db.empty() ? defaultTasksPath() : db, env.now);
+        bool changed = false;
+        if (answer) {
+            const std::string command = hook["tool_input"]["command"].get<std::string>();
+            changed =
+                list.recordAsk(bot, session, field("cwd"), cutLine(command, AskCommandBytes),
+                               (*answer)["hookSpecificOutput"]["permissionDecisionReason"].get<std::string>(), call);
+        } else {
+            // An event of a call that ended (PostToolUse, PostToolUseFailure) has the id of the call, and closes
+            // its record. An event with no id (a client that gives none, the end of a turn) closes every record
+            // of the session.
+            changed = list.settleAsks(session, before ? std::string() : call) > 0;
+        }
+        if (changed)
+            tellFleet(env);
+    } catch (const std::exception&) {
+        // No list: the prompt of the client still says the reason.
+    }
     return 0;
 }
 
@@ -510,7 +583,7 @@ std::optional<int> runCli(const std::vector<std::string>& args, std::istream& in
         if (args[0] == "check")
             return checkMode(args, out);
         if (args[0] == "ask-hook")
-            return askHookMode(args, in, out);
+            return askHookMode(args, in, out, env);
         if (args[0] == "usage")
             return usageMode(args, in, out, now);
         return cooldownMode(args, out, env, now);

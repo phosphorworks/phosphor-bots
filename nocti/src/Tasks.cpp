@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <algorithm>
 #include <format>
+#include <iterator>
 #include <mutex>
 
 #include <sqlite3.h>
@@ -20,8 +21,8 @@ using Json = nlohmann::json;
 
 namespace {
 
-/// The tables. PRAGMA user_version holds SchemaVersion: a file of another version is refused, not changed.
-constexpr int SchemaVersion = 1;
+/// The tables of the format 1. PRAGMA user_version holds the format of a file. A file of an older format gets
+/// the steps of Migrations up to SchemaVersion at its next open. A file of a newer format is refused, not changed.
 constexpr const char* Schema = R"sql(
 CREATE TABLE tasks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -110,6 +111,26 @@ CREATE TABLE events (
 CREATE INDEX events_task ON events (task);
 )sql";
 
+/// Migrations[N - 1] makes the format N + 1 from the format N. Each step is safe to repeat, and it runs in one
+/// transaction with the new user_version.
+constexpr const char* Migrations[] = {
+    // 2: the calls that a rule of the ask hook stopped for the owner.
+    R"sql(
+CREATE TABLE IF NOT EXISTS asks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    bot TEXT NOT NULL DEFAULT '',
+    session TEXT NOT NULL DEFAULT '',
+    directory TEXT NOT NULL DEFAULT '',
+    command TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL,
+    call TEXT NOT NULL DEFAULT '',
+    created INTEGER NOT NULL,
+    closed INTEGER NOT NULL DEFAULT 0
+);
+)sql",
+};
+constexpr int SchemaVersion = 1 + int(std::size(Migrations));
+
 constexpr const char* TaskColumns =
     "id, request, directory, state, bot, account, size, route_step, route_probability, source, origin, prs, "
     "progress, reason, verify, not_met_streak, needs_owner, created, updated, claimed, finished";
@@ -166,7 +187,7 @@ const std::vector<ListSetting>& listSettings()
 {
     static const std::vector<ListSetting> settings = {
         {"usage-stop", "95", "0 to 100: no new task for a bot at this percentage of a usage window"},
-        {"slot-ask", "on", "on or off: a build slot held over 15 minutes asks the owner"},
+        {"slot-ask", "on", "on or off: the router reports a build slot that one run holds over 15 minutes"},
         {"work-root", "",
          "the folder that holds the repositories, for `nocti status` and the directory check of a claim"},
     };
@@ -363,12 +384,17 @@ TaskList::TaskList(const std::string& path, Now now)
             if (read.step())
                 version = int(read.number(0));
         }
-        if (version == 0) {
-            exec(Schema);
-            exec(std::format("PRAGMA user_version = {}", SchemaVersion).c_str());
-        } else if (version != SchemaVersion) {
+        if (version < 0 || version > SchemaVersion)
             throw TaskError(std::format("the task list {} has the format {}, and this nocti reads the format {}", path,
                                         version, SchemaVersion));
+        if (version != SchemaVersion) {
+            if (version == 0) {
+                exec(Schema);
+                version = 1;
+            }
+            for (; version < SchemaVersion; ++version)
+                exec(Migrations[version - 1]);
+            exec(std::format("PRAGMA user_version = {}", SchemaVersion).c_str());
         }
         transaction.commit();
     } catch (...) {
@@ -739,22 +765,57 @@ Question TaskList::ask(std::int64_t id, const std::string& bot, const std::strin
     return questions(id).back();
 }
 
-Question TaskList::answer(std::int64_t id, const std::string& text)
+AnswerOutcome TaskList::answerQuestion(std::int64_t id, const std::string& text, std::int64_t question)
+{
+    return answerIn(id, text, question, false);
+}
+
+AnswerOutcome TaskList::answerIn(std::int64_t id, const std::string& text, std::int64_t question, bool oldest)
 {
     Transaction transaction(*this);
     const Task task = require(id);
-    std::optional<Question> open;
-    for (const auto& question : questions(id))
-        if (!question.answer) {
-            open = question;
-            break;
+    const auto all = questions(id);
+    std::optional<Question> target;
+    if (question != 0) {
+        for (const auto& one : all)
+            if (one.id == question)
+                target = one;
+        if (!target)
+            throw TaskError(std::format("{} has no question {}", task.name(), question));
+    } else {
+        std::vector<Question> open;
+        for (const auto& one : all)
+            if (!one.answer)
+                open.push_back(one);
+        // With two open questions, a repeat of the answer to the first would answer the second: the caller
+        // names the question.
+        if (open.size() > 1 && task.active() && !oldest) {
+            std::string numbers;
+            for (const auto& one : open)
+                numbers += (numbers.empty() ? "" : ", ") + std::to_string(one.id);
+            throw TaskError(std::format("{} has {} open questions ({}): name one with --question N", task.name(),
+                                        open.size(), numbers));
         }
-    if (!open)
-        throw TaskError(std::format("{} has no open question", task.name()));
+        if (!open.empty())
+            target = open.front();
+        // No open question: the answer can be a repeat of the last one.
+        else if (!all.empty() && all.back().answer == text)
+            target = all.back();
+    }
+    if (target && target->answer) {
+        if (*target->answer == text)
+            return {"repeat", std::format("{} has this answer already: nothing changed", task.name()), target};
+        return {"gone", std::format("the question of {} has another answer already: nothing changed", task.name()),
+                std::nullopt};
+    }
+    if (!target)
+        return {"gone", std::format("{} has no open question: nothing changed", task.name()), std::nullopt};
+    if (!task.active())
+        return {"gone", std::format("{} is {}: nothing changed", task.name(), task.state), std::nullopt};
     Statement(*this, "UPDATE questions SET answer = ?, answered = ? WHERE id = ? AND answer IS NULL")
         .bind(text)
         .bind(now())
-        .bind(open->id)
+        .bind(target->id)
         .run();
     // The task waits for the owner while a question is open, or while the verifier said so.
     Statement(*this,
@@ -766,10 +827,19 @@ Question TaskList::answer(std::int64_t id, const std::string& text)
         .run();
     log(id, "", "answered", "");
     transaction.commit();
-    for (const auto& question : questions(id))
-        if (question.id == open->id)
-            return question;
-    return *open;
+    for (const auto& one : questions(id))
+        if (one.id == target->id)
+            return {"answered", {}, one};
+    return {"answered", {}, target};
+}
+
+Question TaskList::answer(std::int64_t id, const std::string& text)
+{
+    // The oldest open question, found in the transaction of the answer.
+    const AnswerOutcome outcome = answerIn(id, text, 0, true);
+    if (outcome.result != "answered" || !outcome.question)
+        throw TaskError(std::format("T-{} has no open question", id));
+    return *outcome.question;
 }
 
 std::vector<Question> TaskList::questions(std::int64_t id)
@@ -782,11 +852,28 @@ std::vector<Question> TaskList::questions(std::int64_t id)
     return out;
 }
 
-std::vector<Question> TaskList::pendingAnswers(const std::string& bot)
+std::vector<Question> TaskList::openQuestions()
 {
     Statement read(*this,
-                   std::format("SELECT {} FROM questions WHERE bot = ? AND answer IS NOT NULL AND "
-                               "delivered = 0 ORDER BY id",
+                   std::format("SELECT {} FROM questions WHERE answer IS NULL AND task IN "
+                               "(SELECT id FROM tasks WHERE state NOT IN ('done', 'failed')) ORDER BY id",
+                               QuestionColumns));
+    std::vector<Question> out;
+    while (read.step())
+        out.push_back(readQuestion(read));
+    return out;
+}
+
+std::vector<Question> TaskList::pendingAnswers(const std::string& bot)
+{
+    if (bot.empty())
+        return {};
+    Statement read(*this,
+                   // The bot that has the task now gets the answer. A task that is open again (the owner gave
+                   // it to another bot) keeps the answer for the bot that claims it.
+                   std::format("SELECT {} FROM questions WHERE answer IS NOT NULL AND delivered = 0 AND "
+                               "(SELECT CASE WHEN tasks.state = 'open' THEN '' ELSE tasks.bot END FROM tasks "
+                               "WHERE tasks.id = questions.task) = ? ORDER BY id",
                                QuestionColumns));
     read.bind(bot);
     std::vector<Question> out;
@@ -998,13 +1085,14 @@ std::vector<Notice> TaskList::notices(int limit)
 {
     // The notice of a cooldown says nothing after the cooldown ended, also when no command ended it.
     Statement read(*this,
-                   "SELECT id, kind, text, task, bot, created FROM notices WHERE closed = 0 AND NOT "
+                   "SELECT id, kind, text, task, bot, created, key FROM notices WHERE closed = 0 AND NOT "
                    "(kind = 'cooldown' AND COALESCE((SELECT cooldown_until FROM bots WHERE bots.bot = "
                    "notices.bot), 0) <= ?) ORDER BY id DESC LIMIT ?");
     read.bind(now()).bind(std::int64_t(limit));
     std::vector<Notice> out;
     while (read.step())
-        out.push_back({read.number(0), read.text(1), read.text(2), read.number(3), read.text(4), read.number(5)});
+        out.push_back(
+            {read.number(0), read.text(1), read.text(2), read.number(3), read.text(4), read.number(5), read.text(6)});
     return out;
 }
 
@@ -1013,6 +1101,85 @@ void TaskList::closeNotice(const std::string& key)
     Transaction transaction(*this);
     Statement(*this, "UPDATE notices SET closed = 1 WHERE key = ? AND closed = 0").bind(key).run();
     transaction.commit();
+}
+
+int TaskList::closeNotices(const std::string& kind, const std::vector<std::string>& keep)
+{
+    Transaction transaction(*this);
+    std::vector<std::int64_t> gone;
+    {
+        Statement read(*this, "SELECT id, key FROM notices WHERE kind = ? AND closed = 0");
+        read.bind(kind);
+        while (read.step())
+            if (std::find(keep.begin(), keep.end(), read.text(1)) == keep.end())
+                gone.push_back(read.number(0));
+    }
+    for (const std::int64_t id : gone)
+        Statement(*this, "UPDATE notices SET closed = 1 WHERE id = ?").bind(id).run();
+    transaction.commit();
+    return int(gone.size());
+}
+
+bool TaskList::recordAsk(const std::string& bot, const std::string& session, const std::string& directory,
+                         const std::string& command, const std::string& reason, const std::string& call)
+{
+    if (reason.empty())
+        throw TaskError("a record of the ask hook needs the reason");
+    Transaction transaction(*this);
+    {
+        Statement same(*this,
+                       "SELECT 1 FROM asks WHERE closed = 0 AND bot = ? AND session = ? AND call = ? AND "
+                       "command = ? AND reason = ? AND created >= ?");
+        same.bind(bot).bind(session).bind(call).bind(command).bind(reason).bind(now() - AskMaxAge);
+        if (same.step())
+            return false; // a repeat
+    }
+    // A call with no id cannot be told from the one before it: the session waits at this one now.
+    if (call.empty())
+        Statement(*this, "UPDATE asks SET closed = 1 WHERE closed = 0 AND bot = ? AND session = ?")
+            .bind(bot)
+            .bind(session)
+            .run();
+    Statement(*this,
+              "INSERT INTO asks (bot, session, directory, command, reason, call, created) VALUES (?, ?, ?, ?, ?, ?, ?)")
+        .bind(bot)
+        .bind(session)
+        .bind(directory)
+        .bind(command)
+        .bind(reason)
+        .bind(call)
+        .bind(now())
+        .run();
+    // The old records only fill the file.
+    Statement(*this, "DELETE FROM asks WHERE created < ?").bind(now() - 7 * AskMaxAge).run();
+    log(0, bot, "asks", reason);
+    transaction.commit();
+    return true;
+}
+
+int TaskList::settleAsks(const std::string& session, const std::string& call)
+{
+    Transaction transaction(*this);
+    const int changed =
+        Statement(*this, "UPDATE asks SET closed = 1 WHERE closed = 0 AND session = ?1 AND (?2 = '' OR call = ?2)")
+            .bind(session)
+            .bind(call)
+            .run();
+    transaction.commit();
+    return changed;
+}
+
+std::vector<AskRecord> TaskList::asks()
+{
+    Statement read(*this,
+                   "SELECT id, bot, session, directory, command, reason, created, call FROM asks WHERE closed = 0 "
+                   "AND created >= ? ORDER BY id");
+    read.bind(now() - AskMaxAge);
+    std::vector<AskRecord> out;
+    while (read.step())
+        out.push_back({read.number(0), read.text(1), read.text(2), read.text(3), read.text(4), read.text(5),
+                       read.number(6), read.text(7)});
+    return out;
 }
 
 std::string TaskList::setting(const std::string& key)
@@ -1127,7 +1294,14 @@ Json toJson(const Notice& notice)
 {
     return {{"id", notice.id},     {"kind", notice.kind},
             {"text", notice.text}, {"task", notice.task ? Json(std::format("T-{}", notice.task)) : Json(nullptr)},
-            {"bot", notice.bot},   {"created", notice.created}};
+            {"bot", notice.bot},   {"created", notice.created},
+            {"key", notice.key}};
+}
+
+Json toJson(const AskRecord& ask)
+{
+    return {{"id", ask.id},           {"bot", ask.bot},       {"session", ask.session}, {"directory", ask.directory},
+            {"command", ask.command}, {"reason", ask.reason}, {"created", ask.created}, {"call", ask.call}};
 }
 
 Json toJson(const BotRow& bot)

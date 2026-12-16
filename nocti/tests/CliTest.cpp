@@ -159,9 +159,62 @@ TEST(Cli, AnswerAndSet)
     }
     EXPECT_EQ(shell.run({"tasks", "answer", "T-1", "the", "v3.6", "branch"}).out, "T-1: answered\n");
     EXPECT_NE(shell.run({"tasks", "show", "T-1"}).out.find("Answer: the v3.6 branch"), std::string::npos);
-    const Outcome again = shell.run({"tasks", "answer", "T-1", "x"});
-    EXPECT_EQ(again.status, 1);
-    EXPECT_EQ(again.err, "nocti tasks: T-1 has no open question\n");
+    // A repeat of the answer, and an answer for a question that is gone, change nothing, say so and are no
+    // error: two windows can both answer.
+    Outcome again = shell.run({"tasks", "answer", "T-1", "the", "v3.6", "branch"});
+    EXPECT_EQ(again.status, 0);
+    EXPECT_EQ(again.out, "T-1 has this answer already: nothing changed\n");
+    again = shell.run({"tasks", "answer", "T-1", "x"});
+    EXPECT_EQ(again.status, 0);
+    EXPECT_EQ(again.out, "T-1 has no open question: nothing changed\n");
+    EXPECT_EQ(again.err, "");
+    EXPECT_NE(shell.run({"tasks", "show", "T-1"}).out.find("Answer: the v3.6 branch"), std::string::npos);
+    const std::size_t refreshes = shell.started.size();
+    const Json gone = Json::parse(shell.run({"tasks", "answer", "T-1", "--json", "x"}).out);
+    EXPECT_EQ(gone["result"], "gone");
+    EXPECT_EQ(gone["task"], "T-1");
+    EXPECT_TRUE(gone["question"].is_null());
+    EXPECT_EQ(shell.started.size(), refreshes) << "an answer that changed nothing tells Agent Fleet nothing";
+    EXPECT_EQ(shell.run({"tasks", "answer", "T-9", "x"}).status, 1);
+
+    // The view names the question that it showed, and gives the text after "--".
+    {
+        TaskList list(shell.file("tasks.db"));
+        list.ask(1, "aster", "Which name?", {"--panel", "bar"});
+    }
+    Json needs = Json::parse(shell.run({"tasks", "needs", "--json"}).out);
+    ASSERT_EQ(needs.size(), 1U);
+    EXPECT_EQ(needs[0]["kind"], "question");
+    EXPECT_NE(shell.run({"tasks", "needs"}).out.find("question aster T-1: Which name? [--panel | bar]"),
+              std::string::npos);
+    std::vector<std::string> argv = needs[0]["actions"][0]["argv"].get<std::vector<std::string>>();
+    ASSERT_EQ(argv.at(0), "nocti");
+    argv.erase(argv.begin());
+    const Outcome picked = shell.run(argv);
+    EXPECT_EQ(picked.status, 0) << picked.err;
+    EXPECT_EQ(picked.out, "T-1: answered\n");
+    EXPECT_NE(shell.run({"tasks", "show", "T-1"}).out.find("Answer: --panel"), std::string::npos);
+    EXPECT_EQ(shell.run(argv).out, "T-1 has this answer already: nothing changed\n");
+    const Json answered =
+        Json::parse(shell.run({"tasks", "answer", "T-1", "--question", "2", "--json", "--", "--panel"}).out);
+    EXPECT_EQ(answered["result"], "repeat");
+    EXPECT_EQ(answered["question"]["answer"], "--panel");
+    EXPECT_EQ(shell.run({"tasks", "needs"}).out, "nothing waits for the owner\n");
+    // Two open questions: an answer with no number changes nothing, and its exit status is 1.
+    {
+        TaskList list(shell.file("tasks.db"));
+        list.ask(1, "aster", "Which color?", {});
+        list.ask(1, "aster", "Which size?", {});
+    }
+    const Outcome unclear = shell.run({"tasks", "answer", "T-1", "blue"});
+    EXPECT_EQ(unclear.status, 1);
+    EXPECT_NE(unclear.err.find("T-1 has 2 open questions (3, 4): name one with --question N"), std::string::npos)
+        << unclear.err;
+    EXPECT_EQ(Json::parse(shell.run({"tasks", "needs", "--json"}).out).size(), 2U);
+    EXPECT_EQ(shell.run({"tasks", "answer", "T-1", "--question", "two", "x"}).status, 2);
+    EXPECT_EQ(shell.run({"tasks", "answer", "T-1", "--question", "9", "x"}).status, 1);
+    EXPECT_EQ(shell.run({"tasks", "list", "--question", "1"}).status, 2);
+    EXPECT_EQ(shell.run({"tasks", "needs", "now"}).status, 2);
 
     EXPECT_NE(shell.run({"tasks", "set"}).out.find("usage-stop = 95"), std::string::npos);
     EXPECT_NE(shell.run({"tasks", "set", "usage-stop", "90"}).out.find("usage-stop = 90"), std::string::npos);
@@ -264,6 +317,108 @@ TEST(Cli, TheAskHookReadsTheCallAndPrintsAskOrNothing)
     EXPECT_NE(Json::parse(run.out)["hookSpecificOutput"]["permissionDecisionReason"].get<std::string>().find("--rule"),
               std::string::npos);
     run = shell.run({"ask-hook", "--rules", shell.file("none.json")}, call("ls"));
+    EXPECT_EQ(Json::parse(run.out)["hookSpecificOutput"]["permissionDecision"], "ask");
+}
+
+TEST(Cli, TheAskHookKeepsTheReasonForAViewUntilTheSessionGoesOn)
+{
+    Shell shell;
+    const std::string db = shell.file("tasks.db");
+    const auto call = [](const std::string& event, const std::string& command) {
+        return Json{{"hook_event_name", event},
+                    {"session_id", "session-1"},
+                    {"tool_name", "Bash"},
+                    {"tool_input", {{"command", command}}},
+                    {"cwd", "/w"}}
+            .dump();
+    };
+    const std::vector<std::string> hook = {"ask-hook", "--bot", "phee", "--db", db};
+    Outcome run = shell.run(hook, call("PreToolUse", "git tag v1.0.0 && echo " + std::string(400, 'x')));
+    EXPECT_EQ(run.status, 0);
+    EXPECT_EQ(Json::parse(run.out)["hookSpecificOutput"]["permissionDecision"], "ask");
+    Json needs = Json::parse(shell.run({"tasks", "needs", "--json"}).out);
+    ASSERT_EQ(needs.size(), 1U);
+    EXPECT_EQ(needs[0]["kind"], "ask");
+    EXPECT_EQ(needs[0]["bot"], "phee");
+    EXPECT_EQ(needs[0]["session"], "session-1");
+    EXPECT_EQ(needs[0]["directory"], "/w");
+    EXPECT_EQ(needs[0]["reason"], Json::parse(run.out)["hookSpecificOutput"]["permissionDecisionReason"]);
+    // The command is cut: the list keeps a line of it, not a script.
+    EXPECT_TRUE(needs[0]["command"].get<std::string>().starts_with("git tag v1.0.0 && echo xxx"));
+    EXPECT_EQ(needs[0]["command"].get<std::string>().size(), 300U);
+    // Agent Fleet reads the list again.
+    ASSERT_FALSE(shell.started.empty());
+    EXPECT_EQ(shell.started.back(), (std::vector<std::string>{"aglow", "run", "agent-fleet", "refresh"}));
+    EXPECT_EQ(Json::parse(shell.run({"status", "--json"}).out)["needs"][0]["kind"], "ask");
+    EXPECT_NE(shell.run({"status"}).out.find("Needs you\n  "), std::string::npos);
+
+    // The call ran (PostToolUse), or the session stopped (Stop): the record closes, and the hook says nothing.
+    run = shell.run(hook, call("PostToolUse", "git tag v1.0.0"));
+    EXPECT_EQ(run.status, 0);
+    EXPECT_EQ(run.out, "");
+    EXPECT_EQ(shell.run({"tasks", "needs"}).out, "nothing waits for the owner\n");
+    // A call of another event never asks, also for a command that a rule matches.
+    EXPECT_EQ(shell.run(hook, call("Stop", "git tag v2")).out, "");
+    EXPECT_EQ(shell.run({"tasks", "needs"}).out, "nothing waits for the owner\n");
+
+    // The next call of the session that asks nothing closes the record too.
+    shell.run(hook, call("PreToolUse", "gh release create v1"));
+    ASSERT_EQ(Json::parse(shell.run({"tasks", "needs", "--json"}).out).size(), 1U);
+    const std::size_t refreshes = shell.started.size();
+    EXPECT_EQ(shell.run(hook, call("PreToolUse", "ls")).out, "");
+    EXPECT_EQ(shell.run({"tasks", "needs"}).out, "nothing waits for the owner\n");
+    EXPECT_EQ(shell.started.size(), refreshes + 1);
+    // A call that changes nothing of the list tells Agent Fleet nothing.
+    shell.run(hook, call("PreToolUse", "ls"));
+    EXPECT_EQ(shell.started.size(), refreshes + 1);
+
+    // A client that names its calls (`tool_use_id`): the session can wait at one call while its other calls
+    // and its subagents go on, so only the call itself, or the end of the turn, closes the record.
+    const auto named = [](const std::string& event, const std::string& id, const std::string& command) {
+        return Json{{"hook_event_name", event},
+                    {"session_id", "session-2"},
+                    {"tool_use_id", id},
+                    {"tool_name", "Bash"},
+                    {"tool_input", {{"command", command}}},
+                    {"cwd", "/w"}}
+            .dump();
+    };
+    const auto waiting = [&] {
+        return Json::parse(shell.run({"tasks", "needs", "--json"}).out);
+    };
+    shell.run(hook, named("PreToolUse", "call-1", "git tag v2.0.0"));
+    ASSERT_EQ(waiting().size(), 1U);
+    EXPECT_EQ(waiting()[0]["call"], "call-1");
+    shell.run(hook, named("PreToolUse", "call-2", "ls"));
+    shell.run(hook, named("PostToolUse", "call-2", "ls"));
+    EXPECT_EQ(waiting().size(), 1U) << "another call of the session closes nothing";
+    shell.run(hook, named("PreToolUse", "call-3", "gh release create v2.0.0"));
+    EXPECT_EQ(waiting().size(), 2U);
+    shell.run(hook, named("PostToolUse", "call-1", "git tag v2.0.0"));
+    ASSERT_EQ(waiting().size(), 1U);
+    EXPECT_EQ(waiting()[0]["call"], "call-3");
+    // A call that failed closes its own record only.
+    shell.run(hook, named("PreToolUse", "call-4", "git tag v3.0.0"));
+    shell.run(hook, named("PostToolUseFailure", "call-4", "git tag v3.0.0"));
+    ASSERT_EQ(waiting().size(), 1U);
+    EXPECT_EQ(waiting()[0]["call"], "call-3");
+    // The owner denied call-3: no PostToolUse comes, and the end of the turn closes the record.
+    shell.run(hook, Json{{"hook_event_name", "Stop"}, {"session_id", "session-2"}}.dump());
+    EXPECT_TRUE(waiting().empty());
+
+    // Without --bot, and without the id of the session, the hook keeps nothing.
+    shell.run({"ask-hook", "--db", db}, call("PreToolUse", "git tag v3"));
+    run = shell.run(hook, Json{{"tool_name", "Bash"}, {"tool_input", {{"command", "git tag v3"}}}}.dump());
+    EXPECT_EQ(Json::parse(run.out)["hookSpecificOutput"]["permissionDecision"], "ask");
+    EXPECT_EQ(shell.run({"tasks", "needs"}).out, "nothing waits for the owner\n");
+    // A list that cannot open does not change the answer of the hook.
+    shell.write("a-file", "x");
+    run = shell.run({"ask-hook", "--bot", "phee", "--db", shell.file("a-file/tasks.db")},
+                    call("PreToolUse", "git tag v4"));
+    EXPECT_EQ(run.status, 0);
+    EXPECT_EQ(Json::parse(run.out)["hookSpecificOutput"]["permissionDecision"], "ask");
+    // A wrong id of a bot makes every call ask, as every wrong option does.
+    run = shell.run({"ask-hook", "--bot", "Not A Bot", "--db", db}, call("PreToolUse", "ls"));
     EXPECT_EQ(Json::parse(run.out)["hookSpecificOutput"]["permissionDecision"], "ask");
 }
 

@@ -31,8 +31,8 @@ struct StatusSources
 
 /// The facts of `nocti status` as JSON: bots (with the lock, the usage windows, the cooldown and the task),
 /// tasks (the active ones, and the counts), slots and waiters (`run-slot --status --json`), pr_waits
-/// (`pr-wait --status --json`), sessions (`afterglow mux ls --json`) and notices. A source that gives no
-/// answer is null.
+/// (`pr-wait --status --json`), sessions (`afterglow mux ls --json`), notices and needs (what waits for the
+/// owner, Needs.h). A source that gives no answer is null.
 nlohmann::json gatherStatus(TaskList& tasks, const StatusSources& sources);
 
 /// The same as text, for a terminal.

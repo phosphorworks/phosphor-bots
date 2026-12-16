@@ -4,6 +4,7 @@
 #include "Status.h"
 
 #include "Files.h"
+#include "Needs.h"
 #include "Usage.h"
 
 #include <charconv>
@@ -189,6 +190,7 @@ Json gatherStatus(TaskList& tasks, const StatusSources& sources)
     status["notices"] = Json::array();
     for (const auto& notice : tasks.notices(20))
         status["notices"].push_back(toJson(notice));
+    status["needs"] = needsOwner(tasks);
     return status;
 }
 
@@ -286,6 +288,12 @@ std::string statusText(const Json& status, std::int64_t now)
                                number(session, "tabs"), number(session, "panes"),
                                spanText(now - number(session, "created")));
         }
+    }
+    if (status.contains("needs") && status["needs"].is_array() && !status["needs"].empty()) {
+        out += "Needs you\n";
+        std::istringstream lines(needsText(status["needs"]));
+        for (std::string line; std::getline(lines, line);)
+            out += "  " + line + "\n";
     }
     out += "Notices\n";
     if (status["notices"].empty())

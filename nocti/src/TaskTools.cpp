@@ -4,6 +4,8 @@
 #include "TaskTools.h"
 
 #include "DirCheck.h"
+#include "Log.h"
+#include "Status.h"
 
 #include <format>
 
@@ -206,6 +208,65 @@ Json TaskTools::report(const Json& arguments)
     return {{"task", std::format("T-{}", id)}, {"report", "kept"}};
 }
 
+Json TaskTools::ask(const Json& arguments)
+{
+    const std::string question = textOf(arguments, "question");
+    if (question.empty())
+        throw ToolError("question is needed: what the owner must decide, in a sentence or two");
+    if (question.size() > QuestionBytes)
+        throw ToolError(std::format("the question is longer than {} bytes: make it shorter", QuestionBytes));
+    std::vector<std::string> options;
+    if (const auto it = arguments.find("options"); it != arguments.end() && !it->is_null()) {
+        if (!it->is_array())
+            throw ToolError("options is not a list");
+        if (it->size() > MaxOptions)
+            throw ToolError(std::format("a question has {} options at most", MaxOptions));
+        for (const auto& option : *it) {
+            if (!option.is_string() || option.get<std::string>().empty()
+                || option.get<std::string>().size() > OptionBytes)
+                throw ToolError(std::format("an option is a text of 1 to {} bytes", OptionBytes));
+            options.push_back(option.get<std::string>());
+        }
+    }
+    const std::int64_t id = taskOf(arguments);
+    const Question asked = list().ask(id, m_options.bot, question, options);
+    wrote();
+    return {{"task", std::format("T-{}", id)},
+            {"question", asked.id},
+            {"state", "asked"},
+            {"next",
+             "Do not wait for the answer. Go on with the steps that do not need it. The answer comes as "
+             "an event of the kind answer with this task and question."}};
+}
+
+int TaskTools::deliverAnswers(const Tell& tell)
+{
+    if (!tell)
+        return 0;
+    try {
+        int count = 0;
+        for (const auto& question : list().pendingAnswers(m_options.bot)) {
+            const std::string task = std::format("T-{}", question.task);
+            tell(std::format("The owner answered the question of {} (\"{}\"): {}", task,
+                             cutLine(question.question, 200), question.answer.value_or("")),
+                 {{"kind", "answer"}, {"task", task}, {"question", std::to_string(question.id)}});
+            list().markDelivered(question.id);
+            ++count;
+        }
+        const std::lock_guard lock(m_mutex);
+        m_deliverProblem.clear();
+        return count;
+    } catch (const std::exception& problem) {
+        // What ran or failed, never what was said: the error of the list names no question and no answer.
+        const std::lock_guard lock(m_mutex);
+        if (m_deliverProblem != problem.what()) {
+            m_deliverProblem = problem.what();
+            Bots::Log::info(m_options.bot, "the answers of the task list: {}", problem.what());
+        }
+        return 0;
+    }
+}
+
 void TaskTools::registerTools(McpServer& mcp)
 {
     const auto wrap = [this](auto method) {
@@ -278,6 +339,25 @@ void TaskTools::registerTools(McpServer& mcp)
                   {"properties", {{"task", task}, {"text", {{"type", "string"}}}}},
                   {"required", {"task", "text"}}},
                  wrap(&TaskTools::report)});
+    mcp.addTool(
+        {"task_ask",
+         "Asks the owner a question about a task this bot has, and returns at once. The question shows in the "
+         "owner's view with its options. Do not wait for the answer and do not guess it: go on with the steps "
+         "that do not need it. The answer comes later as an event of the kind answer (a channel event, or an "
+         "event of discord_next) with the task and the number of the question. The same open question again "
+         "is one question.",
+         {{"type", "object"},
+          {"properties",
+           {{"task", task},
+            {"question", {{"type", "string"}, {"description", "what the owner must decide, in a sentence or two"}}},
+            {"options",
+             {{"type", "array"},
+              {"items", {{"type", "string"}}},
+              {"description",
+               "the answers to choose from: 8 at most, each of 200 bytes at most. Give none for an answer in "
+               "words"}}}}},
+          {"required", {"task", "question"}}},
+         wrap(&TaskTools::ask)});
 }
 
 } // namespace Nocti

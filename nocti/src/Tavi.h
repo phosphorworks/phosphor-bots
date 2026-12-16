@@ -194,6 +194,7 @@ private:
     std::map<Bots::Snowflake, std::pair<Bots::Snowflake, Bots::Snowflake>> m_seen; ///< channel -> (message, guild)
     std::map<Bots::Snowflake, Suggestion> m_suggestions; ///< the router's suggestion -> what it suggests
     std::int64_t m_since = 0;
+    std::int64_t m_slotsWatched = 0; ///< the time of the last pass of the slot watcher
     std::int64_t m_messages = 0; ///< the owner's messages that it read
     std::int64_t m_modelAnswers = 0;
     std::int64_t m_handed = 0;
