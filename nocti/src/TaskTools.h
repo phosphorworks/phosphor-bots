@@ -17,7 +17,8 @@ namespace Nocti {
 
 /// The MCP tools of the shared task list, the same for Claude Code and Antigravity: task_open, task_claim,
 /// task_update, task_finish, task_report and task_ask. Each acts as one bot. After a write, Agent Fleet reads its
-/// sections again (Fleet::refresh).
+/// sections again (Fleet::refresh). A claim and the end of a task set the header fields of the bot's pane
+/// (Fleet::paneVars).
 class TaskTools
 {
 public:
@@ -47,6 +48,10 @@ public:
     nlohmann::json update(const nlohmann::json& arguments);
     nlohmann::json finish(const nlohmann::json& arguments);
     nlohmann::json report(const nlohmann::json& arguments);
+    /// Sets the header fields of the bot's pane (`agent_x_account`, `agent_x_route` and `agent_x_task`) for the
+    /// task that the bot has now, or takes the route and the task away when it has none. The session calls it
+    /// at its start, and the tools after a claim and after the end of a task.
+    void showTask();
     nlohmann::json ask(const nlohmann::json& arguments);
 
     /// Gives the session each answer for a task that this bot has now, that the session did not get yet (the

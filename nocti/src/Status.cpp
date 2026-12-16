@@ -147,6 +147,21 @@ std::string windowLine(const Json& window)
 
 } // namespace
 
+std::string fieldText(const Json& object, const char* key)
+{
+    return text(object, key);
+}
+
+std::int64_t fieldNumber(const Json& object, const char* key)
+{
+    return number(object, key);
+}
+
+bool fieldFlag(const Json& object, const char* key)
+{
+    return flag(object, key);
+}
+
 Json gatherStatus(TaskList& tasks, const StatusSources& sources)
 {
     Json status;
@@ -178,14 +193,14 @@ Json gatherStatus(TaskList& tasks, const StatusSources& sources)
                         {"done_today", tasks.list("today", sources.dayStart).size()}};
     Json slots = nullptr;
     Json waits = nullptr;
-    if (!sources.root.empty()) {
+    if (!sources.root.empty() && sources.slots)
         slots = jsonOf(sources.run, {sources.root + "/workspace/tools/run-slot", "--status", "--json"});
+    if (!sources.root.empty() && sources.prWaits)
         waits = jsonOf(sources.run, {sources.root + "/workspace/tools/pr-wait", "--status", "--json"});
-    }
     status["slots"] = slots.is_object() && slots.contains("slots") ? slots["slots"] : Json(nullptr);
     status["waiters"] = slots.is_object() && slots.contains("waiters") ? slots["waiters"] : Json(nullptr);
     status["pr_waits"] = waits.is_object() && waits.contains("runs") ? waits["runs"] : Json(nullptr);
-    const Json sessions = jsonOf(sources.run, {"afterglow", "mux", "ls", "--json"});
+    const Json sessions = sources.sessions ? jsonOf(sources.run, {"afterglow", "mux", "ls", "--json"}) : Json(nullptr);
     status["sessions"] = sessions.is_array() ? sessions : Json(nullptr);
     status["notices"] = Json::array();
     for (const auto& notice : tasks.notices(20))

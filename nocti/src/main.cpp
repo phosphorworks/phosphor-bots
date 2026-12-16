@@ -129,7 +129,11 @@ int main(int argc, char** argv)
     }
     const auto taskList = lazyTaskList(tasksPath);
     // The task list knows the bot from its first session on. A list that cannot open does not stop the bot.
-    const auto recordBot = [&instructionsConfig, taskList, agent] {
+    const auto recordBot = [&instructionsConfig, taskList, agent, &fleet] {
+        // The header of the bot's pane names the account from the start of the session. A row of the Bots
+        // section finds the pane by it.
+        if (!instructionsConfig.account.empty())
+            fleet.paneVars({{"agent_x_account", instructionsConfig.account}});
         try {
             const auto list = taskList();
             list->registerBot({instructionsConfig.bot,
@@ -166,10 +170,13 @@ int main(int argc, char** argv)
         });
     };
     // Discord hears nothing until the session is initialized.
-    mcp.onInitialized = [&bot, recordBot] {
+    mcp.onInitialized = [&bot, recordBot, &taskTools] {
         bot.start();
-        if (!bot.passive())
+        if (!bot.passive()) {
             recordBot();
+            // A session that starts with a task shows it in the header of its pane.
+            taskTools.showTask();
+        }
     };
     Log::info(id, "{}",
               !bot.passive() ? "up; waiting for the session"

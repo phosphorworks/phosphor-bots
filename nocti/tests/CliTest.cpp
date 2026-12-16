@@ -5,11 +5,16 @@
 
 #include "Tasks.h"
 #include "TestDir.h"
+#include "TestSandbox.h"
 #include "Usage.h"
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <map>
 #include <sstream>
 
 using namespace Nocti;
@@ -32,6 +37,8 @@ struct Outcome
 struct Shell : TestDir
 {
     std::vector<std::vector<std::string>> started;
+    /// What a tool prints, by the last part of its path (run-slot, pr-wait, afterglow). Another one fails.
+    std::map<std::string, std::string> answers;
     std::int64_t clock = Now;
     bool refresh = true; ///< given to the mode, so that the environment of the test run decides nothing
 
@@ -42,14 +49,15 @@ struct Shell : TestDir
     Outcome run(std::vector<std::string> args, const std::string& input = {})
     {
         // The options stand before the words, as the text of `add` and `answer` takes all after its start.
-        if (args[0] == "tasks" || args[0] == "status" || args[0] == "cooldown")
+        if (args[0] == "tasks" || args[0] == "status" || args[0] == "cooldown" || args[0] == "fleet")
             args.insert(args.begin() + 1, {"--db", file("tasks.db")});
         if (args[0] == "usage" || args[0] == "cooldown")
             args.insert(args.begin() + 1, {"--state", file("state")});
         CliEnv env;
         env.run = [this](const std::vector<std::string>& argv) -> std::optional<std::string> {
             started.push_back(argv);
-            return std::nullopt;
+            const auto answer = answers.find(std::filesystem::path(argv[0]).filename().string());
+            return answer == answers.end() ? std::nullopt : std::optional<std::string>(answer->second);
         };
         env.now = [this] {
             return clock;
@@ -502,4 +510,167 @@ TEST(Cli, StatusPrintsTextOrJson)
     EXPECT_EQ(Json::parse(run.out)["counts"]["open"], 1);
     ASSERT_EQ(shell.started.size(), 3U);
     EXPECT_EQ(shell.started[0][0], "/elsewhere/workspace/tools/run-slot");
+}
+
+namespace {
+
+/// The tools of a fleet command, by the last part of the path of each one.
+std::vector<std::string> toolsOf(const Shell& shell)
+{
+    std::vector<std::string> names;
+    for (const auto& argv : shell.started)
+        names.push_back(std::filesystem::path(argv[0]).filename().string());
+    return names;
+}
+
+} // namespace
+
+TEST(Cli, FleetPrintsTheRowsOfAgentFleetAsOneLineOfJson)
+{
+    Shell shell;
+    shell.answers["run-slot"] =
+        R"({"slots": [{"slot": 1, "state": "held", "holder": "nocti", "since": 1797399000, "command": ["ctest"]},
+                      {"slot": 2, "state": "free"}], "waiters": []})";
+    shell.answers["pr-wait"] =
+        R"({"runs": [{"prs": [{"pr": "workspace#70", "owner": "phosphorworks", "repo": "workspace", "number": 70,
+                               "result": "failed", "checks_passed": 6, "checks_total": 7}]}]})";
+    shell.answers["afterglow"] = R"([{"name": "7", "agent": true, "created": 1797396400, "used": 1797400000}])";
+    shell.run({"tasks", "add", "check the OBS rebuild"});
+    shell.started.clear();
+
+    // Each command starts only the tools that its rows need, so that it ends inside the 5 seconds of Agent Fleet.
+    const Outcome bots = shell.run({"fleet", "bots", "--root", "/pw"});
+    EXPECT_EQ(bots.status, 0) << bots.err;
+    EXPECT_EQ(bots.out.find('\n'), bots.out.size() - 1);
+    EXPECT_EQ(Json::parse(bots.out)["rows"][0]["title"], "tasks · 1 open · 0 done today");
+    EXPECT_EQ(toolsOf(shell), (std::vector<std::string>{"run-slot"}));
+    EXPECT_EQ(shell.started[0], (std::vector<std::string>{"/pw/workspace/tools/run-slot", "--status", "--json"}));
+
+    shell.started.clear();
+    const Json topbar = Json::parse(shell.run({"fleet", "topbar", "--root", "/pw"}).out);
+    EXPECT_EQ(topbar["rows"][0]["title"], "slots 1/2 held");
+    EXPECT_EQ(topbar["rows"][1]["title"], "bots up 1h 0m");
+    EXPECT_EQ(toolsOf(shell), (std::vector<std::string>{"run-slot", "afterglow"}));
+
+    shell.started.clear();
+    const Json needs = Json::parse(shell.run({"fleet", "needs", "--root", "/pw"}).out);
+    EXPECT_EQ(needs["rows"][0]["title"], "workspace#70: failed");
+    EXPECT_EQ(toolsOf(shell), (std::vector<std::string>{"pr-wait"}));
+
+    shell.started.clear();
+    const Json panel = Json::parse(shell.run({"fleet", "panel", "--root", "/pw"}).out);
+    EXPECT_EQ(panel["tabs"]["slots"]["label"], "Slots 1/2");
+    EXPECT_EQ(panel["tabs"]["board"]["label"], "Board 1");
+    EXPECT_EQ(toolsOf(shell), (std::vector<std::string>{"run-slot", "pr-wait"}));
+
+    shell.started.clear();
+    const Json tasks = Json::parse(shell.run({"fleet", "tasks", "--all"}).out);
+    EXPECT_EQ(tasks["tasks"][0]["title"], "T-1 open · no bot · check the OBS rebuild");
+    EXPECT_TRUE(Json::parse(shell.run({"fleet", "tasks", "--today"}).out)["tasks"].empty());
+    // One task by its id, for a list that is long. An id that the list does not have gives no task.
+    EXPECT_EQ(Json::parse(shell.run({"fleet", "tasks", "--id", "T-1"}).out)["tasks"][0]["id"], "T-1");
+    EXPECT_TRUE(Json::parse(shell.run({"fleet", "tasks", "--id", "T-9"}).out)["tasks"].empty());
+    EXPECT_EQ(shell.run({"fleet", "tasks", "--id", "nine"}).status, 2);
+    EXPECT_EQ(shell.run({"fleet", "bots", "--id", "T-1"}).status, 2);
+    const Json spawn = Json::parse(shell.run({"fleet", "spawn", "--root", "/pw"}).out);
+    EXPECT_EQ(spawn["tasks"][0]["id"], "T-1");
+    // A read starts no tool, and tells Agent Fleet nothing.
+    EXPECT_TRUE(shell.started.empty());
+}
+
+TEST(Cli, FleetTakesItsToolsFromTheSettingOfTheList)
+{
+    Shell shell;
+    shell.answers["run-slot"] = R"({"slots": [{"slot": 1, "state": "free"}], "waiters": []})";
+    // With no folder of the repositories, the slots are unknown, and the command still prints rows.
+    EXPECT_EQ(Json::parse(shell.run({"fleet", "topbar"}).out)["rows"][0]["title"], "slots unknown");
+    shell.run({"tasks", "set", "work-root", "/elsewhere"});
+    shell.started.clear();
+    EXPECT_EQ(Json::parse(shell.run({"fleet", "topbar"}).out)["rows"][0]["title"], "slots 0/1 held");
+    EXPECT_EQ(shell.started[0][0], "/elsewhere/workspace/tools/run-slot");
+}
+
+TEST(Cli, ACheckOfARelativeDirectoryIsUnderTheDirectoryOfTheCommand)
+{
+    // `nocti check . claude` is the check of a spawn preset: it runs in the directory of the new session.
+    Shell shell;
+    shell.write("pw/workspace/workspace.repos", "");
+    shell.write("pw/.worktrees/fix-x/Afterglow/.claude/settings.json", "{}");
+    shell.write("pw/Afterglow/.claude/settings.json", "{}");
+    const auto checkIn = [&](const std::string& directory, const std::string& agent) {
+        CliEnv env;
+        env.cwd = shell.file(directory);
+        std::istringstream in;
+        std::ostringstream out;
+        std::ostringstream err;
+        const auto status = runCli({"check", ".", agent}, in, out, err, env);
+        return Outcome{status.value_or(-1), out.str(), err.str()};
+    };
+    EXPECT_EQ(checkIn("pw/.worktrees/fix-x/Afterglow", "claude").status, 0);
+    EXPECT_EQ(checkIn("pw/.worktrees/fix-x/Afterglow", "agy").status, 1);
+    const Outcome main = checkIn("pw/Afterglow", "claude");
+    EXPECT_EQ(main.status, 1);
+    EXPECT_NE(main.out.find("main checkout"), std::string::npos) << main.out;
+}
+
+TEST(Cli, FleetRefusesAWrongCommandLine)
+{
+    Shell shell;
+    EXPECT_EQ(shell.run({"fleet"}).status, 2);
+    EXPECT_EQ(shell.run({"fleet", "rows"}).status, 2);
+    EXPECT_EQ(shell.run({"fleet", "bots", "needs"}).status, 2);
+    EXPECT_EQ(shell.run({"fleet", "bots", "--today"}).status, 2);
+    EXPECT_EQ(shell.run({"fleet", "bots", "--json"}).status, 2);
+    EXPECT_NE(shell.run({"fleet", "rows"}).err.find("bots, topbar, needs, panel, tasks and spawn"), std::string::npos);
+}
+
+TEST(Cli, FleetStartsTheToolsOfTheWorkspaceAndDoesNotWaitLongForThem)
+{
+    // The real runner, with stub tools in a folder of the test: the path of each tool is under the root.
+    const TestDir dir("cli-fleet");
+    const auto tool = [&](const std::string& name, const std::string& script) {
+        const std::string path = dir.file("pw/workspace/tools/" + name);
+        dir.write("pw/workspace/tools/" + name, "#!/bin/sh\n" + script + "\n");
+        std::filesystem::permissions(path, std::filesystem::perms::owner_all);
+        return path;
+    };
+    const std::string runSlot = tool("run-slot",
+                                     R"(echo "$*" >> "$(dirname "$0")/calls.log"
+echo '{"slots": [{"slot": 1, "state": "held", "holder": "nocti", "since": 1}, {"slot": 2, "state": "free"}], "waiters": [{"holder": "phee", "since": 1}]}')");
+    const std::string prWait = tool("pr-wait", "sleep 30");
+    const AllowCommandsUnderTest allowed({runSlot, prWait});
+    const auto run = [&](const std::vector<std::string>& args) {
+        std::istringstream in;
+        std::ostringstream out;
+        std::ostringstream err;
+        const auto status = runCli(args, in, out, err);
+        return Outcome{status.value_or(-1), out.str(), err.str()};
+    };
+    const std::vector<std::string> options = {"--db", dir.file("tasks.db"), "--root", dir.file("pw")};
+    const auto with = [&](std::vector<std::string> args) {
+        args.insert(args.end(), options.begin(), options.end());
+        return args;
+    };
+    const Outcome topbar = run(with({"fleet", "topbar"}));
+    ASSERT_EQ(topbar.status, 0) << topbar.err;
+    // The stub of afterglow in the sandbox fails: the row of the sessions is absent, and the slots show.
+    const Json rows = Json::parse(topbar.out);
+    ASSERT_EQ(rows["rows"].size(), 1U);
+    EXPECT_EQ(rows["rows"][0]["title"], "slots 1/2 held · 1 waits");
+    EXPECT_EQ(takeStubCalls(), (std::vector<std::string>{"afterglow mux ls --json"}));
+    std::ifstream log(dir.file("pw/workspace/tools/calls.log"));
+    std::string call;
+    std::getline(log, call);
+    EXPECT_EQ(call, "--status --json");
+
+    // A tool that hangs is stopped after 2 seconds, so the command ends inside the 5 seconds of Agent Fleet.
+    const auto before = std::chrono::steady_clock::now();
+    const Outcome needs = run(with({"fleet", "needs"}));
+    const auto took = std::chrono::steady_clock::now() - before;
+    EXPECT_EQ(needs.status, 0) << needs.err;
+    EXPECT_EQ(Json::parse(needs.out)["rows"].size(), 0U);
+    // The tool sleeps for 30 seconds: a stop that misses it takes that long. The bound leaves room for a
+    // loaded machine.
+    EXPECT_LT(took, std::chrono::seconds(10));
+    EXPECT_GE(took, std::chrono::milliseconds(1500));
 }

@@ -3,6 +3,7 @@
 
 #include "Fleet.h"
 
+#include "Rows.h"
 #include "TestGuard.h"
 
 #include <atomic>
@@ -10,6 +11,7 @@
 #include <chrono>
 #include <csignal>
 #include <cstdlib>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -159,6 +161,11 @@ struct Fleet::Calls
     };
     std::mutex mutex;
     std::vector<Call> calls;
+    /// The pane variables that no call wrote yet, by name: the newest value of each one.
+    std::mutex varsMutex;
+    std::map<std::string, std::string> vars;
+    /// One call writes pane variables at a time, so that an older value never lands after a newer one.
+    std::mutex writeMutex;
 };
 
 Fleet::Fleet(bool refresh, std::string pane, CommandRunner runner)
@@ -178,6 +185,13 @@ Fleet::~Fleet()
 
 void Fleet::start(std::vector<std::string> argv)
 {
+    start([runner = m_runner, argv = std::move(argv)] {
+        runner(argv);
+    });
+}
+
+void Fleet::start(std::function<void()> work)
+{
     const std::lock_guard lock(m_calls->mutex);
     // Join the calls that ended, and only those: a tool's answer never waits for a call that still runs.
     std::erase_if(m_calls->calls, [](Calls::Call& call) {
@@ -187,8 +201,8 @@ void Fleet::start(std::vector<std::string> argv)
         return true;
     });
     auto done = std::make_shared<std::atomic<bool>>(false);
-    m_calls->calls.push_back({std::thread([runner = m_runner, argv = std::move(argv), done] {
-                                  runner(argv);
+    m_calls->calls.push_back({std::thread([call = std::move(work), done] {
+                                  call();
                                   done->store(true);
                               }),
                               done});
@@ -206,6 +220,35 @@ void Fleet::report(const std::string& state)
     // that has the focus, so it does not run.
     if (!m_pane.empty())
         start({"aglow", "run", "agent-fleet", "report", state});
+}
+
+void Fleet::paneVars(const std::vector<std::pair<std::string, std::string>>& vars)
+{
+    // In a pane, afterglow acts on the pane of AFTERGLOW_PANE_ID. Outside one, it would change the pane that
+    // has the focus, so it does not run.
+    if (m_pane.empty() || vars.empty())
+        return;
+    {
+        const std::lock_guard lock(m_calls->varsMutex);
+        for (const auto& [name, value] : vars)
+            m_calls->vars[name] = cleanText(value, 64);
+    }
+    // Each call runs on a thread of its own, and two threads have no order. So a call writes what waits when
+    // it runs, not what its caller gave: the last value of each variable is the one that stays in the pane.
+    start([runner = m_runner, calls = m_calls.get()] {
+        const std::lock_guard write(calls->writeMutex);
+        std::map<std::string, std::string> waiting;
+        {
+            const std::lock_guard lock(calls->varsMutex);
+            waiting.swap(calls->vars);
+        }
+        if (waiting.empty())
+            return;
+        std::vector<std::string> argv = {"afterglow", "ctl", "set-user-var"};
+        for (const auto& [name, value] : waiting)
+            argv.push_back(name + "=" + value);
+        runner(argv);
+    });
 }
 
 void Fleet::join()

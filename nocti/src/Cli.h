@@ -23,9 +23,11 @@ struct CliEnv
     /// Whether a write tells Agent Fleet to read the list again. None: yes, unless the process variable
     /// NOCTI_FLEET_REFRESH is 0.
     std::optional<bool> fleetRefresh;
+    /// The path of this program, for the command lines that `fleet` prints. Empty: the path of the process.
+    std::string program;
 };
 
-/// The modes of `nocti` that are commands, not a bot: `tasks`, `status`, `check`, `ask-hook`, `usage`,
+/// The modes of `nocti` that are commands, not a bot: `tasks`, `status`, `fleet`, `check`, `ask-hook`, `usage`,
 /// `cooldown` and `route`. They read no env file and need no bot. Returns the exit status, or nothing when @p args
 /// (without the program's name) name none of them.
 ///
@@ -33,6 +35,9 @@ struct CliEnv
 ///               [--verify] REQUEST... | route T-N big|small | give T-N BOT | cancel T-N |
 ///               answer T-N [--question N] TEXT... | needs | set [KEY [VALUE]]] [--json] [--db FILE]
 ///   nocti status [--json] [--root DIR] [--db FILE]
+///   nocti fleet bots | topbar | needs [--root DIR] [--db FILE]   rows for Agent Fleet of Afterglow, as JSON
+///   nocti fleet panel | spawn [--root DIR] [--db FILE]           what the `bots` package shows, as JSON
+///   nocti fleet tasks [--all|--active|--today|--id T-N] [--db FILE]   the task list of the `bots` package
 ///   nocti check DIR AGENT [--root DIR] [--json]
 ///   nocti ask-hook [--rules FILE] [--bot ID] [--db FILE]   a PreToolUse hook: the call on standard input. With
 ///                                                  --bot, also a PostToolUse, PostToolUseFailure and Stop hook

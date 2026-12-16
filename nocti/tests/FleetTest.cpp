@@ -76,6 +76,51 @@ TEST(Fleet, AReportGoesOnlyFromAPane)
     EXPECT_EQ(recorder.calls[0], (std::vector<std::string>{"aglow", "run", "agent-fleet", "report", "idle"}));
 }
 
+TEST(Fleet, ThePaneVariablesGoOnlyFromAPane)
+{
+    Recorder recorder;
+    {
+        Fleet outside(true, "", recorder.runner());
+        outside.paneVars({{"agent_x_task", "T-41"}});
+    }
+    EXPECT_TRUE(recorder.calls.empty());
+    {
+        Fleet inPane(false, "7", recorder.runner());
+        inPane.paneVars({});
+        // A value is one clean line of 64 bytes at most, and an empty value takes the field away.
+        inPane.paneVars({{"agent_x_account", "claude-1"},
+                         {"agent_x_route", "small\nby \x1b[31mmodel"},
+                         {"agent_x_task", ""},
+                         {"agent_x_long", std::string(100, 'x')}});
+    }
+    ASSERT_EQ(recorder.calls.size(), 1U);
+    EXPECT_EQ(recorder.calls[0],
+              (std::vector<std::string>{"afterglow", "ctl", "set-user-var", "agent_x_account=claude-1",
+                                        "agent_x_long=" + std::string(61, 'x') + "…",
+                                        "agent_x_route=small by  [31mmodel", "agent_x_task="}));
+}
+
+TEST(Fleet, TheLastValueOfAPaneVariableStays)
+{
+    // The calls run on threads with no order. Whatever the order, the last command line that names a
+    // variable has the value of the last call.
+    for (int round = 0; round < 20; ++round) {
+        Recorder recorder;
+        {
+            Fleet fleet(false, "7", recorder.runner());
+            fleet.paneVars({{"agent_x_task", "T-1"}});
+            fleet.paneVars({{"agent_x_task", "T-2"}, {"agent_x_route", "small"}});
+            fleet.paneVars({{"agent_x_task", ""}});
+        }
+        std::map<std::string, std::string> last;
+        for (const auto& call : recorder.calls)
+            for (std::size_t i = 3; i < call.size(); ++i)
+                last[call[i].substr(0, call[i].find('='))] = call[i].substr(call[i].find('=') + 1);
+        EXPECT_EQ(last["agent_x_task"], "");
+        EXPECT_EQ(last["agent_x_route"], "small");
+    }
+}
+
 TEST(Fleet, ManyCallsAllRun)
 {
     Recorder recorder;

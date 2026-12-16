@@ -200,6 +200,58 @@ TEST(TaskTools, OneBotWinsAClaim)
               std::string::npos);
 }
 
+TEST(TaskTools, AClaimSetsTheHeaderFieldsOfThePaneAndTheEndTakesThemAway)
+{
+    World world;
+    std::mutex mutex;
+    std::vector<std::vector<std::string>> calls;
+    // A bot in a pane, with the refresh off: every call is one of the pane variables.
+    Fleet inPane(false, "7", [&](const std::vector<std::string>& argv) -> std::optional<std::string> {
+        const std::lock_guard lock(mutex);
+        calls.push_back(argv);
+        return std::nullopt;
+    });
+    TaskTools tools(world.optionsOf("nocti", "claude-1"), world.opener(), &inPane);
+    world.list->add({"check the rebuild", world.worktree, "", "small", "model", 0.93, "tavi", "", false});
+    tools.claim({{"task", "T-1"}});
+    inPane.join();
+    ASSERT_EQ(calls.size(), 1U);
+    EXPECT_EQ(calls[0],
+              (std::vector<std::string>{"afterglow", "ctl", "set-user-var", "agent_x_account=claude-1",
+                                        "agent_x_route=small by model", "agent_x_task=T-1"}));
+    // A claim that fails sets nothing.
+    TaskTools other(world.optionsOf("phee", "claude-2"), world.opener(), &inPane);
+    EXPECT_FALSE(failure([&] {
+                     other.claim({{"task", "T-1"}});
+                 }).empty());
+    inPane.join();
+    EXPECT_EQ(calls.size(), 1U);
+    tools.finish({{"task", "T-1"}});
+    inPane.join();
+    ASSERT_EQ(calls.size(), 2U);
+    EXPECT_EQ(calls[1],
+              (std::vector<std::string>{"afterglow", "ctl", "set-user-var", "agent_x_account=claude-1",
+                                        "agent_x_route=", "agent_x_task="}));
+    // A direct request has no size: the field names what decided.
+    tools.open({{"request", "fix the tab bar"}, {"directory", world.worktree}});
+    inPane.join();
+    ASSERT_EQ(calls.size(), 3U);
+    EXPECT_EQ(calls[2][4], "agent_x_route=direct");
+    EXPECT_EQ(calls[2][5], "agent_x_task=T-2");
+    // The header shows the task that the bot has, not the task of the last call: with two tasks, the end of
+    // the second one leaves the first one in the header.
+    tools.open({{"request", "a second request"}, {"directory", world.worktree}});
+    tools.finish({{"task", "T-3"}});
+    inPane.join();
+    EXPECT_EQ(calls.back()[5], "agent_x_task=T-2");
+    // A session that starts with a task shows it.
+    calls.clear();
+    tools.showTask();
+    inPane.join();
+    ASSERT_EQ(calls.size(), 1U);
+    EXPECT_EQ(calls[0][5], "agent_x_task=T-2");
+}
+
 TEST(TaskTools, UpdateFinishAndReport)
 {
     World world;

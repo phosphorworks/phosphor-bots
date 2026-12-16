@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace Nocti {
@@ -52,11 +53,17 @@ public:
     void refresh();
     /// After a relayed permission answer: the state of the bot's pane (working or idle). Only inside a pane.
     void report(const std::string& state);
+    /// The user variables of the bot's pane that Agent Fleet shows in the header of the pane (`agent_x_NAME`),
+    /// each as a name and a value. An empty value takes the field away. A value loses its control characters
+    /// and is cut to 64 bytes, the most that Agent Fleet keeps. Of two calls that name one variable, the value
+    /// of the later call stays. Only inside a pane.
+    void paneVars(const std::vector<std::pair<std::string, std::string>>& vars);
     /// Waits for the calls that still run (the destructor, and the tests).
     void join();
 
 private:
     void start(std::vector<std::string> argv);
+    void start(std::function<void()> call);
 
     bool m_refresh;
     std::string m_pane;
