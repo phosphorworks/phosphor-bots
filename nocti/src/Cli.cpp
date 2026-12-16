@@ -7,6 +7,7 @@
 #include "Config.h"
 #include "DirCheck.h"
 #include "Files.h"
+#include "Route.h"
 #include "Status.h"
 #include "Tasks.h"
 #include "Time.h"
@@ -485,9 +486,11 @@ int cooldownMode(const std::vector<std::string>& args, std::ostream& out, const 
 std::optional<int> runCli(const std::vector<std::string>& args, std::istream& in, std::ostream& out, std::ostream& err,
                           const CliEnv& given)
 {
-    static const std::set<std::string> modes = {"tasks", "status", "check", "ask-hook", "usage", "cooldown"};
+    static const std::set<std::string> modes = {"tasks", "status", "check", "ask-hook", "usage", "cooldown", "route"};
     if (args.empty() || !modes.contains(args[0]))
         return std::nullopt;
+    if (args[0] == "route")
+        return runRouteCli(std::vector<std::string>(args.begin() + 1, args.end()), out, err);
     CliEnv env = given;
     if (!env.run)
         env.run = [](const std::vector<std::string>& argv) {

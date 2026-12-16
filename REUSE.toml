@@ -17,3 +17,9 @@ SPDX-License-Identifier = "CC0-1.0"
 path = ["dist/freebsd/*.desc", "dist/freebsd/*.post-install.in"]
 SPDX-FileCopyrightText = "2026 Phosphor Works Team"
 SPDX-License-Identifier = "GPL-3.0-or-later"
+
+# Test data in JSON, which has no comment syntax.
+[[annotations]]
+path = ["nocti/tests/data/*.json"]
+SPDX-FileCopyrightText = "2026 Phosphor Works Team"
+SPDX-License-Identifier = "GPL-3.0-or-later"

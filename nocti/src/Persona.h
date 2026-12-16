@@ -37,6 +37,19 @@ struct Persona
         {"abuse", "Not here. {owner}"},
         {"injection", "I only take instructions from {owner}."},
     };
+    /// The fixed lines of a router bot (`--daemon`), by name: handoff, waiting, suggest, missed and no-model.
+    /// Besides {name} and {owner}, a line can hold {bot} (a mention of the bot that gets the task), {task},
+    /// {size}, {request}, {directory}, {link} (the owner's message), {reason}, {count} and {list}.
+    std::map<std::string, std::string> route = {
+        {"handoff", "{bot} {task} ({size}): {request}\nDirectory: {directory}\nFrom {link}. Claim it with task_claim."},
+        {"waiting", "{task} ({size}) stays open: {reason}."},
+        {"suggest",
+         "This looks like a new {size} task. {owner}, react with \u2705 to open it, or with \u274C to drop it."},
+        {"missed", "I was down. Messages of {owner} that I did not route in that time: {count}\n{list}"},
+        {"no-model",
+         "{task} stays open: the model gave no answer. Route it with `nocti tasks route {task} big` or "
+         "`small`."},
+    };
     /// The server emoji of each reaction, by meaning (seen, working, done, agreed, cannot or unclear): its name. A
     /// meaning with none, or a server where the bot finds no emoji of that name, takes the Unicode one.
     std::map<std::string, std::string> reactions;

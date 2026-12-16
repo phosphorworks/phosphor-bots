@@ -69,6 +69,38 @@ TEST(NoctiConfig, Settings)
               std::string::npos);
 }
 
+TEST(NoctiConfig, TheBotsOfARouter)
+{
+    const auto with = [](const char* key, const std::string& value) {
+        return parseConfig({{"NOCTI_TOKEN", "t"}, {"NOCTI_OWNER", "42"}, {key, value}});
+    };
+    const Config config = with("NOCTI_ROUTE_BOTS", "nocti:501:claude,phee:502:claude,aster:503:agy");
+    ASSERT_EQ(config.routeBots.size(), 3U);
+    EXPECT_EQ(config.routeBots[0].bot, "nocti");
+    EXPECT_EQ(config.routeBots[1].user, 502U);
+    EXPECT_EQ(config.routeBots[2].agent, "agy");
+    EXPECT_EQ(config.routeModel, "qwen3-route:8b");
+    EXPECT_EQ(config.routeUrl, "http://127.0.0.1:11434");
+    for (const char* wrong : {"nocti", "nocti:501", "nocti:x:claude", "nocti:501:codex", "Nocti:501:claude",
+                              "nocti:501:claude,nocti:502:claude", "nocti:501:claude,phee:501:claude"})
+        EXPECT_THROW(with("NOCTI_ROUTE_BOTS", wrong), std::runtime_error) << wrong;
+    EXPECT_EQ(with("NOCTI_ROUTE_ROLES", "820,821").routeRoles, (std::set<Snowflake>{820, 821}));
+    EXPECT_THROW(with("NOCTI_ROUTE_ROLES", "admins"), std::runtime_error);
+    EXPECT_EQ(with("NOCTI_ROUTE_MODEL", "qwen3:8b").routeModel, "qwen3:8b");
+    // A model of Ollama can have a namespace.
+    EXPECT_EQ(with("NOCTI_ROUTE_MODEL", "hf.co/someone/route:Q4_K_M").routeModel, "hf.co/someone/route:Q4_K_M");
+    EXPECT_THROW(with("NOCTI_ROUTE_MODEL", "a model"), std::runtime_error);
+    EXPECT_EQ(with("NOCTI_ROUTE_URL", "http://127.0.0.1:8097").routeUrl, "http://127.0.0.1:8097");
+    EXPECT_EQ(with("NOCTI_ROUTE_URL", "http://localhost:11434/").routeUrl, "http://localhost:11434");
+    EXPECT_EQ(with("NOCTI_ROUTE_URL", "http://[::1]:11434").routeUrl, "http://[::1]:11434");
+    // The owner's messages go to the model: only a server on this computer gets them, and the address has no path.
+    for (const char* wrong :
+         {"127.0.0.1:8097", "http://", "http://192.168.1.5:11434", "http://ollama.example:11434",
+          "https://ollama.example", "https://127.0.0.1:11434", "http://127.0.0.1:11434/v1",
+          "http://127.0.0.1:11434?x=1", "http://127.0.0.1:80@other.example", "http://127.0.0.1.other.example"})
+        EXPECT_THROW(with("NOCTI_ROUTE_URL", wrong), std::runtime_error) << wrong;
+}
+
 TEST(NoctiConfig, AFileOthersMayReadIsRefused)
 {
     const auto path = std::filesystem::temp_directory_path() / ("nocti-env-" + std::to_string(::getpid()));

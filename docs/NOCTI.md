@@ -205,12 +205,24 @@ it. A section that is not in the file keeps Nocti's text.
 | `greeting` | the fixed reply to a stranger who calls the bot | 1500 bytes |
 | `help` | the first line of the help command | 1500 bytes |
 | `harness`, `owner-call`, `secret`, `abuse`, `injection` | the fixed line of each ice | 1500 bytes each |
+| `handoff`, `waiting`, `suggest`, `missed`, `no-model` | the fixed lines of a router bot ([The router](#the-router)) | 1500 bytes each |
 | `reactions` | a line `meaning: emoji name` for each reaction the bot shows with a server emoji: `seen`, `working`, `done`, `agreed`, `cannot`, `unclear` | 2 to 32 letters, digits and underscores a name |
 
 - In a fixed line, `{name}` is the bot's name, `{owner}` is a mention of the owner and `{client}` is the client name
   (`Claude Code` or `Antigravity`). A fixed line pings the owner alone (and the admin role for `secret` and `abuse`),
   whatever its text holds.
 - The program posts the fixed lines itself. The session never writes them.
+- A line of a router holds `{name}` and `{owner}`, not `{client}`, and the fields of its row:
+
+  | Line | When | Fields | Ping |
+  | --- | --- | --- | --- |
+  | `handoff` | a task goes to a bot | `{bot}` (a mention of the bot), `{task}`, `{size}`, `{request}`, `{directory}`, `{link}` (a link to the owner's message, or "the task list" for a task with no message) | the bot |
+  | `waiting` | a task stays open | `{task}`, `{size}`, `{reason}` | nobody |
+  | `suggest` | the model sees a new task inside a thread | `{size}` | the owner |
+  | `missed` | the router starts after messages that it did not route | `{count}`, `{list}` | the owner |
+  | `no-model` | the model gave no answer | `{task}` | nobody |
+
+  A hand-off line that does not mention its bot in its first 1,900 bytes gets the mention in front.
 - The `voice` goes into the description of `discord_post`, and the instructions tell the session, after every rule,
   to write each post in it as a style only. A rule always wins over it.
 - Claude Code shows the model only the first 4096 characters of a server's instructions and cuts the rest, but it
@@ -460,7 +472,7 @@ for each bot, here Phee:
        {"mcpServers": {"phee": {"command": "/home/USER/.local/bin/nocti", "args": ["--bot", "phee"]}}}
 
    Write the full path of `nocti` in place of `/home/USER/.local/bin/nocti`.
-   The connectors of the account on claude.ai follow the login into every directory. Step 7 starts the session
+   The connectors of the account on claude.ai follow the login into every directory. Step 8 starts the session
    with `--strict-mcp-config`, so that it loads this file and nothing else.
 
 4. Write `~/.claude-phee/settings.json`. It names the bot for the build slots and the shared memory directory, and
@@ -478,12 +490,21 @@ for each bot, here Phee:
 
    In place of `PROJECT`, write the folder of the project under `~/.claude/projects/` whose memory the bots share.
 
-5. Install the plugins of the repositories in the directory:
+5. Add the directory as a line of the list file `phosphor-works/claude-config-dirs` in `$XDG_CONFIG_HOME`
+   (`~/.config` without it). The list has one path on each line, absolute or with a leading `~/`:
 
-       CLAUDE_CONFIG_DIR=~/.claude-phee ~/Projects/phosphor-works/workspace/tools/setup
+       mkdir -p ~/.config/phosphor-works
+       echo '~/.claude-phee' >> ~/.config/phosphor-works/claude-config-dirs
 
-6. In `~/.config/phee/phee.env`, set `NOCTI_ACCOUNT` to the name of the account, such as `claude-2`.
-7. Start the bot's sessions with the directory and only its own server:
+6. Run `tools/setup` of the workspace repository:
+
+       ~/Projects/phosphor-works/workspace/tools/setup
+
+   It registers the plugin marketplace and installs the plugins in the default configuration directory and in
+   each directory of the list. It names and skips a path that is not a directory.
+
+7. In `~/.config/phee/phee.env`, set `NOCTI_ACCOUNT` to the name of the account, such as `claude-2`.
+8. Start the bot's sessions with the directory and only its own server:
 
        CLAUDE_CONFIG_DIR=~/.claude-phee claude --strict-mcp-config --mcp-config ~/.claude-phee/mcp.json \
            --dangerously-load-development-channels server:phee
@@ -497,7 +518,7 @@ What a bot's directory holds of its own, and what it shares with the other direc
 | The login (`.credentials.json`, and the account in `.claude.json`) | Own |
 | `.claude.json` (the trust of each project, the MCP state of each project) | Own |
 | `settings.json` with its hooks, status line and `env` | Own |
-| The plugins and their marketplaces, `skills/` | Own: `tools/setup` installs the plugins in each directory |
+| The plugins and their marketplaces, `skills/` | Own: `tools/setup` registers the marketplace and installs the plugins in each directory of its list `phosphor-works/claude-config-dirs` |
 | Transcripts, history, sessions and the usage limits | Own |
 | The connectors of the account on claude.ai | They follow the login, not the directory. `--strict-mcp-config` keeps them out of a session |
 | The `.claude/settings.json` and the `.mcp.json` of a project | Shared: they are files of the project. `--strict-mcp-config` keeps the servers of `.mcp.json` out of a bot's session |
@@ -543,6 +564,198 @@ A merge does not ask: `gh pr merge` and `tools/pr-wait --merge` match no rule.
   With a rules file that is missing or wrong, every Bash call asks, and the reason says what is wrong. A wrong
   option of the hook has the same effect.
 
+## The router
+
+A router is a bot of `nocti` that runs all the time with no AI session, so it costs no usage of an AI account.
+It reads each message of the owner in the channels that it watches and decides where the message goes. For a new
+request, it writes a task to the task list and mentions the chosen bot in the agent channel.
+`dist/tavi.persona.md` is the persona of such a bot, Tavi.
+
+    nocti --bot tavi --daemon
+
+- It has its own Discord application and env file, as every bot. It needs `NOCTI_ROUTE_BOTS` and
+  `NOCTI_AGENT_CHANNELS`, and it stops without them. It also stops when `NOCTI_ROUTE_BOTS` names the router.
+- It holds the lock `tavi.lock` of its state folder. A second router of the same bot ends at once.
+- It reads the messages of the owner only, in the channels of `NOCTI_CHANNELS` and their threads, or in every
+  channel of its servers when that list is empty. It never routes a message of an agent channel or a DM.
+- It posts only fixed lines of its persona, directly: the five router lines of
+  [More bots and personas](#more-bots-and-personas). It writes no text of its own, so it makes no draft.
+- It logs what ran or failed, never what was said.
+
+### The route
+
+The steps run in this order. The first step that decides ends the route, and the task records that step
+(`nocti tasks show`).
+
+| Step | Message | Where it goes |
+| --- | --- | --- |
+| `reply` | a reply to a message of a bot of `NOCTI_ROUTE_BOTS` | to that bot. The router does nothing, and the bot opens its own task with `task_open` |
+| `mention` | a mention of such a bot, of its managed role, or of a role of `NOCTI_ROUTE_ROLES` | to that bot, in the same way |
+| `word` | it starts with `big:` or `small:` | a new task of that size, without the word |
+| `rule` | it starts with `design:`, or it names more than one repository | a new big task |
+| `model` | every other message | the local model answers followup, small or big. A followup is no task |
+
+- The model does not see a reply to a bot or a mention of a bot.
+- A repository is a folder of `NOCTI_WORK_ROOT` that is a git checkout. Its name counts in any case.
+- A reply to a bot that gets no tasks goes to the model with the replied message as context. A reply to a
+  person goes to the model alone, as a message that is no reply does. The text of a person is no part of the
+  prompt.
+- A mention of the router itself is a request. The route reads it without the mention.
+- When the model gives no answer, the router does not guess. The task stays open with no size, with a notice
+  and one line in the agent channel. While the model stays down, the next tasks get no line of their own.
+  `nocti tasks route T-N big` or `small` gives a task its size. Inside a thread, such a message opens no task
+  and gets no line, only the notice.
+- One message opens one task, also when Discord sends it a second time. The router keeps a message whose
+  route failed (the task list gave no answer). Its next list of the messages that it did not route holds that
+  message.
+
+### The hand-off
+
+A small task goes to a Claude bot, and a big task goes to the Antigravity bot. A bot gets a task when all of
+these are true:
+
+- A session holds its lock.
+- No task that is not ended is its own.
+- It is not in a cooldown.
+- Each usage window that is known is below the usage stop, 95% by default. `nocti tasks set usage-stop N`
+  changes it. A reading that is old or missing is unknown, and it does not block.
+
+Between two such bots, the lower seven-day usage wins. A known reading wins over an unknown one, then the order
+of `NOCTI_ROUTE_BOTS` decides.
+
+When no bot can take the task, it stays open with the reason, a notice, and one line in the agent channel. When
+every Claude bot is at the usage stop, a small task waits. It does not go to the Antigravity bot. Each 30
+seconds the router tries the open tasks that have a size and no bot again. This also gives a bot to a task from
+`nocti tasks add --small` and to a task after `nocti tasks route`.
+
+The router makes the directory before the hand-off:
+
+| The request names | Directory |
+| --- | --- |
+| one repository other than `workspace` | the worktree of a new change set, `.worktrees/task-N/REPO`. The router runs `workspace/tools/change start task-N REPO` for it, for 120 seconds at most |
+| no repository, more than one, or `workspace` | the `workspace` checkout |
+
+When the command makes no worktree, the task stays open with that reason, and the router runs the command again
+after 10 minutes. The hand-off line mentions the bot, and only the bot gets a ping. The bot then calls
+`task_claim`, which runs the directory check. Trust the router as an agent in each worker bot (`/nocti agent`),
+or the worker does not get its mention.
+
+| Limit | Value | At the limit |
+| --- | --- | --- |
+| The hand-off line does not post | 120 seconds | The task has no bot again, and the router tries the hand-off again after that time |
+| The bot does not claim its task | 10 minutes | The task has no bot again, and the router hands it off again. A task from `nocti tasks give` stays, and so does a task whose claim the directory check refused |
+
+### Inside a thread
+
+Inside a thread, the model only suggests. For a message that it reads as a new task, the router answers with
+one line, and the owner reacts to that line: a check mark opens the task, and a cross drops the suggestion. The
+router never moves a message out of its thread by itself. A word (`big:`, `small:`) and a rule still decide in
+a thread, because the owner said it.
+
+### When the router was down
+
+While the router is down, a mention of a bot and a reply to a bot still reach that bot, and `task_open` records
+the work. The router does not route the messages that came in that time. At its start it posts one notice in
+the agent channel. The notice has a link to each such message of the owner, 20 at most.
+
+- The list holds the messages since the last message of the owner that the router saw in each channel. A thread
+  that started while the router was down is not in the list.
+
+  | Limit | Value | At the limit |
+  | --- | --- | --- |
+  | Channels and threads that the router keeps a last message for | 200 | The channel with the oldest last message goes |
+  | Messages that it reads in one channel at a start | 1,000 | The list says that a channel has more messages |
+  | Links in the list | 20 | The list gives the count of the others |
+  | Messages whose route failed that the router keeps for the list | 20 | The oldest goes |
+
+- A message that came after the start is not in the list, because the router routes it.
+- When Discord gives no answer for a channel, the router reads it again at the next 2 ticks. After that, the
+  list says that a channel gave no answer.
+
+### `/tavi tasks`
+
+The slash command of the router has one subcommand, `tasks`, for the owner only. Only the owner sees the answer.
+It has these parts, in this order:
+
+1. Each bot with its account, session, usage windows, cooldown, task, directory and pull requests.
+2. The open tasks with their reasons.
+3. The counts of the open, active and finished tasks.
+
+An answer over 1,900 bytes ends at a full line and names `nocti status`.
+
+### The model
+
+The router asks Ollama on this computer for one token. It sends a raw ChatML prompt to `/api/generate` with
+`raw: true`, temperature 0, `logprobs` and `top_logprobs: 20`. The prompt has the system text that the model
+was tuned with, the first 600 characters of the replied message, and the owner's message. The answer is the
+letter with the highest probability among A (followup), B (small) and C (big), and the task records that
+probability. `NOCTI_ROUTE_MODEL` and `NOCTI_ROUTE_URL` name the model and the server.
+
+    nocti route text [--parent TEXT] TEXT...     # what the model says of one message
+    nocti route eval FILE [--record OUT]         # counts and times for a file of labeled messages
+
+Both take `--model M`, `--url U` (an address of this computer, as `NOCTI_ROUTE_URL`) and `--json`. `route eval`
+reads a JSON list of messages (`parent`, `text`, `label`) and prints only counts and times, never a message. `--record` writes the file again with the answer of
+each message. `route eval` also asks Ollama for the digest of the model (`/api/tags`).
+
+These are the measured results of `qwen3-route:8b` (digest `702e839826cb`, Q4_K_M) through Ollama:
+
+| Messages | Right |
+| --- | --- |
+| 38 real messages of the owner | 36 |
+| 153 synthetic messages (`nocti/tests/data/route_val.json`) | 147 |
+
+- The real messages are not in the repository, and only their count and score are public. The synthetic
+  messages are written for the test. They are in the repository with the recorded answers, so the tests run
+  with no model. The 6 errors of the synthetic set are 5 small requests read as followup and 1 followup read as
+  small.
+- Both scores are of the model alone. Some messages of the two sets are replies to a bot or hold a mention,
+  and the route gives such a message to its bot before the model.
+- The real score is optimistic. Only 2 of the 38 real messages are big, so the big class has almost no real
+  test.
+- The steps `reply` and `mention` and the rule for threads protect against a followup that the model reads as a
+  new task.
+
+### Run the router
+
+1. Make a Discord application for the router ([The Discord application](#the-discord-application)), with the
+   Message Content intent and the `applications.commands` scope.
+2. Write its env file from `dist/tavi.env.sample`, mode 600, as `~/.config/tavi/tavi.env`.
+3. Set `NOCTI_WORK_ROOT` in it to the folder that holds the repositories. Without it, every task stays open.
+4. Copy `dist/tavi.persona.md` beside it as `persona.md`.
+5. Set `NOCTI_PERSONA=persona.md` in the env file.
+6. Make sure that Ollama runs and has the model of `NOCTI_ROUTE_MODEL` (`ollama list`). The default model is
+   tuned for this route and is in no public registry. When Ollama does not have the model, the router opens
+   each task with no size. Another model answers, but it is not tuned for this route.
+7. Ask the model about one message. The answer is `followup`, `small` or `big` with a percentage:
+
+       nocti route text 'is the nightly green?'
+
+   When the env file sets `NOCTI_ROUTE_MODEL` or `NOCTI_ROUTE_URL`, give the same values with `--model` and
+   `--url`.
+
+8. In each worker bot, make the router an agent that the bot trusts (`/nocti agent`).
+9. Copy `dist/tavi.service` to `~/.config/systemd/user/tavi.service`.
+10. For the refresh of Agent Fleet, set `AFTERGLOW_SOCKET` in the unit to the socket of the Afterglow window. A
+    unit can have no display, and then `aglow` finds no window without it.
+11. Start it:
+
+        systemctl --user daemon-reload
+        systemctl --user enable --now tavi.service
+
+The router writes `router.json` in its state folder. The task list knows the router as a bot with the agent
+`router`, so a view finds that file.
+
+| Field | What |
+| --- | --- |
+| `format` | the version of the file, 1 |
+| `bot`, `model` | the id of the router and the model of the route |
+| `since`, `updated` | when the router started and when it wrote the file, in seconds since 1970 |
+| `messages` | the count of the owner's messages that it read |
+| `model_answers` | the count of the answers of the model |
+| `model_seconds` | the median time of the last 50 answers of the model, or null |
+| `handed` | the count of the hand-offs |
+
 ## What it keeps
 
 `~/.local/state/nocti/` (`XDG_STATE_HOME`, folder 700; another bot's is `~/.local/state/ID/`): `people.json` (who is trusted, untrusted, allowed and until
@@ -550,7 +763,8 @@ when, and each agent with its weight, by id), `direct.json` (when each direct po
 stranger greeted within `NOCTI_GREET_HOURS`: their id and when), `admins.json` (each server's admin role), `tones.json` (each channel's tone the owner set), `line` (the status line, while Nocti runs), `away.json` (the mode and until when, the approver and until when, each
 queued and held post with its text, and how each one of the last day left), `usage.json` (the last reading of each
 usage window of the bot's account), and
-`nocti.lock`. The task list is one file for all bots, `~/.local/state/nocti-shared/tasks.db`. `people.json` also holds each ice: its end and its strikes of the last 7 days. Drafts, and the last 500 messages that reached the session, are kept in memory only. It
+`nocti.lock`. A router keeps `route.json` (the last message of the owner that it saw in each channel, the messages whose route
+failed, and its open suggestions with their requests) and `router.json` (its counts and times). The task list is one file for all bots, `~/.local/state/nocti-shared/tasks.db`. `people.json` also holds each ice: its end and its strikes of the last 7 days. Drafts, and the last 500 messages that reached the session, are kept in memory only. It
 logs to stderr what ran or failed, never what was said.
 
 One session drives Nocti at a time: the first to start takes the lock, and the tools of another one say so. The other
@@ -629,6 +843,10 @@ portal shows no default install settings to save.
    | `NOCTI_TASKS_DB` | `~/.local/state/nocti-shared/tasks.db` | the file of the shared task list, as an absolute path |
    | `NOCTI_WORK_ROOT` | found from a task's directory | the folder that holds the repositories, as an absolute path |
    | `NOCTI_FLEET_REFRESH` | `1` | `0`: the bot does not run `aglow run agent-fleet refresh` after a write to the task list |
+   | `NOCTI_ROUTE_BOTS` | none (needed for a router) | the bots that a router gives tasks to, as `bot:user:agent` separated by commas: the id of the bot, the user id of its Discord account, and `claude` or `agy` |
+   | `NOCTI_ROUTE_ROLES` | none | for a router: the roles that the worker bots answer to (their `NOCTI_ROLES`). The router does not route a message that mentions one |
+   | `NOCTI_ROUTE_MODEL` | `qwen3-route:8b` | the model of the route in Ollama: 1 to 100 letters, digits and `-_.:/` |
+   | `NOCTI_ROUTE_URL` | `http://127.0.0.1:11434` | where Ollama listens: `http://127.0.0.1`, `http://localhost` or `http://[::1]`, then a port if it has one, and no path. The router sends the owner's messages there, so another computer is refused |
 
    A key it does not know, a key set twice, an id that is no id, and a file that other users may read stop it, naming
    what is wrong.

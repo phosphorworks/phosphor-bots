@@ -10,11 +10,16 @@
 #include <map>
 #include <set>
 #include <string>
+#include <vector>
 
 namespace Nocti {
 
 /// The bot that runs when --bot names none.
 inline const std::string DefaultBot = "nocti";
+
+/// The default model of the route, and where Ollama listens.
+inline const std::string DefaultRouteModel = "qwen3-route:8b";
+inline const std::string DefaultRouteUrl = "http://127.0.0.1:11434";
 
 /// One bot's settings: a line each of its env file (~/.config/<bot>/<bot>.env,
 /// mode 600). A key it does not know, a key set twice, an id that is no id or
@@ -50,6 +55,19 @@ struct Config
     std::string tasksDb; ///< NOCTI_TASKS_DB: the shared task list; empty: defaultTasksPath()
     std::string workRoot; ///< NOCTI_WORK_ROOT: the folder that holds the repositories; empty: found from a directory
     bool fleetRefresh = true; ///< NOCTI_FLEET_REFRESH: 0 leaves Agent Fleet alone after a write to the task list
+    /// NOCTI_ROUTE_BOTS: the bots that a router bot gives tasks to, as bot:user:agent (the id of the bot, its
+    /// Discord user id, and claude or agy), in the order of the list.
+    struct RouteBot
+    {
+        std::string bot;
+        Snowflake user = 0;
+        std::string agent;
+    };
+    std::vector<RouteBot> routeBots;
+    std::set<Snowflake> routeRoles; ///< NOCTI_ROUTE_ROLES: roles whose mention is a mention of the worker bots
+    std::string routeModel = DefaultRouteModel; ///< NOCTI_ROUTE_MODEL: the model of the route, in Ollama
+    /// NOCTI_ROUTE_URL: where Ollama listens. Plain http on this computer only, with no path.
+    std::string routeUrl = DefaultRouteUrl;
     std::string stateDir; ///< where its state goes (XDG_STATE_HOME/<bot>)
     bool channel = true; ///< not a key: whether its session loads it as a Claude Code channel (main sets it)
     bool pull = false; ///< not a key: active without a Claude Code channel (Antigravity, NOCTI_ACTIVE or --active)

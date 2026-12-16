@@ -262,6 +262,175 @@ TEST(Tasks, ACrashBetweenTwoWritesLeavesAConsistentRow)
     EXPECT_EQ(list.events(1).size(), 2U);
 }
 
+TEST(Tasks, AHandOffGivesAnOpenTaskItsBotAndItsDirectory)
+{
+    const TestDir dir("tasks");
+    TaskList list(dir.file("tasks.db"));
+    NewTask routed = request("a task");
+    routed.size = "small";
+    routed.routeStep = "model";
+    routed.routeProbability = 0.9;
+    list.add(routed);
+    list.setReason(1, "no Claude bot is free");
+    Task task = list.handOff(1, "nocti", "/work/workspace", "small");
+    EXPECT_EQ(task.state, "open");
+    EXPECT_EQ(task.bot, "nocti");
+    EXPECT_EQ(task.directory, "/work/workspace");
+    EXPECT_EQ(task.reason, "");
+    // What decided the route stays.
+    EXPECT_EQ(task.routeStep, "model");
+    EXPECT_DOUBLE_EQ(*task.routeProbability, 0.9);
+    // A repeat changes nothing, and the task is not for another bot.
+    const auto events = list.events(1).size();
+    EXPECT_EQ(list.handOff(1, "nocti", "/work/workspace", "small").bot, "nocti");
+    EXPECT_EQ(list.events(1).size(), events);
+    EXPECT_THROW(list.handOff(1, "phee", "/work/workspace", "small"), TaskError);
+    EXPECT_THROW(list.handOff(1, "", "/work/workspace", "small"), TaskError);
+    // The bot claims it as any task for it. After that, no hand-off.
+    EXPECT_TRUE(list.claim(1, "nocti", "claude-1"));
+    EXPECT_THROW(list.handOff(1, "nocti", "/work/other", "small"), TaskError);
+    EXPECT_THROW(list.handOff(7, "nocti", "/work/workspace", "small"), TaskError);
+}
+
+TEST(Tasks, OneMessageOpensOneTask)
+{
+    const TestDir dir("tasks");
+    TaskList list(dir.file("tasks.db"));
+    NewTask routed = request("a task");
+    routed.source = "tavi";
+    routed.origin = "50/1001";
+    routed.once = true;
+    EXPECT_EQ(list.add(routed).id, 1);
+    // The same message again, after a crash of the router: the task that there is.
+    EXPECT_EQ(list.add(routed).id, 1);
+    EXPECT_EQ(list.list("all").size(), 1U);
+    EXPECT_EQ(list.events(1).size(), 1U);
+    // Another message, another source, and a task with no origin are tasks of their own.
+    routed.origin = "50/1002";
+    EXPECT_EQ(list.add(routed).id, 2);
+    routed.source = "nocti";
+    EXPECT_EQ(list.add(routed).id, 3);
+    EXPECT_EQ(list.add(request("from the shell")).id, 4);
+    EXPECT_EQ(list.add(request("from the shell")).id, 5);
+    // Without the mark, a bot opens two tasks for one message (task_open).
+    routed.once = false;
+    EXPECT_EQ(list.add(routed).id, 6);
+    EXPECT_EQ(list.add(routed).id, 7);
+}
+
+TEST(Tasks, AGiveToTheBotOfAHandOffIsWritten)
+{
+    const TestDir dir("tasks");
+    TaskList list(dir.file("tasks.db"));
+    NewTask small = request("a task");
+    small.size = "small";
+    small.routeStep = "model";
+    list.add(small);
+    list.handOff(1, "nocti", "/work/workspace", "small");
+    // The owner gives the task to the bot that the router chose: now it is the owner's choice.
+    EXPECT_EQ(list.give(1, "nocti").routeStep, "owner");
+    EXPECT_EQ(list.events(1, 1).back().kind, "given");
+    // A repeat changes nothing, and a task that the bot has stays as it is.
+    const auto events = list.events(1).size();
+    list.give(1, "nocti");
+    EXPECT_EQ(list.events(1).size(), events);
+    EXPECT_TRUE(list.claim(1, "nocti", "claude-1"));
+    EXPECT_EQ(list.give(1, "nocti").state, "claimed");
+}
+
+TEST(Tasks, TheUsageStopIsANumberAlsoWhenTheRowIsWrong)
+{
+    const TestDir dir("tasks");
+    const std::string path = dir.file("tasks.db");
+    TaskList list(path);
+    EXPECT_EQ(list.usageStop(), 95);
+    list.setSetting("usage-stop", "80");
+    EXPECT_EQ(list.usageStop(), 80);
+    // A row that another program wrote: a value that is no percentage counts as the default.
+    for (const char* wrong : {"500", "-5", "50x", ""}) {
+        sqlite3* db = nullptr;
+        ASSERT_EQ(sqlite3_open(path.c_str(), &db), SQLITE_OK);
+        const std::string sql = std::string("UPDATE settings SET value = '") + wrong + "' WHERE key = 'usage-stop'";
+        ASSERT_EQ(sqlite3_exec(db, sql.c_str(), nullptr, nullptr, nullptr), SQLITE_OK);
+        sqlite3_close(db);
+        EXPECT_EQ(list.usageStop(), 95) << wrong;
+    }
+}
+
+TEST(Tasks, AHandOffIsRefusedWhenTheListChangedSinceTheRouterLooked)
+{
+    const TestDir dir("tasks");
+    TaskList list(dir.file("tasks.db"));
+    NewTask small = request("first");
+    small.size = "small";
+    list.add(small);
+    list.add(small);
+    // The owner routed the task since: the bot of a small task does not get a big one.
+    list.route(1, "big");
+    EXPECT_THROW(list.handOff(1, "nocti", "/work/workspace", "small"), TaskError);
+    EXPECT_EQ(list.handOff(1, "aster", "/work/workspace", "big").bot, "aster");
+    // A bot that has a task that is not ended gets no second one.
+    list.handOff(2, "nocti", "/work/workspace", "small");
+    NewTask third = request("third");
+    third.size = "small";
+    list.add(third);
+    EXPECT_THROW(list.handOff(3, "nocti", "/work/workspace", "small"), TaskError);
+    EXPECT_TRUE(list.claim(2, "nocti", "claude-1"));
+    list.finish(2, "nocti", "done");
+    EXPECT_EQ(list.handOff(3, "nocti", "/work/workspace", "small").bot, "nocti");
+}
+
+TEST(Tasks, AHandOffThatTheBotNeverHeardOfIsTakenBack)
+{
+    const TestDir dir("tasks");
+    TaskList list(dir.file("tasks.db"));
+    NewTask small = request("a task");
+    small.size = "small";
+    list.add(small);
+    list.handOff(1, "nocti", "/work/workspace", "small");
+    // Another bot's name changes nothing.
+    EXPECT_FALSE(list.takeBack(1, "phee", "no post"));
+    EXPECT_EQ(list.get(1)->bot, "nocti");
+    EXPECT_TRUE(list.takeBack(1, "nocti", "no post"));
+    EXPECT_EQ(list.get(1)->bot, "");
+    EXPECT_EQ(list.get(1)->reason, "no post");
+    EXPECT_EQ(list.get(1)->state, "open");
+    const auto events = list.events(1).size();
+    list.takeBack(1, "nocti", "no post");
+    EXPECT_EQ(list.events(1).size(), events);
+    // A task that the bot claimed stays its own.
+    list.handOff(1, "nocti", "/work/workspace", "small");
+    EXPECT_TRUE(list.claim(1, "nocti", "claude-1"));
+    list.takeBack(1, "nocti", "no post");
+    EXPECT_EQ(list.get(1)->bot, "nocti");
+    EXPECT_EQ(list.get(1)->state, "claimed");
+}
+
+TEST(Tasks, TheNoticeOfAWaitClosesWhenTheTaskGetsABotOrEnds)
+{
+    const TestDir dir("tasks");
+    TaskList list(dir.file("tasks.db"));
+    NewTask small = request("a task");
+    small.size = "small";
+    for (int i = 0; i < 4; ++i)
+        list.add(small);
+    for (int id = 1; id <= 4; ++id)
+        list.notice("usage", "it waits", id, {}, "wait-T-" + std::to_string(id));
+    // A notice with no key is no notice of a wait: it stays.
+    list.notice("route", "a plain notice", 1);
+    EXPECT_EQ(list.notices().size(), 5U);
+    list.handOff(1, "nocti", "/work/workspace", "small");
+    EXPECT_EQ(list.notices().size(), 4U);
+    list.claim(2, "phee", "claude-2");
+    EXPECT_EQ(list.notices().size(), 3U);
+    list.give(3, "aster");
+    EXPECT_EQ(list.notices().size(), 2U);
+    list.cancel(4);
+    const auto left = list.notices();
+    ASSERT_EQ(left.size(), 1U);
+    EXPECT_EQ(left[0].text, "a plain notice");
+}
+
 TEST(Tasks, TheOwnerRoutesGivesAndCancels)
 {
     const TestDir dir("tasks");

@@ -17,10 +17,12 @@ add_library(nocti_core STATIC
     src/People.cpp
     src/Persona.cpp
     src/Preharness.cpp
+    src/Route.cpp
     src/Session.cpp
     src/Status.cpp
     src/TaskTools.cpp
     src/Tasks.cpp
+    src/Tavi.cpp
     src/Usage.cpp
 )
 target_include_directories(nocti_core PUBLIC src ${CMAKE_CURRENT_BINARY_DIR}/generated)
@@ -45,15 +47,18 @@ if(BUILD_TESTING)
         tests/PeopleTest.cpp
         tests/PersonaTest.cpp
         tests/PreharnessTest.cpp
+        tests/RouteTest.cpp
         tests/SessionTest.cpp
         tests/StatusTest.cpp
         tests/TaskToolsTest.cpp
         tests/TasksTest.cpp
+        tests/TaviTest.cpp
         tests/UsageTest.cpp
     )
     target_link_libraries(nocti_tests PRIVATE nocti_core GTest::gtest_main)
     # The example persona of dist/ is checked as the bot reads it.
-    target_compile_definitions(nocti_tests PRIVATE NOCTI_DIST_DIR="${PROJECT_SOURCE_DIR}/dist")
+    target_compile_definitions(nocti_tests PRIVATE NOCTI_DIST_DIR="${PROJECT_SOURCE_DIR}/dist"
+                                                   NOCTI_TESTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests")
     bots_test_sandbox(nocti_tests)
     gtest_discover_tests(nocti_tests)
 endif()
