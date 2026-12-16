@@ -241,7 +241,7 @@ With the argument `print`, each of the three list commands prints the rows and o
 | --- | --- | --- |
 | Open pane | `pane` | Focuses the pane whose `agent_x_task` is the task |
 | Messages | `messages` | Shows `nocti tasks show T-N` in a pager over the pane. From a shell, it prints the text |
-| Answer the question… | `answer TEXT...` | Asks for the answer to the oldest question of the task that has none, then runs `nocti tasks answer T-N --question N -- TEXT`. The row is gray for a task with no such question |
+| Answer the question… | `answer TEXT...` | Asks for the answer to the oldest question of the task that has none, then runs `nocti tasks answer T-N --question N -- TEXT`. An empty answer runs nothing. `nocti` says what the answer did, such as `T-N: answered`, or why it changed nothing. From the menu, a notice shows that text. From a shell, the command prints it. The row is gray for a task with no such question |
 | Route, then Big or Small | `big`, `small` | Runs `nocti tasks route T-N big` or `small` |
 | Give to bot, then a bot | `give BOT` | Runs `nocti tasks give T-N BOT` |
 | Open the pull request REPO#N | `pr [N]` | Opens the pull request in your browser |
@@ -307,8 +307,9 @@ skips when one of these variables is not set. With both set, a program that is m
 | `BOTS_TEST_AFTERGLOW` | The `afterglow` binary to test with. Its `aglow` is beside it |
 | `BOTS_TEST_AFTERGLOW_HARNESS` | The directory `afterglow/tests` of an Afterglow checkout, for `nested_desktop.py` |
 
-The test needs `kwin_wayland` and `dbus-run-session`. It opens no dialog and no menu, and it does not click an
-item of the panel. Check these in your own window.
+The test needs `kwin_wayland` and `dbus-run-session`. It types into the prompt of an answer with the emulated
+keyboard of that KWin. It opens no other dialog and no menu, and it does not click an item of the panel. It does
+not read the notice of an answer from the menu. Check these in your own window.
 
 ## Limits
 
@@ -326,7 +327,8 @@ item of the panel. Check these in your own window.
 | Tasks that `nocti fleet tasks` prints | 500 | The newest 500 stay |
 | A header field of a pane | 64 bytes | `nocti` cuts the value, and it ends in `…` |
 | Tasks in a dialog of the task list | 500 | The dialog leaves the other tasks out |
-| Effects of the package in one second | 20, a limit of Afterglow | A run of the package waits for the next second, 4 times at most |
+| Effects of the package in one second | 20, a limit of Afterglow | A run of the package waits for the next second and goes again, 3 times at most |
+| New panes of the package in 10 seconds | 3, a limit of Afterglow | The start of a bot waits 2.5 seconds and goes again, 4 times at most. Then the spawn fails, and the task stays given to the bot |
 
 ## Troubleshooting
 
