@@ -391,7 +391,18 @@ Every task names its directory. Before a bot claims a task, the directory must p
 
 A task that fails the check stays open, and its reason says why (`no .claude setup`). `nocti check DIR AGENT` runs
 the same check from a shell, with `claude` or `agy` as `AGENT`. Its exit status is 0 when the directory passes, and 1
-with the reason when it does not.
+with the reason when it does not. It prints a line with `✓` for each part that passes, then the last line:
+`ok: CHECKOUT (KIND)`, or the reason of the part that fails.
+
+`--bot ID` also checks the bot `ID` of the list. The check fails when the list does not know the bot. For a Claude
+bot, it also fails when `CLAUDE_CONFIG_DIR` of the command is not the configuration directory that the list
+recorded for the bot. A line with `▲` is a warning, and the check still passes:
+
+| Warning | When |
+| --- | --- |
+| `no CLAUDE_CONFIG_DIR of ID is known before its first session` | the list has no configuration directory of the bot yet |
+| `ACCOUNT 7d at 88%, stop at 95%` | a usage window of the bot is at 80% or more |
+| `ID cools down until HH:MM` | the bot is in a cooldown |
 
 ### `nocti tasks`
 
@@ -471,15 +482,27 @@ these keys for a card of a view, besides the keys of the task:
 ### `nocti status`
 
 `nocti status` prints the state of the bots as text. `--json` prints the same as JSON. It works over ssh:
-`ssh desk nocti status`. It has these parts:
+`ssh desk nocti status`. Each part has a label, and its lines follow the label:
 
-- each bot with its account, session, usage windows, cooldown and task
-- the active tasks
-- the build slots and their waiters
-- the runs of `pr-wait`
-- the mux sessions of Afterglow with their windows
-- what waits for the owner
-- the notices
+    bots      ● nocti  T-41  working    claude-1  5h 34% · 7d 62%  2m ago
+              ▲ phee   T-42  needs you  claude-2  5h 41% · 7d 88%  1m ago
+              ◆ tavi   running · qwen3-route:8b · 3 routed today
+    tasks     3 active · 2 open · 9 done today
+    slots     1 aster 11m idle 6m · 2 phee 4m
+              waits: nocti 1m
+    pr waits  packaging#18 6/9 · engine-libs#70 merged
+    sessions  nocti, phee, aster · oldest up 3h 12m
+    windows   1 · shows nocti, aster · phee hidden at 14:02
+
+| Part | Lines |
+| --- | --- |
+| `bots` | One line for each bot: a mark, the task, its state, the account, and the usage windows with their age. The marks are `●` works, `▲` needs you, `○` idle or no session and `✕` cooldown. A router has `◆`, its model and the tasks that it opened today |
+| `tasks` | the counts, then each open task with why it stays open |
+| `slots` | each build slot with its holder, its time and an idle time from 6 minutes, then the runs that wait |
+| `pr waits` | each pull request of `pr-wait` with its checks, or its result |
+| `sessions`, `windows` | the mux sessions of Afterglow and the oldest, then the count of windows, the sessions that they show, and when the others were hidden |
+| `needs you` | what waits for the owner, when something does |
+| `notices` | the 5 newest notices |
 
 | Part | Source |
 | --- | --- |
@@ -500,8 +523,10 @@ no env file and needs no bot.
 
 | Command | For |
 | --- | --- |
-| `nocti fleet bots` | The Bots section of the sidebar (`sections`) |
-| `nocti fleet topbar` | The top bar item (`topbar_items`) |
+| `nocti fleet lead` | The LEAD section of the sidebar (`sections`): the card of the router |
+| `nocti fleet bots` | The BOTS section of the sidebar: one card for each bot |
+| `nocti fleet open-tasks` | The TASKS section of the sidebar: the open tasks |
+| `nocti fleet topbar` | The top bar items (`topbar_items`) |
 | `nocti fleet needs` | The "Needs you" tab (`needs_command`) |
 | `nocti fleet panel`, `nocti fleet tasks [--all\|--active\|--today\|--id T-N]`, `nocti fleet spawn` | The `bots` package |
 
@@ -845,6 +870,21 @@ A merge does not ask: `gh pr merge` and `tools/pr-wait --merge` match no rule.
   nothing closed shows for 24 hours. `--db FILE` names another list. A list that the hook cannot write changes
   nothing of the answer of the hook.
 
+`nocti config ID` prints what the list and the rule table say of one bot. `--rules FILE` reads the rules of the
+bot's hook, as for `nocti ask-hook`. `--db FILE` names another list.
+
+| Field | What it shows |
+| --- | --- |
+| `bot` | The ID, the account and the agent |
+| `roles`, `models` | `NOCTI_TASK_ROLES` and `NOCTI_MODELS` of the bot |
+| `config dir` | The configuration directory of its Claude Code sessions |
+| `reviewer` | Who reviews the work of the bot |
+| `verifier` | The account that a verifier run of a task of the bot uses now, or why none can run |
+| `ask before` | The calls that ask the owner first |
+| `no ask` | The calls that run with no question |
+
+For a router, it prints only `bot`, `roles` and `model`.
+
 ## The router
 
 A router is a bot of `nocti` that runs all the time with no AI session, so it costs no usage of an AI account.
@@ -984,7 +1024,9 @@ The router asks Ollama on this computer for one token. It sends a raw ChatML pro
 `raw: true`, temperature 0, `logprobs` and `top_logprobs: 20`. The prompt has the system text that the model
 was tuned with, the first 600 characters of the replied message, and the owner's message. The answer is the
 letter with the highest probability among A (followup), B (small) and C (big), and the task records that
-probability. `NOCTI_ROUTE_MODEL` and `NOCTI_ROUTE_URL` name the model and the server.
+probability. `NOCTI_ROUTE_MODEL` and `NOCTI_ROUTE_URL` name the model and the server. `NOCTI_ROUTE_SCORE` is the
+count of right answers that `nocti route eval` gave for the model, such as `36/38`. It has 1 to 16 digits, `/`, `.`,
+`%` and spaces, with a digit first. The card of the router in Afterglow shows it beside the model.
 
     nocti route text [--parent TEXT] TEXT...     # what the model says of one message
     nocti route eval FILE [--record OUT]         # counts and times for a file of labeled messages
@@ -1143,6 +1185,7 @@ portal shows no default install settings to save.
    | `NOCTI_ROUTE_ROLES` | none | for a router: the roles that the worker bots answer to (their `NOCTI_ROLES`). The router does not route a message that mentions one |
    | `NOCTI_ROUTE_MODEL` | `qwen3-route:8b` | the model of the route in Ollama: 1 to 100 letters, digits and `-_.:/` |
    | `NOCTI_ROUTE_URL` | `http://127.0.0.1:11434` | where Ollama listens: `http://127.0.0.1`, `http://localhost` or `http://[::1]`, then a port if it has one, and no path. The router sends the owner's messages there, so another computer is refused |
+   | `NOCTI_ROUTE_SCORE` | none | for a router: the score of the model that `nocti route eval` gave, such as `36/38`. The card of the router shows it |
 
    A key it does not know, a key set twice, an id that is no id, and a file that other users may read stop it, naming
    what is wrong.

@@ -27,21 +27,24 @@ struct CliEnv
     /// The path of this program, for the command lines that `fleet` prints. Empty: the path of the process.
     std::string program;
     VerifierSources verifier; ///< what `tasks verify` reads and starts; its defaults: the real program
+    /// The value of a process variable, or none, for `check --bot`. None: the process's own variables.
+    std::function<std::optional<std::string>(const std::string&)> variable;
 };
 
-/// The modes of `nocti` that are commands, not a bot: `tasks`, `status`, `fleet`, `check`, `ask-hook`, `usage`,
-/// `cooldown` and `route`. They read no env file and need no bot. Returns the exit status, or nothing when @p args
-/// (without the program's name) name none of them.
+/// The modes of `nocti` that are commands, not a bot: `tasks`, `status`, `fleet`, `check`, `config`, `ask-hook`,
+/// `usage`, `cooldown` and `route`. They read no env file and need no bot. Returns the exit status, or nothing when @p
+/// args (without the program's name) name none of them.
 ///
 ///   nocti tasks [list [--all|--active|--today] | show T-N | add [--dir DIR] [--bot BOT] [--big|--small]
 ///               [--verify] REQUEST... | route T-N big|small | give T-N BOT | cancel T-N |
 ///               answer T-N [--question N] TEXT... | needs | goal T-N TEXT... | verify T-N [on|off] |
 ///               set [KEY [VALUE]]] [--json] [--db FILE]
 ///   nocti status [--json] [--root DIR] [--db FILE]
-///   nocti fleet bots | topbar | needs [--root DIR] [--db FILE]   rows for Agent Fleet of Afterglow, as JSON
+///   nocti fleet lead | bots | open-tasks | topbar | needs [--root DIR] [--db FILE]   rows for Agent Fleet, as JSON
 ///   nocti fleet panel | spawn [--root DIR] [--db FILE]           what the `bots` package shows, as JSON
 ///   nocti fleet tasks [--all|--active|--today|--id T-N] [--db FILE]   the task list of the `bots` package
-///   nocti check DIR AGENT [--root DIR] [--json]
+///   nocti check DIR AGENT [--root DIR] [--bot ID [--db FILE]] [--json]
+///   nocti config ID [--rules FILE] [--db FILE]   what the list and the ask rules say of one bot
 ///   nocti ask-hook [--rules FILE] [--bot ID] [--db FILE]   a PreToolUse hook: the call on standard input. With
 ///                                                  --bot, also a PostToolUse, PostToolUseFailure, Stop,
 ///                                                  SubagentStop and SessionEnd hook

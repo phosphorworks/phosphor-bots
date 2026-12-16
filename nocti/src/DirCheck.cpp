@@ -56,6 +56,9 @@ DirVerdict checkDirectory(const std::string& directory, const std::string& agent
         return verdict;
     }
     const fs::path relative = path.lexically_relative(top);
+    const bool inside = !relative.empty() && *relative.begin() != ".." && *relative.begin() != ".";
+    if (inside)
+        verdict.passed.push_back("inside the phosphor-works folder");
     std::vector<std::string> parts;
     for (const auto& part : relative)
         parts.push_back(part.string());
@@ -72,9 +75,11 @@ DirVerdict checkDirectory(const std::string& directory, const std::string& agent
         }
         checkout = fs::path(top) / parts[0] / parts[1] / parts[2];
         verdict.kind = "worktree";
+        verdict.passed.push_back("a change-set worktree");
     } else if (parts[0] == "workspace") {
         checkout = fs::path(top) / "workspace";
         verdict.kind = "workspace";
+        verdict.passed.push_back("the workspace checkout");
     } else {
         verdict.reason = std::format(
             "the main checkout of {}: work in one repository uses the worktree of its "
@@ -93,6 +98,7 @@ DirVerdict checkDirectory(const std::string& directory, const std::string& agent
         verdict.reason = "no .agents setup";
         return verdict;
     }
+    verdict.passed.push_back(agent == "claude" ? ".claude/settings.json exists" : ".agents/ exists");
     verdict.ok = true;
     return verdict;
 }

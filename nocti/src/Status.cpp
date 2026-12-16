@@ -124,25 +124,13 @@ bool flag(const Json& object, const char* key)
     return it != object.end() && it->is_boolean() && it->get<bool>();
 }
 
-std::string commandText(const Json& entry)
-{
-    std::string out;
-    if (!entry.is_object())
-        return out;
-    if (const auto it = entry.find("command"); it != entry.end() && it->is_array())
-        for (const auto& word : *it)
-            if (word.is_string())
-                out += (out.empty() ? "" : " ") + word.get<std::string>();
-    return cutLine(out, 80);
-}
-
+/// "34%" for a usage window, or "unknown".
 std::string windowLine(const Json& window)
 {
     if (!window.is_object())
         return "unknown";
     const auto used = window.find("used");
-    return std::format("{:.0f}% ({} old)", used != window.end() && used->is_number() ? used->get<double>() : 0.0,
-                       spanText(number(window, "age")));
+    return std::format("{:.0f}%", used != window.end() && used->is_number() ? used->get<double>() : 0.0);
 }
 
 } // namespace
@@ -175,6 +163,9 @@ Json gatherStatus(TaskList& tasks, const StatusSources& sources)
                                             : toJson(readUsage(usagePath(bot.stateDir)), sources.now);
         row["cooling_down"] = bot.cooldownUntil > sources.now;
         row["task"] = nullptr;
+        // A router: the tasks that it opened today.
+        if (bot.agent == "router")
+            row["routed_today"] = tasks.countOpenedBy(bot.bot, sources.dayStart);
         for (const auto& task : active)
             if (task.bot == bot.bot && task.state != "open") {
                 row["task"] = taskCard(tasks, task);
@@ -211,112 +202,179 @@ Json gatherStatus(TaskList& tasks, const StatusSources& sources)
 
 std::string statusText(const Json& status, std::int64_t now)
 {
-    std::string out = "Bots\n";
-    if (status["bots"].empty())
-        out += "  none: a bot is in the list after its first session\n";
+    // One block for each subject: a label of 10 columns, then the lines of the block under each other.
+    std::string out;
+    const auto block = [&out](const char* label, const std::vector<std::string>& lines) {
+        for (std::size_t i = 0; i < lines.size(); ++i)
+            out += std::format("{:<10}{}\n", i == 0 ? label : "", lines[i]);
+    };
+    const auto pad = [](std::string text, std::size_t width) {
+        std::size_t shown = 0;
+        for (const char c : text)
+            shown += (static_cast<unsigned char>(c) & 0xC0) != 0x80;
+        if (shown < width)
+            text.append(width - shown, ' ');
+        return text;
+    };
+    // The bots: a state mark, the name, the task, the state, the account, the usage and its age.
+    std::vector<std::string> bots;
+    std::size_t nameWidth = 0;
+    for (const auto& bot : status["bots"])
+        nameWidth = std::max(nameWidth, text(bot, "bot").size());
+    const Json needs = status.contains("needs") && status["needs"].is_array() ? status["needs"] : Json::array();
     for (const auto& bot : status["bots"]) {
-        out += std::format(
-            "  {}  {}  {}  {}", text(bot, "bot"), text(bot, "account").empty() ? "no account" : text(bot, "account"),
-            text(bot, "agent").empty() ? "-" : text(bot, "agent"), flag(bot, "session") ? "session up" : "no session");
-        out += std::format("  5h {}  7d {}  context {}\n", windowLine(bot["usage"]["five_hour"]),
-                           windowLine(bot["usage"]["seven_day"]), windowLine(bot["usage"]["context"]));
-        if (flag(bot, "cooling_down"))
-            out += std::format("      cooldown until {} ({})\n", clockText(number(bot, "cooldown_until")),
-                               text(bot, "cooldown_reason"));
-        if (bot["task"].is_object()) {
-            const Json& task = bot["task"];
-            out += std::format("      {} {}: {}\n", text(task, "id"), text(task, "state"),
-                               cutLine(text(task, "request"), 80));
-            out +=
-                std::format("      in {}", text(task, "directory").empty() ? "no directory" : text(task, "directory"));
-            for (const auto& pr : task["prs"])
-                out += "  " + pr.get<std::string>();
-            out += "\n";
+        const std::string name = pad(text(bot, "bot"), nameWidth);
+        if (text(bot, "agent") == "router") {
+            bots.push_back(std::format(
+                "◆ {}  {} · {} · {} routed today", name, flag(bot, "session") ? "running" : "no session",
+                text(bot, "models").empty() ? "no model" : text(bot, "models"), number(bot, "routed_today")));
+            continue;
         }
+        const Json& task = bot["task"];
+        const std::string taskId = task.is_object() ? text(task, "id") : std::string("-");
+        bool asks = false;
+        for (const auto& item : needs)
+            asks = asks || (text(item, "task") == taskId && text(item, "kind") == "question");
+        std::string state = !flag(bot, "session") ? "no session"
+            : !task.is_object()                   ? "idle"
+            : flag(task, "needs_owner") || asks   ? "needs you"
+                                                  : text(task, "state");
+        const std::string mark = flag(bot, "cooling_down") ? "✕"
+            : state == "needs you"                         ? "▲"
+            : state == "no session" || state == "idle"     ? "○"
+                                                           : "●";
+        const Json& usage = bot["usage"];
+        bots.push_back(std::format("{} {}  {}  {}  {}  5h {} · 7d {}  {}", mark, name, pad(taskId, 5), pad(state, 10),
+                                   pad(text(bot, "account").empty() ? "-" : text(bot, "account"), 8),
+                                   windowLine(usage["five_hour"]), windowLine(usage["seven_day"]),
+                                   usage["five_hour"].is_object() ? spanText(number(usage["five_hour"], "age")) + " ago"
+                                                                  : std::string("no reading")));
+        if (flag(bot, "cooling_down"))
+            bots.push_back(std::format("  cooldown until {} ({})", clockText(number(bot, "cooldown_until")),
+                                       text(bot, "cooldown_reason")));
     }
+    if (bots.empty())
+        bots.push_back("none: a bot is in the list after its first session");
+    block("bots", bots);
+    // The tasks: the counts, then each task that is open and why.
     const Json& counts = status["counts"];
-    out += std::format("Tasks ({} open, {} active, {} done today)\n", number(counts, "open"), number(counts, "active"),
-                       number(counts, "done_today"));
-    for (const auto& task : status["tasks"]) {
-        out += std::format("  {} {}  {}  {}", text(task, "id"), text(task, "state"),
-                           text(task, "bot").empty() ? "-" : text(task, "bot"), cutLine(text(task, "request"), 80));
-        if (!text(task, "reason").empty())
-            out += std::format("  [{}]", text(task, "reason"));
-        if (flag(task, "needs_owner"))
-            out += "  [waits for the owner]";
-        out += "\n";
-    }
-    out += "Slots\n";
+    std::vector<std::string> tasks = {std::format("{} active · {} open · {} done today", number(counts, "active"),
+                                                  number(counts, "open"), number(counts, "done_today"))};
+    for (const auto& task : status["tasks"])
+        if (text(task, "state") == "open")
+            tasks.push_back(std::format("{} open · {}{}", text(task, "id"), cutLine(text(task, "request"), 60),
+                                        text(task, "reason").empty() ? "" : " [" + text(task, "reason") + "]"));
+    block("tasks", tasks);
+    // The build slots: each slot on one line, then the runs that wait.
+    std::vector<std::string> slots;
     if (!status["slots"].is_array()) {
-        out += "  unknown: run-slot gave no answer (set work-root with `nocti tasks set work-root DIR`)\n";
+        slots.push_back("unknown: run-slot gave no answer (set work-root with `nocti tasks set work-root DIR`)");
     } else {
+        std::string line;
         for (const auto& slot : status["slots"]) {
+            if (!slot.is_object())
+                continue;
             const std::string state = text(slot, "state");
+            std::string one = std::to_string(number(slot, "slot")) + " ";
             if (state == "held") {
                 const std::int64_t idle = number(slot, "idle_seconds");
-                out += std::format("  slot {}: {}, {}{}{}: {}\n", number(slot, "slot"),
-                                   text(slot, "holder").empty() ? "no name" : text(slot, "holder"),
-                                   spanText(now - number(slot, "since")), flag(slot, "exclusive") ? ", exclusive" : "",
-                                   idle >= 360 ? std::format(", idle {}m", idle / 60) : "", commandText(slot));
-            } else if (state == "free") {
-                out += std::format("  slot {}: free\n", number(slot, "slot"));
+                one += std::format("{} {}{}{}", text(slot, "holder").empty() ? "no name" : text(slot, "holder"),
+                                   spanText(now - number(slot, "since")), flag(slot, "exclusive") ? " exclusive" : "",
+                                   idle >= 360 ? std::format(" idle {}m", idle / 60) : "");
             } else {
-                out += std::format("  slot {}: held with no record\n", number(slot, "slot"));
+                one += state == "free" ? "free" : "held with no record";
             }
+            line += (line.empty() ? "" : " · ") + one;
         }
+        slots.push_back(line.empty() ? std::string("none") : line);
+        std::string waits;
         if (status["waiters"].is_array())
             for (const auto& waiter : status["waiters"])
-                out += std::format("  waits {}: {}: {}\n", spanText(now - number(waiter, "since")),
-                                   text(waiter, "holder").empty() ? "no name" : text(waiter, "holder"),
-                                   commandText(waiter));
+                waits += std::format("{}{} {}", waits.empty() ? "waits: " : " · ",
+                                     text(waiter, "holder").empty() ? "no name" : text(waiter, "holder"),
+                                     spanText(now - number(waiter, "since")));
+        if (!waits.empty())
+            slots.push_back(waits);
     }
-    out += "PR waits\n";
+    block("slots", slots);
+    // The pull requests that pr-wait watches.
+    std::string pulls;
     if (!status["pr_waits"].is_array()) {
-        out += "  unknown: pr-wait gave no answer\n";
-    } else if (status["pr_waits"].empty()) {
-        out += "  none\n";
+        pulls = "unknown: pr-wait gave no answer";
     } else {
         for (const auto& run : status["pr_waits"]) {
             if (!run.is_object() || !run.contains("prs") || !run["prs"].is_array())
                 continue;
-            for (const auto& pr : run["prs"])
-                out += std::format("  {}: {}, {}/{} checks passed{}\n", text(pr, "pr"),
-                                   text(pr, "result").empty() ? "waiting" : text(pr, "result"),
-                                   number(pr, "checks_passed"), number(pr, "checks_total"),
-                                   flag(pr, "waits_for_merge") ? ", merges when green" : "");
+            for (const auto& pr : run["prs"]) {
+                if (!pr.is_object())
+                    continue;
+                const std::string result = text(pr, "result");
+                pulls += std::format("{}{} {}", pulls.empty() ? "" : " · ", text(pr, "pr"),
+                                     result.empty()
+                                         ? std::format("{}/{}", number(pr, "checks_passed"), number(pr, "checks_total"))
+                                         : result);
+            }
         }
+        if (pulls.empty())
+            pulls = "none";
     }
-    out += "Sessions\n";
+    block("pr waits", {pulls});
+    // The sessions of the mux, and which of them a window shows.
     if (!status["sessions"].is_array()) {
-        out += "  unknown: afterglow gave no answer\n";
-    } else if (status["sessions"].empty()) {
-        out += "  none\n";
+        block("sessions", {"unknown: afterglow gave no answer"});
     } else {
+        std::string names;
+        std::string shown;
+        std::string hidden;
+        std::int64_t oldest = 0;
+        std::size_t windows = 0;
         for (const auto& session : status["sessions"]) {
             if (!session.is_object())
                 continue;
-            out += std::format("  {}: {}, {} tabs, {} panes, created {} ago\n", text(session, "name"),
-                               flag(session, "attached") ? std::string("a window shows it")
-                                   : number(session, "used") == number(session, "created")
-                                   ? std::string("no window showed it yet")
-                                   : std::format("window closed at {}", clockText(number(session, "used"))),
-                               number(session, "tabs"), number(session, "panes"),
-                               spanText(now - number(session, "created")));
+            const std::string name = text(session, "name");
+            names += (names.empty() ? "" : ", ") + name;
+            const std::int64_t created = number(session, "created");
+            if (created > 0 && (oldest == 0 || created < oldest))
+                oldest = created;
+            if (flag(session, "attached")) {
+                ++windows;
+                shown += (shown.empty() ? "" : ", ") + name;
+            } else {
+                hidden += std::format("{}{} {}", hidden.empty() ? "" : " · ", name,
+                                      number(session, "used") == created
+                                          ? std::string("not shown yet")
+                                          : std::format("hidden at {}", clockText(number(session, "used"))));
+            }
         }
+        block("sessions",
+              {names.empty() ? std::string("none")
+                             : names + (oldest > 0 ? " · oldest up " + spanText(now - oldest) : "")});
+        std::string line = std::to_string(windows);
+        if (!shown.empty())
+            line += " · shows " + shown;
+        if (!hidden.empty())
+            line += " · " + hidden;
+        block("windows", {line});
     }
-    if (status.contains("needs") && status["needs"].is_array() && !status["needs"].empty()) {
-        out += "Needs you\n";
-        std::istringstream lines(needsText(status["needs"]));
-        for (std::string line; std::getline(lines, line);)
-            out += "  " + line + "\n";
+    // What waits for the owner, and the last notices.
+    if (!needs.empty()) {
+        std::vector<std::string> lines;
+        std::istringstream stream(needsText(needs));
+        for (std::string line; std::getline(stream, line);)
+            lines.push_back(line);
+        block("needs you", lines);
     }
-    out += "Notices\n";
-    if (status["notices"].empty())
-        out += "  none\n";
-    for (const auto& notice : status["notices"])
-        out += std::format("  {} {}{}: {}\n", clockText(number(notice, "created")), text(notice, "kind"),
-                           text(notice, "bot").empty() ? "" : " " + text(notice, "bot"),
-                           cutLine(text(notice, "text"), 100));
+    std::vector<std::string> notices;
+    for (const auto& notice : status["notices"]) {
+        if (notices.size() == 5)
+            break;
+        notices.push_back(std::format("{} {}{}: {}", clockText(number(notice, "created")), text(notice, "kind"),
+                                      text(notice, "bot").empty() ? "" : " " + text(notice, "bot"),
+                                      cutLine(text(notice, "text"), 100)));
+    }
+    if (notices.empty())
+        notices.push_back("none");
+    block("notices", notices);
     return out;
 }
 

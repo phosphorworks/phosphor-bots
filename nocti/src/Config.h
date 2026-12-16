@@ -69,6 +69,7 @@ struct Config
     std::vector<RouteBot> routeBots;
     std::set<Snowflake> routeRoles; ///< NOCTI_ROUTE_ROLES: roles whose mention is a mention of the worker bots
     std::string routeModel = DefaultRouteModel; ///< NOCTI_ROUTE_MODEL: the model of the route, in Ollama
+    std::string routeScore; ///< NOCTI_ROUTE_SCORE: what `nocti route eval` gave for the model, such as 36/38
     /// NOCTI_ROUTE_URL: where Ollama listens. Plain http on this computer only, with no path.
     std::string routeUrl = DefaultRouteUrl;
     std::string stateDir; ///< where its state goes (XDG_STATE_HOME/<bot>)

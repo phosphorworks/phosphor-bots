@@ -48,6 +48,17 @@ TEST(DirCheck, AWorktreeOfAChangeSetPasses)
     EXPECT_EQ(inside.checkout, std::filesystem::canonical(tree.path / "pw/.worktrees/fix-x/Afterglow").string());
 }
 
+TEST(DirCheck, AVerdictThatPassesNamesEachCheck)
+{
+    const Tree tree;
+    EXPECT_EQ(tree.check("pw/.worktrees/fix-x/Afterglow").passed,
+              (std::vector<std::string>{"inside the phosphor-works folder", "a change-set worktree",
+                                        ".claude/settings.json exists"}));
+    EXPECT_EQ(
+        tree.check("pw/workspace", "agy").passed,
+        (std::vector<std::string>{"inside the phosphor-works folder", "the workspace checkout", ".agents/ exists"}));
+}
+
 TEST(DirCheck, ASetWithAWorkspaceWorktreeKeepsTheRoot)
 {
     // The workspace worktree of a set has the manifest too. The folder of the set is not the root.

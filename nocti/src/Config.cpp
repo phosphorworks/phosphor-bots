@@ -29,7 +29,8 @@ const Bots::KnownKeys KnownKeys = {
     "NOCTI_ROLES",       "NOCTI_AGENT_CHANNELS", "NOCTI_AGENT_FLOOR",   "NOCTI_ADMIN_ROLE",
     "NOCTI_CARD",        "NOCTI_ACCOUNT",        "NOCTI_TASK_ROLES",    "NOCTI_MODELS",
     "NOCTI_TASKS_DB",    "NOCTI_WORK_ROOT",      "NOCTI_FLEET_REFRESH", "NOCTI_ROUTE_BOTS",
-    "NOCTI_ROUTE_MODEL", "NOCTI_ROUTE_URL",      "NOCTI_ROUTE_ROLES",   "NOCTI_CLAUDE_CONFIG_DIR"};
+    "NOCTI_ROUTE_MODEL", "NOCTI_ROUTE_URL",      "NOCTI_ROUTE_ROLES",   "NOCTI_CLAUDE_CONFIG_DIR",
+    "NOCTI_ROUTE_SCORE"};
 
 /// The roles a bot can take in a task (NOCTI_TASK_ROLES, and the names of NOCTI_MODELS).
 const std::set<std::string, std::less<>> TaskRoles = {"lead", "worker", "reviewer", "verifier"};
@@ -242,6 +243,16 @@ Config parseConfig(const std::map<std::string, std::string>& values, const std::
             settingError("NOCTI_ROUTE_MODEL",
                          std::format("\"{}\" is not the name of a model: 1 to 100 letters, digits and -_.:/", model));
         config.routeModel = model;
+    }
+    if (const auto score = get("NOCTI_ROUTE_SCORE"); !score.empty()) {
+        // A text of the card of the router: the count of right answers of `nocti route eval`, such as 36/38.
+        const bool valid = score.size() <= 16 && std::isdigit(static_cast<unsigned char>(score.front()))
+            && score.find_first_not_of("0123456789/.% ") == std::string::npos;
+        if (!valid)
+            settingError(
+                "NOCTI_ROUTE_SCORE",
+                std::format("\"{}\" is not a score: 1 to 16 digits, '/', '.', '%' and spaces, a digit first", score));
+        config.routeScore = score;
     }
     if (auto url = get("NOCTI_ROUTE_URL"); !url.empty()) {
         // The owner's messages go to this server, so it is on this computer. Its address has no path.
