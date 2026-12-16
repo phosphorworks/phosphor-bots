@@ -179,6 +179,15 @@ work. `serious`, where none is set and in DMs: a channel for focused work. A thr
 has its own. In a playful channel a message that opens with `serious:` (after any mentions) is `serious (serious:)`.
 `/nocti tone` alone lists them; with a channel alone, says its tone.
 
+## The command line
+
+`nocti --help` or `-h` prints the options of the bot and the command modes. `nocti MODE --help` prints the usage
+of one mode. Neither one starts the bot. These stop `nocti` with the exit status 2, before the bot starts:
+
+- an unknown option
+- a word that names no mode
+- `--env` or `--bot` without a value
+
 ## More bots and personas
 
 One `nocti` program runs any number of bots. `--bot ID` names the bot (`nocti` when none), with 1 to 32 lowercase
@@ -1040,10 +1049,11 @@ probability. `NOCTI_ROUTE_MODEL` and `NOCTI_ROUTE_URL` name the model and the se
 count of right answers that `nocti route eval` gave for the model, such as `36/38`. It has 1 to 16 digits, `/`, `.`,
 `%` and spaces, with a digit first. The card of the router in Afterglow shows it beside the model.
 
-    nocti route text [--parent TEXT] TEXT...     # what the model says of one message
-    nocti route eval FILE [--record OUT]         # counts and times for a file of labeled messages
+    nocti route text [--parent TEXT] [--] TEXT...  # what the model says of one message
+    nocti route eval FILE [--record OUT]           # counts and times for a file of labeled messages
 
-Both take `--model M`, `--url U` (an address of this computer, as `NOCTI_ROUTE_URL`) and `--json`. `route eval`
+Both take `--model M`, `--url U` (an address of this computer, as `NOCTI_ROUTE_URL`) and `--json`. A text that
+starts with `-` goes after `--`. `route eval`
 reads a JSON list of messages (`parent`, `text`, `label`) and prints only counts and times, never a message. `--record` writes the file again with the answer of
 each message. `route eval` also asks Ollama for the digest of the model (`/api/tags`).
 

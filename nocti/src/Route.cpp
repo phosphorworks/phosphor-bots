@@ -327,10 +327,13 @@ Pick pickBot(const std::vector<BotState>& bots, const std::string& agent, int us
 
 namespace {
 
+constexpr const char* RouteUsage =
+    "usage: nocti route text [--parent TEXT] [--model M] [--url U] [--json] [--] TEXT...\n"
+    "       nocti route eval FILE [--record OUT] [--model M] [--url U] [--json]\n";
+
 int usage(std::ostream& err)
 {
-    err << "usage: nocti route text [--parent TEXT] [--model M] [--url U] [--json] TEXT...\n"
-           "       nocti route eval FILE [--record OUT] [--model M] [--url U] [--json]\n";
+    err << RouteUsage;
     return 2;
 }
 
@@ -345,6 +348,8 @@ int runRouteCli(const std::vector<std::string>& args, std::ostream& out, std::os
     std::string record;
     bool json = false;
     std::vector<std::string> rest;
+    // After --, every argument is a word: a text that starts with -- or is -h.
+    bool onlyWords = false;
     for (std::size_t i = 0; i < args.size(); ++i) {
         const auto value = [&](std::string& into) {
             if (i + 1 >= args.size())
@@ -352,18 +357,29 @@ int runRouteCli(const std::vector<std::string>& args, std::ostream& out, std::os
             into = args[++i];
             return true;
         };
-        if (args[i] == "--json")
+        const std::string& argument = args[i];
+        if (onlyWords || !(argument.starts_with("--") || argument == "-h")) {
+            if (mode.empty())
+                mode = argument;
+            else
+                rest.push_back(argument);
+        } else if (argument == "--help" || argument == "-h") {
+            out << RouteUsage;
+            return 0;
+        } else if (argument == "--") {
+            onlyWords = true;
+        } else if (argument == "--json") {
             json = true;
-        else if (args[i] == "--model" || args[i] == "--url" || args[i] == "--parent" || args[i] == "--record") {
-            if (!value(args[i] == "--model"        ? model
-                           : args[i] == "--url"    ? url
-                           : args[i] == "--parent" ? parent
-                                                   : record))
+        } else if (argument == "--model" || argument == "--url" || argument == "--parent" || argument == "--record") {
+            if (!value(argument == "--model"        ? model
+                           : argument == "--url"    ? url
+                           : argument == "--parent" ? parent
+                                                    : record))
                 return usage(err);
-        } else if (mode.empty())
-            mode = args[i];
-        else
-            rest.push_back(args[i]);
+        } else {
+            err << "nocti route: " << argument << " is no option here\n";
+            return usage(err);
+        }
     }
     if ((mode != "text" && mode != "eval") || rest.empty() || (mode == "eval" && rest.size() != 1))
         return usage(err);

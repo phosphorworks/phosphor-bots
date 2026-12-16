@@ -22,7 +22,6 @@
 #include "Version.h"
 
 #include <cerrno>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
@@ -34,28 +33,15 @@
 int main(int argc, char** argv)
 {
     using namespace Nocti;
+    const std::vector<std::string> args(argv + 1, argv + argc);
     // The command modes (tasks, status, check, ask-hook, usage, cooldown) are no bot: no env file, no session.
-    if (const auto status = runCli(std::vector<std::string>(argv + 1, argv + argc), std::cin, std::cout, std::cerr))
+    if (const auto status = runCli(args, std::cin, std::cout, std::cerr))
         return *status;
-    std::string envPath;
-    std::string id = DefaultBot;
-    bool forceActive = false;
-    bool daemon = false;
-    for (int i = 1; i < argc; ++i) {
-        const std::string argument = argv[i];
-        if (argument == "--version") {
-            std::printf("nocti %s\n", Version);
-            return 0;
-        }
-        if (argument == "--env" && i + 1 < argc)
-            envPath = argv[++i];
-        else if (argument == "--bot" && i + 1 < argc)
-            id = argv[++i];
-        else if (argument == "--active")
-            forceActive = true;
-        else if (argument == "--daemon")
-            daemon = true;
-    }
+    // --help, --version and a wrong command line end here, before the bot reads its settings or starts a server.
+    BotArgs botArgs;
+    if (const auto status = readBotArgs(args, botArgs, std::cout, std::cerr))
+        return *status;
+    const std::string& id = botArgs.bot;
     if (!validBot(id)) {
         Log::info("nocti", "--bot: \"{}\" is not 1 to 32 lowercase letters, digits and dashes", id);
         return 2;
@@ -66,16 +52,16 @@ int main(int argc, char** argv)
     }
     Config config;
     try {
-        config = loadConfig(envPath.empty() ? defaultEnvPath(id) : envPath, id);
+        config = loadConfig(botArgs.envPath.empty() ? defaultEnvPath(id) : botArgs.envPath, id);
     } catch (const std::exception& error) {
         Log::info(id, "{}", error.what());
         return 2;
     }
     // A router bot: no session and no MCP client.
-    if (daemon)
+    if (botArgs.daemon)
         return runDaemon(std::move(config));
     const char* activeVar = std::getenv("NOCTI_ACTIVE");
-    const SessionActivation session = detectSession(parentArgs(), id, activeVar ? activeVar : "", forceActive);
+    const SessionActivation session = detectSession(parentArgs(), id, activeVar ? activeVar : "", botArgs.active);
     config.channel = session.channel;
     config.pull = session.pull;
     config.harness = session.harness;

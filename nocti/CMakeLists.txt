@@ -73,6 +73,12 @@ if(BUILD_TESTING)
     bots_test_sandbox(nocti_tests)
     gtest_discover_tests(nocti_tests)
 
+    # The built program with --help, -h and wrong command lines: each one ends at once and starts no server.
+    add_test(NAME NoctiCommandLine
+             COMMAND sh ${PROJECT_SOURCE_DIR}/common/tests/sandbox.sh
+                     sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/command_line.sh $<TARGET_FILE:nocti>)
+    set_tests_properties(NoctiCommandLine PROPERTIES TIMEOUT 120)
+
     # The task list of the test of the `bots` package, made through Tasks.cpp.
     add_executable(nocti_package_fixture tests/PackageFixture.cpp)
     target_link_libraries(nocti_package_fixture PRIVATE nocti_core)
