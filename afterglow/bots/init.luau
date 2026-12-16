@@ -340,10 +340,12 @@ local function dialogPane(ev: any): any
     return if type(ev.pane) == "table" and ev.pane.window ~= nil then ev.pane else nil
 end
 
--- The size of a pager popup, as a percentage of the pane's grid.
+-- The largest pager popup, as a percentage of the pane's grid. A shorter or
+-- narrower text gets a smaller popup.
 local PagerWidth, PagerHeight = 90, 90
 
--- The columns of text in a pager popup over @p pane: the popup less its border.
+-- The most columns of text in a pager popup over @p pane: the largest popup
+-- less its border.
 local function pagerColumns(pane: any): number?
     if type(pane) ~= "table" or type(pane.cols) ~= "number" then
         return nil
@@ -354,19 +356,25 @@ local function pagerColumns(pane: any): number?
 end
 
 -- Shows @p text in `less -R` in a popup over @p pane, with @p title in its
--- top edge and the keys of the pager in its bottom edge. Waits until the
+-- top edge and the keys of the pager in its bottom edge. The popup takes the
+-- size of the text, up to PagerWidth and PagerHeight. Waits until the
 -- owner closes it. Returns why it did not open, and whether it was canceled
 -- (by the host, a cancel of the run or a time limit) instead of closed.
 local function pager(pane: any, text: string, title: string): (string?, boolean)
     -- -c paints from the top line: without it, less scrolls a short text up from the bottom of the popup.
     -- -~ leaves the lines after the end empty.
+    -- less keeps the last row for its prompt: an empty line more gives the
+    -- fit a row for it.
+    local shown = if string.sub(text, -1) == "\n" then text .. "\n" else text .. "\n\n"
     local _, err = afterglow.await(afterglow.overlay(pane, { "less", "-R", "-c", "-~" }, {
-        stdin = text,
+        stdin = shown,
         capture = "none",
         title = title,
         footer = "q close · ↑ ↓ scroll",
-        width = tostring(PagerWidth) .. "%",
-        height = tostring(PagerHeight) .. "%",
+        width = "fit",
+        height = "fit",
+        max_width = tostring(PagerWidth) .. "%",
+        max_height = tostring(PagerHeight) .. "%",
         -- The options of the user's LESS can end the pager at once for a short text.
         env = { LESS = false },
     }))
@@ -746,6 +754,12 @@ local function botConfig(ev: any): ({ any }, string?)
         table.insert(words, preset.ask_rules)
     end
     local popup = not hasClient(ev) and pane ~= nil
+    -- In the popup: lines as wide as its text, and the colors for less -R.
+    local columns = if popup then pagerColumns(pane) else nil
+    if columns then
+        table.insert(words, "--width")
+        table.insert(words, tostring(columns))
+    end
     if popup then
         table.insert(words, "--color")
     end

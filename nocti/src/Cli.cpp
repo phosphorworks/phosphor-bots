@@ -318,10 +318,19 @@ std::string columnsText(const std::vector<Line>& left, const std::vector<Line>& 
 {
     std::string out;
     if (look.width < TwoColumns) {
+        // One column: no wider than the width when there is one, so that a pager of that width shows each line
+        // on one row.
         for (const auto* lines : {&left, &right})
-            for (const auto& line : *lines)
-                if (!line.parts.empty())
+            for (const auto& line : *lines) {
+                if (line.parts.empty())
+                    continue;
+                if (look.width == 0) {
                     out += lineText(line, look.color) + "\n";
+                    continue;
+                }
+                for (const auto& made : wrapLine(line, look.width, look.color))
+                    out += made.text + "\n";
+            }
         return out;
     }
     const auto wrapped = [&look](const std::vector<Line>& lines, std::size_t width) {
@@ -1067,12 +1076,14 @@ int askHookMode(const std::vector<std::string>& args, std::istream& in, std::ost
     return 0;
 }
 
-/// `nocti config BOT`: what the task list and the rule table say of one bot, for a view. It reads no env file.
+/// `nocti config BOT [--width N]`: what the task list and the rule table say of one bot, for a view, in lines of
+/// N cells at most. It reads no env file.
 int configMode(const std::vector<std::string>& args, std::ostream& out, const CliEnv& env, std::int64_t now)
 {
-    const Arguments arguments(args, 1, {"--color"}, {"--db", "--rules"});
+    const Arguments arguments(args, 1, {"--color"}, {"--db", "--rules", "--width"});
     if (arguments.words.size() != 1 || !validBot(arguments.words[0]))
         throw UsageError("config needs the id of one bot");
+    const std::size_t width = widthOf(arguments);
     const std::string id = arguments.words[0];
     TaskList list(dbPath(arguments), env.now);
     const auto bots = list.bots();
@@ -1092,10 +1103,20 @@ int configMode(const std::vector<std::string>& args, std::ostream& out, const Cl
         rules = parseAskRules(Json::parse(*text, nullptr, false));
     }
     rules.insert(rules.end(), defaultAskRules().begin(), defaultAskRules().end());
-    // With --color: the labels muted, the values plain.
+    // With --color: the labels muted, the values plain. With --width: a value that does not fit goes on under
+    // the column of the values.
     const bool color = arguments.has("--color");
-    const auto field = [&out, color](const std::string& label, const std::string& value) {
-        out << partText(std::format("{:<12}", label), Muted, color) << partText(value, {}, color) << "\n";
+    const auto print = [&out, color, width](const Line& line) {
+        if (width == 0) {
+            out << lineText(line, color) << "\n";
+            return;
+        }
+        for (const auto& made : wrapLine(line, width, color))
+            out << made.text << "\n";
+    };
+    static constexpr std::size_t LabelCells = 12;
+    const auto field = [&print](const std::string& label, const std::string& value) {
+        print(Line{{{std::format("{:<{}}", label, LabelCells), Muted}, {value, {}}}, LabelCells});
     };
     // "a tag: no tag without the owner's word" is "a tag" in the list.
     const auto subject = [](const std::string& reason) {
@@ -1144,8 +1165,7 @@ int configMode(const std::vector<std::string>& args, std::ostream& out, const Cl
                           : "none now: " + why));
     field("ask before", joinNames(asks));
     field("no ask", joinNames(passes));
-    out << partText("A rule can make a bot ask. It never allows what the settings of the client deny.", Muted, color)
-        << "\n";
+    print(Line{{{"A rule can make a bot ask. It never allows what the settings of the client deny.", Muted}}, 0});
     return 0;
 }
 

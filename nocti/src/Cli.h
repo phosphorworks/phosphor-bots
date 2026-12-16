@@ -45,7 +45,8 @@ struct CliEnv
 ///   nocti fleet panel | spawn [--root DIR] [--db FILE]           what the `bots` package shows, as JSON
 ///   nocti fleet tasks [--all|--active|--today|--id T-N] [--root DIR] [--db FILE]   the task list of the `bots` package
 ///   nocti check DIR AGENT [--root ROOT] [--bot ID [--db FILE]] [--json]
-///   nocti config ID [--rules FILE] [--db FILE]   what the list and the ask rules say of one bot
+///   nocti config ID [--rules FILE] [--db FILE] [--width N] [--color]
+///                                                what the list and the ask rules say of one bot
 ///   nocti ask-hook [--rules FILE] [--bot ID] [--db FILE]   a PreToolUse hook: the call on standard input. With
 ///                                                  --bot, also a PostToolUse, PostToolUseFailure, Stop,
 ///                                                  SubagentStop and SessionEnd hook
