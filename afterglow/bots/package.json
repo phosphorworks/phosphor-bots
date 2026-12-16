@@ -1,0 +1,63 @@
+{
+  "id": "bots",
+  "name": "Bots",
+  "description": "Shows the bots of nocti beside Agent Fleet, with a bottom panel, the request line of a pane, the task list and the spawn steps",
+  "version": "0.1.0",
+  "api_version": 1,
+  "entry": "main",
+  "modules": {
+    "main": "init.luau",
+    "view": "view.luau",
+    "json": "json.luau"
+  },
+  "permissions": {
+    "process": "Runs nocti, the run-slot and change tools of the workspace, aglow and afterglow ctl, starts a bot in a tab or a split, and shows a task in a pager over the pane",
+    "terminal.read": "Reads the agent_x_task variable of each pane to find the pane of a task",
+    "open_url": "Opens a pull request in your browser"
+  },
+  "config": {
+    "nocti": "nocti",
+    "tasks_db": "",
+    "work_root": "",
+    "refresh_seconds": 15,
+    "panel": true,
+    "panel_tab": "slots",
+    "request_lines": true,
+    "forge": "https://github.com/phosphorworks",
+    "bots": {}
+  },
+  "commands": {
+    "panel": {
+      "summary": "Show or hide the bottom panel, choose its tab, or print a tab",
+      "usage": "[toggle|show|hide|tab TAB|print [TAB]]",
+      "palette": "Toggle the bottom panel of the bots"
+    },
+    "tasks": {
+      "summary": "Choose an active task of the task list, then an action for it",
+      "usage": "[print]",
+      "palette": "Active tasks…"
+    },
+    "tasks-all": {
+      "summary": "Choose a task from all tasks of the task list, then an action for it",
+      "usage": "[print]",
+      "palette": "All tasks…"
+    },
+    "tasks-today": {
+      "summary": "Choose a task that ended today, then an action for it",
+      "usage": "[print]",
+      "palette": "Tasks done today…"
+    },
+    "task": {
+      "summary": "Open the menu of a task, or run one action on it",
+      "usage": "T-N [pane|messages|answer TEXT...|big|small|give BOT|pr [N]|directory|cancel]"
+    },
+    "spawn": {
+      "summary": "Start a bot: choose the bot, its task and its directory, check the directory, then start the preset of the bot",
+      "usage": "[BOT [T-N|none [DIR]]]",
+      "palette": "Spawn a bot…"
+    },
+    "refresh": {
+      "summary": "Read the state of the bots again, and tell Agent Fleet to read its sections again"
+    }
+  }
+}

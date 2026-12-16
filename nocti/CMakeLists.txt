@@ -44,6 +44,7 @@ if(BUILD_TESTING)
         tests/ConfigTest.cpp
         tests/DirCheckTest.cpp
         tests/DirectTest.cpp
+        tests/FleetConfigTest.cpp
         tests/FleetTest.cpp
         tests/NeedsTest.cpp
         tests/NoctiTest.cpp
@@ -63,8 +64,25 @@ if(BUILD_TESTING)
     )
     target_link_libraries(nocti_tests PRIVATE nocti_core GTest::gtest_main)
     # The example persona of dist/ is checked as the bot reads it.
+    # The sample of the Afterglow configuration and the manifest of the `bots` package are checked too.
     target_compile_definitions(nocti_tests PRIVATE NOCTI_DIST_DIR="${PROJECT_SOURCE_DIR}/dist"
-                                                   NOCTI_TESTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests")
+                                                   NOCTI_TESTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests"
+                                                   NOCTI_PACKAGE_DIR="${PROJECT_SOURCE_DIR}/afterglow/bots")
     bots_test_sandbox(nocti_tests)
     gtest_discover_tests(nocti_tests)
+
+    # The task list of the test of the `bots` package, made through Tasks.cpp.
+    add_executable(nocti_package_fixture tests/PackageFixture.cpp)
+    target_link_libraries(nocti_package_fixture PRIVATE nocti_core)
+
+    # The `bots` package in an Afterglow of its own, in a nested desktop. The test skips unless the
+    # environment names the Afterglow to test with (see the script).
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_FOUND)
+        add_test(NAME BotsPackage
+                 COMMAND Python3::Interpreter -I ${PROJECT_SOURCE_DIR}/afterglow/tests/package_test.py
+                         --nocti $<TARGET_FILE:nocti> --fixture $<TARGET_FILE:nocti_package_fixture>)
+        # Alone: it starts a compositor and waits for a window, and a loaded machine slows both.
+        set_tests_properties(BotsPackage PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 RUN_SERIAL TRUE)
+    endif()
 endif()

@@ -23,7 +23,8 @@ fit each prompt.
 The bots of phosphor-works, in C++20 with no Qt. Wisp is the project's Discord bot, and Glim files help
 forum posts as GitHub issues. Both run as FreeBSD packages in jails, and both build and test on Linux too. Nocti
 puts a Claude Code or Antigravity session on Discord as a bot. It runs on the owner's machine as an MCP server on
-stdio, and one program runs more bots (`--bot ID`), each with its own persona.
+stdio, and one program runs more bots (`--bot ID`), each with its own persona. The `bots` package, in Luau, shows
+the bots of Nocti in Agent Fleet of Afterglow.
 
 ## Layout
 
@@ -32,10 +33,11 @@ stdio, and one program runs more bots (`--bot ID`), each with its own persona.
 | `common/` | `bots_common`, namespace `Bots`: HTTP through libcurl (plain HTTP only to this computer), the guard of a test run (`TestGuard`, with the sandbox of the test binaries in `tests/TestSandbox.cpp` and `tests/sandbox.sh`), Discord's REST API and gateway, GitHub's REST API with ETags and as a GitHub App, Cloudflare Access JWTs, a small HTTP server, logging, the brand colors (`Brand.h`). Also what more bots need: settings from the environment (`Settings`), the state file (`JsonFile`), the service bot's thread (`EventLoop`) and `main()` (`serviceMain()` in `Service.h`), repository names and aliases (`RepoNames`), the clock (`Time`), `idOf()` and the user agents (`Discord.h`) |
 | `wisp/` | `wisp`, namespace `Wisp`: links the issues and pull requests a message names, keeps a card for each open pull request and issue, and posts pushes to a default branch and releases |
 | `glim/` | `glim`: files a help forum post as a GitHub issue when someone mentions it, adds what is new on the next mention, says in the post when the issue closes, and serves the staff API |
-| `nocti/` | `nocti`: a Claude Code or Antigravity session on Discord as a bot, an MCP server on stdio with MCP Tasks. `Persona` holds a bot's voice and fixed lines, `Config` its settings and folders, and `Bot` the gateway, the tools and the drafts. `Tasks` is the shared task list in SQLite, and `TaskTools` has its MCP tools. `Cli` has the command modes with no bot (`nocti tasks`, `status`, `check`, `ask-hook`, `usage`, `cooldown`). `DirCheck` checks the directory of a task. `Usage` holds the usage file and the cooldown end. `AskRules` holds the rule table of the ask hook. `Status` gathers the facts of `nocti status`. `Needs` lists what waits for the owner as data for a view. `Fleet` makes the calls to Agent Fleet of Afterglow. `Route` holds the steps of the route, the choice of a bot and the client of the local model, and `Tavi` is the router bot (`--daemon`). `SlotWatch` is the router's watcher of the build slots. `tests/data/route_val.json` holds the synthetic messages of the route with their recorded answers |
-| `dist/` | `nocti.env.sample`, `tavi.env.sample` and `tavi.service` (a router bot), `nocti-statusline.sh`, `nocti-agy-stop.sh`, and the example personas `nocti.persona.md`, `phee.persona.md`, `aster.persona.md`, `tavi.persona.md` and `cande.persona.md` |
+| `nocti/` | `nocti`: a Claude Code or Antigravity session on Discord as a bot, an MCP server on stdio with MCP Tasks. `Persona` holds a bot's voice and fixed lines, `Config` its settings and folders, and `Bot` the gateway, the tools and the drafts. `Tasks` is the shared task list in SQLite, and `TaskTools` has its MCP tools. `Cli` has the command modes with no bot (`nocti tasks`, `status`, `fleet`, `check`, `ask-hook`, `usage`, `cooldown`). `DirCheck` checks the directory of a task. `Usage` holds the usage file and the cooldown end. `AskRules` holds the rule table of the ask hook. `Status` gathers the facts of `nocti status`. `Needs` lists what waits for the owner as data for a view. `Rows` makes the rows of `nocti fleet` from both, for Agent Fleet of Afterglow and for the `bots` package. `Fleet` makes the calls to Agent Fleet of Afterglow and sets the header fields of the bot's pane. `Route` holds the steps of the route, the choice of a bot and the client of the local model, and `Tavi` is the router bot (`--daemon`). `SlotWatch` is the router's watcher of the build slots. `tests/data/route_val.json` holds the synthetic messages of the route with their recorded answers |
+| `afterglow/` | `bots/` is the `bots` package for Afterglow, in Luau: the bottom panel, the request line of a pane, the task list, the palette commands and the spawn steps. `init.luau` has the events, the commands and the effects, and `view.luau` what the package shows, as values. `tests/package_test.py` tests the package in an Afterglow of its own |
+| `dist/` | `nocti.env.sample`, `tavi.env.sample` and `tavi.service` (a router bot), `nocti-statusline.sh`, `nocti-agy-stop.sh`, `afterglow.config.sample.json` (the options of Agent Fleet and of the `bots` package), and the example personas `nocti.persona.md`, `phee.persona.md`, `aster.persona.md`, `tavi.persona.md` and `cande.persona.md` |
 | `dist/freebsd/` | `build.sh`; `bot.rc.in` and `bot.post-install.in`, which `build.sh` fills in for each bot; and for each bot its package description and env sample |
-| `docs/` | `WISP.md`, `GLIM.md` and `NOCTI.md`: behavior, settings tables, install and security |
+| `docs/` | `WISP.md`, `GLIM.md` and `NOCTI.md`: behavior, settings tables, install and security. `AFTERGLOW.md`: the rows of `nocti fleet`, the `bots` package and the configuration of Afterglow |
 
 Each bot is a static `<bot>_core` library, the executable (installed to `libexec/`, Nocti's to `bin/` because Claude
 Code starts it) and a `<bot>_tests` GoogleTest binary in the sandbox of the tests (`bots_test_sandbox()`). A new bot
@@ -60,6 +62,10 @@ ctest --test-dir build -R <name>         # one test
   under GCC and under Clang.
 - `sh dist/freebsd/build.sh [OUT]` makes `wisp-<VERSION>.pkg` and `glim-<VERSION>.pkg` and runs the tests first. It
   runs only on FreeBSD. The version comes from `project()` in the root `CMakeLists.txt`.
+- `ctest` runs `BotsPackage`, the test of the `bots` package in an Afterglow of its own, in a nested KWin on a
+  private session bus. It skips unless the environment names `BOTS_TEST_AFTERGLOW` (an `afterglow` binary) and
+  `BOTS_TEST_AFTERGLOW_HARNESS` (the directory `afterglow/tests` of an Afterglow checkout). CI skips it. Run it
+  before a pull request that changes `afterglow/` or `nocti/src/Rows.cpp`.
 
 CI is the shared C++ CI of the workspace repository (`cpp-ci.yml`): the `dev` preset on Arch with GCC, with a warning
 failing the build, the tests, a staged install and a clang-format lint over every tracked file. There is no flake, so
@@ -81,6 +87,11 @@ clang and libc++, the tests and the packages. CI does not build with Clang on Li
   command line names (`--env`, `--db`, `--state`). Only the measurement of the route model needs the real Ollama: run
   it with `BOTS_SANDBOX_OLLAMA=1 common/tests/sandbox.sh build/nocti/nocti route eval FILE`, with `FILE` outside the
   repository for real messages.
+- `afterglow/tests/package_test.py` is no test binary, so it has a sandbox of its own. It runs on the private
+  session bus and in the private environment of Afterglow's `nested_desktop.py`, and stops when its home, its
+  runtime directory or its display is not private. It takes the variables of the bots out of its environment, and
+  puts its stubs first on `PATH`. `nocti_package_fixture` only writes the task list that the test names, and starts
+  no program, so it links no sandbox.
 - The owner's real messages are private. Never commit them, or a text made from them, as a fixture, an example or
   a number for one message. Commit synthetic messages only, and give only counts for the real ones.
 - A setting is an environment key with a default, read in the bot's `Config.cpp`. A `WISP_`, `GLIM_` or `NOCTI_` key
@@ -98,13 +109,23 @@ clang and libc++, the tests and the packages. CI does not build with Clang on Li
 - Only `Tasks.cpp` reads and writes the task list. Every change there is one transaction. A change of a task's
   state, bot or route writes its line of the event log in that transaction.
 - A change of the task list says what the row must be, so that a repeated call changes nothing.
+- The `bots` package changes a task only through `nocti tasks`. It reads the state of the bots through `nocti`
+  (`nocti fleet`, and `nocti tasks show` for the text of one task). It returns a `focus` effect only for the action
+  that the owner chose for it ("Open pane").
+- A row for Agent Fleet stays inside the limits of Agent Fleet (32 rows, 64 KiB, each text cut and with no control
+  character): make it through `rowsJson()`. A new kind of row of the "Needs you" tab is one more source in
+  `needsSources()` of `Rows.cpp`.
+- A row, a header field and the JSON of `nocti fleet` hold no report, no answer, no goal and no secret. Of a task
+  they hold the request, the reason, the progress line, and the open questions with their answers to choose from.
+- The directory `afterglow/bots/` holds only what `afterglow pkg add` installs: Luau, JSON and Markdown. A test of
+  the package goes in `afterglow/tests/`.
 
 ### License
 
 REUSE-style: the license texts are in `LICENSES/` (`GPL-3.0-or-later`, `CC0-1.0`). Code and documents are
 `GPL-3.0-or-later`. `.gitignore` is `CC0-1.0`. `REUSE.toml` licenses the files that carry no header
 (`.claude/settings.json`, `CMakePresets.json`, the package descriptions and post-install scripts, the JSON test
-data). nlohmann/json is MIT.
+data, the manifest of the `bots` package and the sample of the Afterglow configuration). nlohmann/json is MIT.
 
 ## Code
 

@@ -23,3 +23,10 @@ SPDX-License-Identifier = "GPL-3.0-or-later"
 path = ["nocti/tests/data/*.json"]
 SPDX-FileCopyrightText = "2026 Phosphor Works Team"
 SPDX-License-Identifier = "GPL-3.0-or-later"
+
+# The manifest of the Afterglow package and the sample of the Afterglow configuration: JSON, which has no
+# comment syntax.
+[[annotations]]
+path = ["afterglow/bots/package.json", "dist/afterglow.config.sample.json"]
+SPDX-FileCopyrightText = "2026 Phosphor Works Team"
+SPDX-License-Identifier = "GPL-3.0-or-later"
