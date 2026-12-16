@@ -552,6 +552,13 @@ std::vector<Task> TaskList::list(const std::string& filter, std::int64_t dayStar
     return out;
 }
 
+std::int64_t TaskList::countOpenedBy(const std::string& source, std::int64_t since)
+{
+    Statement read(*this, "SELECT COUNT(*) FROM tasks WHERE source = ? AND created >= ?");
+    read.bind(source).bind(since);
+    return read.step() ? read.number(0) : 0;
+}
+
 bool TaskList::claim(std::int64_t id, const std::string& bot, const std::string& account, const std::string& directory)
 {
     if (bot.empty())

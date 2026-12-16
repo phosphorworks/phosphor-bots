@@ -43,6 +43,7 @@ struct Shell : TestDir
     bool refresh = true; ///< given to the mode, so that the environment of the test run decides nothing
     std::vector<ProcessRequest> verifierRuns; ///< what `tasks verify` started: no real program starts
     ProcessResult verifierAnswer;
+    std::map<std::string, std::string> variables; ///< the process variables that `check --bot` reads
 
     Shell()
         : TestDir("cli")
@@ -51,7 +52,9 @@ struct Shell : TestDir
     Outcome run(std::vector<std::string> args, const std::string& input = {})
     {
         // The options stand before the words, as the text of `add` and `answer` takes all after its start.
-        if (args[0] == "tasks" || args[0] == "status" || args[0] == "cooldown" || args[0] == "fleet")
+        if (args[0] == "tasks" || args[0] == "status" || args[0] == "cooldown" || args[0] == "fleet"
+            || args[0] == "config"
+            || (args[0] == "check" && std::find(args.begin(), args.end(), "--bot") != args.end()))
             args.insert(args.begin() + 1, {"--db", file("tasks.db")});
         if (args[0] == "usage" || args[0] == "cooldown")
             args.insert(args.begin() + 1, {"--state", file("state")});
@@ -66,6 +69,10 @@ struct Shell : TestDir
         };
         env.cwd = path.string();
         env.fleetRefresh = refresh;
+        env.variable = [this](const std::string& name) -> std::optional<std::string> {
+            const auto found = variables.find(name);
+            return found == variables.end() ? std::nullopt : std::optional<std::string>(found->second);
+        };
         env.verifier.run = [this](const ProcessRequest& request) {
             // The commands of the evidence (git, gh) print nothing here.
             if (request.argv.at(0) != "claude") {
@@ -172,8 +179,8 @@ TEST(Cli, AddListShowRouteGiveCancel)
     EXPECT_EQ(shell.run({"tasks", "list", "--today"}).out, "no tasks\n");
 
     const Outcome shown = shell.run({"tasks", "show", "T-1"});
-    EXPECT_NE(shown.out.find("Request: design the panel"), std::string::npos);
-    EXPECT_NE(shown.out.find("Route: small, decided by owner"), std::string::npos);
+    EXPECT_NE(shown.out.find("request    design the panel"), std::string::npos);
+    EXPECT_NE(shown.out.find("route      small · the owner"), std::string::npos);
     EXPECT_NE(shown.out.find("canceled"), std::string::npos);
     EXPECT_EQ(Json::parse(shell.run({"tasks", "show", "T-1", "--json"}).out)["events"].size(), 4U);
 }
@@ -188,7 +195,7 @@ TEST(Cli, AnswerAndSet)
         list.ask(1, "aster", "Which base?", {"main", "v3.6"});
     }
     EXPECT_EQ(shell.run({"tasks", "answer", "T-1", "the", "v3.6", "branch"}).out, "T-1: answered\n");
-    EXPECT_NE(shell.run({"tasks", "show", "T-1"}).out.find("Answer: the v3.6 branch"), std::string::npos);
+    EXPECT_NE(shell.run({"tasks", "show", "T-1"}).out.find("answer: the v3.6 branch"), std::string::npos);
     // A repeat of the answer, and an answer for a question that is gone, change nothing, say so and are no
     // error: two windows can both answer.
     Outcome again = shell.run({"tasks", "answer", "T-1", "the", "v3.6", "branch"});
@@ -198,7 +205,7 @@ TEST(Cli, AnswerAndSet)
     EXPECT_EQ(again.status, 0);
     EXPECT_EQ(again.out, "T-1 has no open question: nothing changed\n");
     EXPECT_EQ(again.err, "");
-    EXPECT_NE(shell.run({"tasks", "show", "T-1"}).out.find("Answer: the v3.6 branch"), std::string::npos);
+    EXPECT_NE(shell.run({"tasks", "show", "T-1"}).out.find("answer: the v3.6 branch"), std::string::npos);
     const std::size_t refreshes = shell.started.size();
     const Json gone = Json::parse(shell.run({"tasks", "answer", "T-1", "--json", "x"}).out);
     EXPECT_EQ(gone["result"], "gone");
@@ -223,7 +230,7 @@ TEST(Cli, AnswerAndSet)
     const Outcome picked = shell.run(argv);
     EXPECT_EQ(picked.status, 0) << picked.err;
     EXPECT_EQ(picked.out, "T-1: answered\n");
-    EXPECT_NE(shell.run({"tasks", "show", "T-1"}).out.find("Answer: --panel"), std::string::npos);
+    EXPECT_NE(shell.run({"tasks", "show", "T-1"}).out.find("answer: --panel"), std::string::npos);
     EXPECT_EQ(shell.run(argv).out, "T-1 has this answer already: nothing changed\n");
     const Json answered =
         Json::parse(shell.run({"tasks", "answer", "T-1", "--question", "2", "--json", "--", "--panel"}).out);
@@ -296,11 +303,13 @@ TEST(Cli, GoalsReportAndVerdictsOfATask)
 
     // show prints the request, the goals with their verdicts, the report and the verdict line.
     const std::string shown = shell.run({"tasks", "show", "T-1"}).out;
-    for (const char* line :
-         {"Request: add the parser", "  1. it builds --with no warnings [met]: clean",
-          "  2. the parser has a test [not met]: no test covers it", "  3. the docs name the key [met]", "Verifier: on",
-          "Verdict: 2/3 goals met · nocti did the work, checked on the account of phee at ",
-          "  1 run in a row with a goal not met", "Report:\nDone. The build is clean."})
+    for (const char* line : {"request    add the parser", "  met      it builds --with no warnings: clean",
+                             "  not met  the parser has a test: no test covers it", "  met      the docs name the key",
+                             "goals      verifier: on for this task\n",
+                             "           2/3 goals met · nocti did the work, checked on the account of phee at ",
+                             "1 run in a row with a goal not met.", "report     Done. The build is clean.",
+                             "progress   2/3\n", "question   none\n", "Three \"not met\" in a row go to Needs you.",
+                             "\n           Claude in print mode on claude-2 (phee)\n"})
         EXPECT_NE(shown.find(line), std::string::npos) << line << "\n" << shown;
     const Json full = Json::parse(shell.run({"tasks", "show", "T-1", "--json"}).out);
     EXPECT_EQ(full["goals"][1]["verdict"], "not met");
@@ -333,7 +342,7 @@ TEST(Cli, GoalsReportAndVerdictsOfATask)
     EXPECT_EQ(run.status, 1);
     EXPECT_EQ(run.out, "T-1: the check failed: the verifier ended with the exit status 1\n");
     EXPECT_NE(shell.run({"tasks", "show", "T-1"})
-                  .out.find("Verdict: check failed: the verifier ended with the exit status 1"),
+                  .out.find("           check failed: the verifier ended with the exit status 1"),
               std::string::npos);
     // Every goal met: the exit status 0.
     shell.clock += 10;
@@ -411,14 +420,83 @@ TEST(Cli, Check)
     shell.dir("pw/Afterglow");
     Outcome run = shell.run({"check", shell.file("pw/workspace"), "claude"});
     EXPECT_EQ(run.status, 0);
-    EXPECT_TRUE(run.out.starts_with("ok: ")) << run.out;
+    EXPECT_TRUE(
+        run.out.starts_with("✓ inside the phosphor-works folder\n✓ the workspace checkout\n"
+                            "✓ .claude/settings.json exists\nok: "))
+        << run.out;
     run = shell.run({"check", shell.file("pw/workspace"), "agy"});
     EXPECT_EQ(run.status, 1);
-    EXPECT_EQ(run.out, "no .agents setup\n");
+    EXPECT_EQ(run.out, "✓ inside the phosphor-works folder\n✓ the workspace checkout\nno .agents setup\n");
     run = shell.run({"check", shell.file("pw/Afterglow"), "claude", "--json"});
     EXPECT_EQ(run.status, 1);
     EXPECT_FALSE(Json::parse(run.out)["ok"]);
     EXPECT_EQ(shell.run({"check", shell.file("pw/workspace"), "claude", "--root", shell.file("elsewhere")}).status, 1);
+    const Json passed = Json::parse(shell.run({"check", shell.file("pw/workspace"), "claude", "--json"}).out);
+    EXPECT_EQ(passed["passed"].size(), 3U);
+    EXPECT_TRUE(passed["warnings"].empty());
+}
+
+TEST(Cli, CheckWithABotReadsItsConfigurationDirectoryAndItsUsage)
+{
+    Shell shell;
+    shell.write("pw/workspace/workspace.repos", "");
+    shell.write("pw/workspace/.claude/settings.json", "{}");
+    const std::string workspace = shell.file("pw/workspace");
+    {
+        TaskList list(shell.file("tasks.db"));
+        list.registerBot(
+            {"phee", "claude-2", "claude", "", "", shell.dir("state/phee"), 0, {}, 0, "/home/o/.claude-phee"});
+        list.registerBot({"nocti", "claude-1", "claude", "", "", shell.dir("state/nocti"), 0, {}, 0, {}});
+        Usage usage;
+        usage.fiveHour = UsageWindow{41, Now + 5000, Now - 60};
+        usage.sevenDay = UsageWindow{88, Now + 90000, Now - 60};
+        writeUsage(usagePath(shell.file("state/phee")), usage);
+    }
+    // The configuration directory of the command is the bot's: a line for it, and a warning for the usage.
+    shell.variables["CLAUDE_CONFIG_DIR"] = "/home/o/.claude-phee/";
+    Outcome run = shell.run({"check", workspace, "claude", "--bot", "phee"});
+    EXPECT_EQ(run.status, 0) << run.err;
+    EXPECT_NE(run.out.find("✓ CLAUDE_CONFIG_DIR is the one of phee\n▲ claude-2 7d at 88%, stop at 95%\nok: "),
+              std::string::npos)
+        << run.out;
+    // Another directory: the session would run on the account of another bot.
+    shell.variables["CLAUDE_CONFIG_DIR"] = "/home/o/.claude-nocti";
+    run = shell.run({"check", workspace, "claude", "--bot", "phee"});
+    EXPECT_EQ(run.status, 1);
+    EXPECT_TRUE(
+        run.out.ends_with("CLAUDE_CONFIG_DIR is /home/o/.claude-nocti, not the one of phee (/home/o/.claude-phee)\n"))
+        << run.out;
+    // A bot with no recorded directory passes with a warning. A bot that the list does not know fails.
+    run = shell.run({"check", workspace, "claude", "--bot", "nocti"});
+    EXPECT_EQ(run.status, 0);
+    EXPECT_NE(run.out.find("▲ no CLAUDE_CONFIG_DIR of nocti is known before its first session"), std::string::npos);
+    run = shell.run({"check", workspace, "claude", "--bot", "aster"});
+    EXPECT_EQ(run.status, 1);
+    EXPECT_TRUE(run.out.ends_with("aster is no bot of the task list\n")) << run.out;
+}
+
+TEST(Cli, ConfigPrintsTheRolesTheVerifierAndTheAskRulesOfABot)
+{
+    Shell shell;
+    {
+        TaskList list(shell.file("tasks.db"));
+        list.registerBot({"phee", "claude-2", "claude", "worker", "", shell.dir("state/phee"), 0, {}, 0, "/c/phee"});
+        list.registerBot({"nocti", "claude-1", "claude", "", "", shell.dir("state/nocti"), 0, {}, 0, "/c/nocti"});
+    }
+    shell.write("rules.json", R"([{"pattern": "^make deploy", "reason": "a deploy: ask first"},
+                                 {"pattern": "^git tag -l", "reason": "a list of tags", "action": "pass"}])");
+    const Outcome run = shell.run({"config", "phee", "--rules", shell.file("rules.json")});
+    EXPECT_EQ(run.status, 0) << run.err;
+    for (const char* line : {"bot         phee · claude-2 · claude\n", "roles       worker\n", "config dir  /c/phee\n",
+                             "reviewer    a subagent on the account of the bot\n",
+                             "verifier    opt-in for each task · Claude in print mode on claude-1 (nocti)\n",
+                             "ask before  a deploy · a tag · ",
+                             "no ask      a list of tags · a merge · "
+                             "git push --force-with-lease\n"})
+        EXPECT_NE(run.out.find(line), std::string::npos) << line << "\n" << run.out;
+    EXPECT_EQ(shell.run({"config", "aster"}).status, 1);
+    EXPECT_EQ(shell.run({"config"}).status, 2);
+    EXPECT_EQ(shell.run({"config", "phee", "--rules", shell.file("none.json")}).status, 1);
 }
 
 TEST(Cli, TheAskHookReadsTheCallAndPrintsAskOrNothing)
@@ -497,7 +575,7 @@ TEST(Cli, TheAskHookKeepsTheReasonForAViewUntilTheSessionGoesOn)
     ASSERT_FALSE(shell.started.empty());
     EXPECT_EQ(shell.started.back(), (std::vector<std::string>{"aglow", "run", "agent-fleet", "refresh"}));
     EXPECT_EQ(Json::parse(shell.run({"status", "--json"}).out)["needs"][0]["kind"], "ask");
-    EXPECT_NE(shell.run({"status"}).out.find("Needs you\n  "), std::string::npos);
+    EXPECT_NE(shell.run({"status"}).out.find("\nneeds you "), std::string::npos);
 
     // The call ran (PostToolUse), or the session stopped (Stop): the record closes, and the hook says nothing.
     run = shell.run(hook, call("PostToolUse", "git tag v1.0.0"));
@@ -715,7 +793,7 @@ TEST(Cli, StatusPrintsTextOrJson)
     shell.started.clear();
     Outcome run = shell.run({"status", "--root", "/pw"});
     EXPECT_EQ(run.status, 0);
-    EXPECT_NE(run.out.find("Tasks (1 open, 1 active, 0 done today)"), std::string::npos);
+    EXPECT_NE(run.out.find("tasks     1 active · 1 open · 0 done today\n"), std::string::npos) << run.out;
     ASSERT_EQ(shell.started.size(), 3U);
     EXPECT_EQ(shell.started[0][0], "/pw/workspace/tools/run-slot");
     // The root of the list's settings, when no option names one.
@@ -757,25 +835,41 @@ TEST(Cli, FleetPrintsTheRowsOfAgentFleetAsOneLineOfJson)
     const Outcome bots = shell.run({"fleet", "bots", "--root", "/pw"});
     EXPECT_EQ(bots.status, 0) << bots.err;
     EXPECT_EQ(bots.out.find('\n'), bots.out.size() - 1);
-    EXPECT_EQ(Json::parse(bots.out)["rows"][0]["title"], "tasks · 1 open · 0 done today");
+    EXPECT_TRUE(Json::parse(bots.out)["rows"].empty());
+    EXPECT_EQ(Json::parse(bots.out)["subtitle"], "0 · no new task at 95%");
     EXPECT_EQ(toolsOf(shell), (std::vector<std::string>{"run-slot"}));
     EXPECT_EQ(shell.started[0], (std::vector<std::string>{"/pw/workspace/tools/run-slot", "--status", "--json"}));
 
+    // The LEAD and TASKS sections read the list only.
+    shell.started.clear();
+    const Json lead = Json::parse(shell.run({"fleet", "lead", "--root", "/pw"}).out);
+    EXPECT_TRUE(lead["rows"].empty());
+    EXPECT_EQ(lead["tone"], "violet");
+    const Json open = Json::parse(shell.run({"fleet", "open-tasks", "--root", "/pw"}).out);
+    EXPECT_EQ(open["rows"][0]["title"],
+              (Json{{{"text", "T-1"}}, {{"text", " · check the OBS rebuild"}, {"tone", "muted"}}}));
+    EXPECT_EQ(open["subtitle"], "1 open · 0 done today");
+    EXPECT_TRUE(shell.started.empty());
+
     shell.started.clear();
     const Json topbar = Json::parse(shell.run({"fleet", "topbar", "--root", "/pw"}).out);
-    EXPECT_EQ(topbar["rows"][0]["title"], "slots 1/2 held");
-    EXPECT_EQ(topbar["rows"][1]["title"], "bots up 1h 0m");
+    EXPECT_EQ(topbar["rows"][0]["title"],
+              (Json{{{"text", "slots "}, {"tone", "muted"}}, {{"text", "1/2 held"}, {"tone", "muted"}}}));
+    EXPECT_EQ(topbar["rows"][1]["title"],
+              (Json{{{"text", "● "}, {"tone", "done"}}, {{"text", "bot sessions up 1h 0m"}, {"tone", "muted"}}}));
     EXPECT_EQ(toolsOf(shell), (std::vector<std::string>{"run-slot", "afterglow"}));
 
     shell.started.clear();
     const Json needs = Json::parse(shell.run({"fleet", "needs", "--root", "/pw"}).out);
-    EXPECT_EQ(needs["rows"][0]["title"], "workspace#70: failed");
-    EXPECT_EQ(toolsOf(shell), (std::vector<std::string>{"pr-wait"}));
+    EXPECT_TRUE(needs["rows"].empty());
+    EXPECT_EQ(needs["subtitle"], "work goes on");
+    // The state of the pull requests of a stopped call, and the slots for Free slot.
+    EXPECT_EQ(toolsOf(shell), (std::vector<std::string>{"run-slot", "pr-wait"}));
 
     shell.started.clear();
     const Json panel = Json::parse(shell.run({"fleet", "panel", "--root", "/pw"}).out);
     EXPECT_EQ(panel["tabs"]["slots"]["label"], "Slots 1/2");
-    EXPECT_EQ(panel["tabs"]["board"]["label"], "Board 1");
+    EXPECT_EQ(panel["tabs"]["board"]["label"], "Board 0");
     EXPECT_EQ(toolsOf(shell), (std::vector<std::string>{"run-slot", "pr-wait"}));
 
     shell.started.clear();
@@ -798,10 +892,11 @@ TEST(Cli, FleetTakesItsToolsFromTheSettingOfTheList)
     Shell shell;
     shell.answers["run-slot"] = R"({"slots": [{"slot": 1, "state": "free"}], "waiters": []})";
     // With no folder of the repositories, the slots are unknown, and the command still prints rows.
-    EXPECT_EQ(Json::parse(shell.run({"fleet", "topbar"}).out)["rows"][0]["title"], "slots unknown");
+    EXPECT_EQ(Json::parse(shell.run({"fleet", "topbar"}).out)["rows"][0]["title"],
+              (Json{{{"text", "slots unknown"}, {"tone", "error"}}}));
     shell.run({"tasks", "set", "work-root", "/elsewhere"});
     shell.started.clear();
-    EXPECT_EQ(Json::parse(shell.run({"fleet", "topbar"}).out)["rows"][0]["title"], "slots 0/1 held");
+    EXPECT_EQ(Json::parse(shell.run({"fleet", "topbar"}).out)["rows"][0]["title"][1]["text"], "0/1 held");
     EXPECT_EQ(shell.started[0][0], "/elsewhere/workspace/tools/run-slot");
 }
 
@@ -836,7 +931,8 @@ TEST(Cli, FleetRefusesAWrongCommandLine)
     EXPECT_EQ(shell.run({"fleet", "bots", "needs"}).status, 2);
     EXPECT_EQ(shell.run({"fleet", "bots", "--today"}).status, 2);
     EXPECT_EQ(shell.run({"fleet", "bots", "--json"}).status, 2);
-    EXPECT_NE(shell.run({"fleet", "rows"}).err.find("bots, topbar, needs, panel, tasks and spawn"), std::string::npos);
+    EXPECT_NE(shell.run({"fleet", "rows"}).err.find("lead, bots, open-tasks, topbar, needs, panel, tasks and spawn"),
+              std::string::npos);
 }
 
 TEST(Cli, FleetStartsTheToolsOfTheWorkspaceAndDoesNotWaitLongForThem)
@@ -871,7 +967,7 @@ echo '{"slots": [{"slot": 1, "state": "held", "holder": "nocti", "since": 1}, {"
     // The stub of afterglow in the sandbox fails: the row of the sessions is absent, and the slots show.
     const Json rows = Json::parse(topbar.out);
     ASSERT_EQ(rows["rows"].size(), 1U);
-    EXPECT_EQ(rows["rows"][0]["title"], "slots 1/2 held · 1 waits");
+    EXPECT_EQ(rows["rows"][0]["title"][2]["text"], " · 1 waits");
     EXPECT_EQ(takeStubCalls(), (std::vector<std::string>{"afterglow mux ls --json"}));
     std::ifstream log(dir.file("pw/workspace/tools/calls.log"));
     std::string call;

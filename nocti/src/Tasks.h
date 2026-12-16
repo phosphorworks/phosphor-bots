@@ -221,6 +221,8 @@ public:
     std::optional<Task> get(std::int64_t id);
     /// "all", "active" (not done and not failed) or "today" (done or failed since @p dayStart).
     std::vector<Task> list(const std::string& filter = "active", std::int64_t dayStart = 0);
+    /// The count of the tasks that @p source opened since @p since, such as the tasks of a router today.
+    std::int64_t countOpenedBy(const std::string& source, std::int64_t since);
 
     /// Gives an open task to @p bot (state claimed). True when this call claimed it, false when @p bot had it
     /// already. Throws TaskError when another bot has it, when it is for another bot, or when it is not open.

@@ -14,6 +14,7 @@
 #include "Tasks.h"
 #include "Time.h"
 #include "Usage.h"
+#include "Verifier.h"
 
 #include <algorithm>
 #include <charconv>
@@ -138,71 +139,112 @@ Json fullTask(TaskList& list, const Task& task)
     return out;
 }
 
-std::string taskText(const Json& task)
+/// The text of `tasks show`: one field on each line, its label in a column of 11, the lines of a long value
+/// under each other. @p pulls is what pr-wait says (`--status --json`), or null. @p verifier says which account
+/// the next verifier run uses, for a task that opted in.
+std::string taskText(const Json& task, const Json& pulls, const std::string& verifier)
 {
-    std::string out = std::format("{} {}\n", task["id"].get<std::string>(), task["state"].get<std::string>());
-    out += std::format("Request: {}\n", task["request"].get<std::string>());
-    const auto field = [&](const char* label, const char* key) {
-        if (const std::string value = task[key].get<std::string>(); !value.empty())
-            out += std::format("{}: {}\n", label, value);
+    std::string out;
+    const auto field = [&out](const std::string& label, const std::string& value) {
+        std::size_t start = 0;
+        bool first = true;
+        // A value of more lines keeps its lines, each under the first.
+        do {
+            const std::size_t end = value.find('\n', start);
+            const std::string line = value.substr(start, end == std::string::npos ? std::string::npos : end - start);
+            out += std::format("{:<11}{}\n", first ? label : "", line);
+            first = false;
+            start = end == std::string::npos ? value.size() + 1 : end + 1;
+        } while (start <= value.size());
     };
-    field("Bot", "bot");
-    field("Account", "account");
-    field("Directory", "directory");
-    if (!task["route_step"].get<std::string>().empty() || !task["size"].get<std::string>().empty()) {
-        out += std::format("Route: {}",
-                           task["size"].get<std::string>().empty() ? "not decided" : task["size"].get<std::string>());
-        if (!task["route_step"].get<std::string>().empty())
-            out += std::format(", decided by {}", task["route_step"].get<std::string>());
+    const auto text = [&task](const char* key) {
+        return task.contains(key) && task[key].is_string() ? task[key].get<std::string>() : std::string();
+    };
+    field("task", text("id") + "  " + text("state"));
+    field("request", text("request"));
+    std::string route = text("size").empty() ? std::string("not decided") : text("size");
+    if (!text("route_step").empty()) {
+        route += " · the " + text("route_step");
         if (task["route_probability"].is_number())
-            out += std::format(" (probability {:.2f})", task["route_probability"].get<double>());
-        out += "\n";
+            route += std::format(", p {:.2f}", task["route_probability"].get<double>());
     }
-    if (!task["prs"].empty()) {
-        out += "Pull requests:";
-        for (const auto& pr : task["prs"])
-            out += " " + pr.get<std::string>();
-        out += "\n";
+    field("route", route);
+    if (!text("bot").empty())
+        field("bot", text("bot") + (text("account").empty() ? "" : " · " + text("account")));
+    field("directory", text("directory").empty() ? std::string("none") : text("directory"));
+    for (const auto& pr : task["prs"]) {
+        std::string line = pr.get<std::string>();
+        // The checks of the pull request, when pr-wait watches it.
+        // pr-wait writes these keys. A const operator[] on a missing key is undefined, so each read checks first.
+        if (pulls.is_object() && pulls.contains("runs") && pulls.at("runs").is_array())
+            for (const auto& run : pulls.at("runs"))
+                if (run.is_object() && run.contains("prs") && run.at("prs").is_array())
+                    for (const auto& entry : run.at("prs"))
+                        if (entry.is_object() && fieldText(entry, "pr") == line) {
+                            const std::string result = fieldText(entry, "result");
+                            line += result.empty()
+                                ? std::format(" · pr-wait {}/{} checks", fieldNumber(entry, "checks_passed"),
+                                              fieldNumber(entry, "checks_total"))
+                                : " · pr-wait: " + cleanText(result, 40);
+                        }
+        field("pr", line);
     }
-    field("Progress", "progress");
-    field("Reason", "reason");
-    if (!task["goals"].empty()) {
-        out += "Goals:\n";
+    const int total = int(task["goals"].size());
+    int met = 0;
+    for (const auto& goal : task["goals"])
+        met += goal["verdict"] == "met";
+    std::string progress = total > 0 ? std::format("{}/{}", met, total) : std::string();
+    if (!text("progress").empty())
+        progress += (progress.empty() ? "" : " · ") + std::string("on: ") + text("progress");
+    if (!progress.empty())
+        field("progress", progress);
+    if (!text("reason").empty())
+        field("reason", text("reason"));
+    bool asked = false;
+    for (const auto& question : task["questions"]) {
+        asked = true;
+        std::string line = question["question"].get<std::string>();
+        for (const auto& option : question["options"])
+            line += "\n- " + option.get<std::string>();
+        line += "\nanswer: "
+            + (question["answer"].is_string() ? question["answer"].get<std::string>() : std::string("none yet"));
+        field("question", line);
+    }
+    if (!asked)
+        field("question", "none");
+    field("report", task["report"].is_string() ? task["report"].get<std::string>() : std::string("none yet"));
+    if (!task["events"].empty()) {
+        out += "events\n";
+        for (const auto& event : task["events"])
+            out += std::format(
+                "  {}  {}{}{}\n", clockText(event["at"].get<std::int64_t>()), event["kind"].get<std::string>(),
+                event["bot"].get<std::string>().empty() ? "" : " by " + event["bot"].get<std::string>(),
+                event["detail"].get<std::string>().empty() ? "" : ": " + event["detail"].get<std::string>());
+    }
+    const bool verify = task["verify"].get<bool>();
+    if (total > 0 || verify || !text("verify_state").empty()) {
+        std::string head = std::format("verifier: {} for this task", verify ? "on" : "off");
+        if (!text("verify_line").empty()) {
+            head += "\n" + text("verify_line");
+            if (!text("verify_bot").empty())
+                head += ", checked on the account of " + text("verify_bot");
+            head += " at " + clockText(task["verify_at"].get<std::int64_t>());
+        }
+        if (verify && !verifier.empty())
+            head += "\n" + verifier;
+        field("goals", head);
         for (const auto& goal : task["goals"]) {
             const std::string verdict = goal["verdict"].get<std::string>();
             const std::string note = goal["note"].get<std::string>();
-            out += std::format("  {}. {}{}{}\n", goal["position"].get<int>(), goal["text"].get<std::string>(),
-                               verdict.empty() ? "" : " [" + verdict + "]", note.empty() ? "" : ": " + note);
+            out += std::format("  {:<9}{}{}\n", verdict.empty() ? "open" : verdict, goal["text"].get<std::string>(),
+                               note.empty() ? "" : ": " + note);
         }
-    }
-    if (task["verify"].get<bool>() || !task["verify_state"].get<std::string>().empty()) {
-        out += std::format("Verifier: {}\n", task["verify"].get<bool>() ? "on" : "off");
-        if (const std::string line = task["verify_line"].get<std::string>(); !line.empty()) {
-            out += std::format("Verdict: {}", line);
-            if (!task["verify_bot"].get<std::string>().empty())
-                out += std::format(", checked on the account of {}", task["verify_bot"].get<std::string>());
-            out += std::format(" at {}\n", clockText(task["verify_at"].get<std::int64_t>()));
-            if (const int streak = task["not_met_streak"].get<int>(); streak > 0)
-                out += std::format("  {} {} in a row with a goal not met\n", streak, streak == 1 ? "run" : "runs");
+        if (verify) {
+            out += "Read-only tools: Read, Grep, Glob, with git log, git diff, gh view and list run before.\n";
+            out += "Three \"not met\" in a row go to Needs you.\n";
         }
-    }
-    for (const auto& question : task["questions"]) {
-        out += std::format("Question: {}\n", question["question"].get<std::string>());
-        for (const auto& option : question["options"])
-            out += std::format("  - {}\n", option.get<std::string>());
-        out += std::format("  Answer: {}\n",
-                           question["answer"].is_string() ? question["answer"].get<std::string>()
-                                                          : std::string("none yet"));
-    }
-    if (task["report"].is_string())
-        out += std::format("Report:\n{}\n", task["report"].get<std::string>());
-    if (!task["events"].empty()) {
-        out += "Events:\n";
-        for (const auto& event : task["events"])
-            out += std::format(
-                "  {} {}{}{}\n", clockText(event["at"].get<std::int64_t>()), event["kind"].get<std::string>(),
-                event["bot"].get<std::string>().empty() ? "" : " by " + event["bot"].get<std::string>(),
-                event["detail"].get<std::string>().empty() ? "" : ": " + event["detail"].get<std::string>());
+        if (const int streak = task["not_met_streak"].get<int>(); streak > 0)
+            out += std::format("{} {} in a row with a goal not met.\n", streak, streak == 1 ? "run" : "runs");
     }
     return out;
 }
@@ -247,11 +289,14 @@ void tellFleet(const CliEnv& env)
         env.run({"aglow", "run", "agent-fleet", "refresh"});
 }
 
+StatusSources sourcesOf(const Arguments& arguments, TaskList& list, const CliEnv& env, std::int64_t now);
+
 int tasksMode(const std::vector<std::string>& args, std::ostream& out, const CliEnv& env, std::int64_t now)
 {
     // The options of `add`, `answer` and `goal` stand before the text: after its first word, all is text.
     const Arguments arguments(args, 1, {"--json", "--all", "--active", "--today", "--big", "--small", "--verify"},
-                              {"--db", "--dir", "--bot", "--question"}, {{"add", 2}, {"answer", 3}, {"goal", 3}});
+                              {"--db", "--dir", "--bot", "--question", "--root"},
+                              {{"add", 2}, {"answer", 3}, {"goal", 3}});
     const bool json = arguments.has("--json");
     const std::string verb = arguments.words.empty() ? "list" : arguments.words[0];
     static const std::set<std::string> verbs = {"list",   "show", "add",   "route", "give",  "cancel",
@@ -296,7 +341,30 @@ int tasksMode(const std::vector<std::string>& args, std::ostream& out, const Cli
         if (!task)
             throw TaskError(std::format("{} is not in the task list", arguments.words[1]));
         const Json full = fullTask(list, *task);
-        out << (json ? full.dump(2) + "\n" : taskText(full));
+        if (json) {
+            out << full.dump(2) << "\n";
+            return 0;
+        }
+        // The checks of its pull requests come from pr-wait, when the task has some.
+        Json pulls = nullptr;
+        if (!task->prs.empty()) {
+            const StatusSources sources = sourcesOf(arguments, list, env, now);
+            if (!sources.root.empty() && env.run)
+                if (const auto said = env.run({sources.root + "/workspace/tools/pr-wait", "--status", "--json"}))
+                    pulls = Json::parse(*said, nullptr, false);
+        }
+        // The account of the next verifier run, as the verifier would choose it now.
+        std::string verifier;
+        if (task->verify) {
+            std::string why;
+            const auto usageOf = [](const BotRow& bot) {
+                return bot.stateDir.empty() ? Usage{} : readUsage(usagePath(bot.stateDir));
+            };
+            const auto chosen = chooseVerifier(*task, list.bots(), usageOf, now, &why, list.usageStop());
+            verifier = chosen ? std::format("Claude in print mode on {} ({})", chosen->account, chosen->bot)
+                              : "no verifier now: " + why;
+        }
+        out << taskText(full, pulls.is_discarded() ? Json(nullptr) : pulls, verifier);
         return 0;
     }
     if (verb == "add") {
@@ -493,9 +561,10 @@ std::string ownPath()
 int fleetMode(const std::vector<std::string>& args, std::ostream& out, const CliEnv& env, std::int64_t now)
 {
     const Arguments arguments(args, 1, {"--all", "--active", "--today"}, {"--db", "--root", "--id"});
-    static const std::set<std::string> verbs = {"bots", "topbar", "needs", "panel", "tasks", "spawn"};
+    static const std::set<std::string> verbs = {"lead",  "bots",  "open-tasks", "topbar",
+                                                "needs", "panel", "tasks",      "spawn"};
     if (arguments.words.size() != 1 || !verbs.contains(arguments.words[0]))
-        throw UsageError("fleet needs one of bots, topbar, needs, panel, tasks and spawn");
+        throw UsageError("fleet needs one of lead, bots, open-tasks, topbar, needs, panel, tasks and spawn");
     const std::string& verb = arguments.words[0];
     const bool filter =
         arguments.has("--all") || arguments.has("--active") || arguments.has("--today") || arguments.has("--id");
@@ -517,22 +586,36 @@ int fleetMode(const std::vector<std::string>& args, std::ostream& out, const Cli
                                                              : "active",
                               startOfDay(now));
         }
-        out << jsonLine(taskListJson(tasks, list.bots(), list.openQuestions()));
+        std::map<std::int64_t, std::pair<int, int>> goals;
+        // taskListJson keeps the newest 500 tasks: only those need their goals.
+        for (std::size_t i = tasks.size() > 500 ? tasks.size() - 500 : 0; i < tasks.size(); ++i) {
+            const Task& task = tasks[i];
+            int met = 0;
+            const auto all = list.goals(task.id);
+            for (const auto& goal : all)
+                met += goal.verdict == "met";
+            goals[task.id] = {met, int(all.size())};
+        }
+        out << jsonLine(taskListJson(tasks, list.bots(), list.openQuestions(), goals));
         return 0;
     }
     // Each command starts only the tools that its rows need: Agent Fleet stops a command after 5 seconds.
     StatusSources sources = sourcesOf(arguments, list, env, now);
-    sources.slots = verb == "bots" || verb == "topbar" || verb == "panel";
+    sources.slots = verb == "bots" || verb == "topbar" || verb == "panel" || verb == "needs";
     sources.prWaits = verb == "needs" || verb == "panel";
     sources.sessions = verb == "topbar";
     FleetFacts facts = gatherFleet(list, sources);
     facts.program = env.program.empty() ? ownPath() : env.program;
-    if (verb == "bots")
-        out << rowsText(botRows(facts));
+    if (verb == "lead")
+        out << rowsText(leadRows(facts), {{}, "violet"});
+    else if (verb == "bots")
+        out << rowsText(botRows(facts), botsHead(facts));
+    else if (verb == "open-tasks")
+        out << rowsText(openTaskRows(facts), openTasksHead(facts));
     else if (verb == "topbar")
         out << rowsText(topbarRows(facts));
     else if (verb == "needs")
-        out << rowsText(needsRows(facts));
+        out << rowsText(needsRows(facts), needsHead());
     else if (verb == "panel")
         out << jsonLine(panelJson(facts));
     else
@@ -542,7 +625,7 @@ int fleetMode(const std::vector<std::string>& args, std::ostream& out, const Cli
 
 int checkMode(const std::vector<std::string>& args, std::ostream& out, const CliEnv& env)
 {
-    const Arguments arguments(args, 1, {"--json"}, {"--root"});
+    const Arguments arguments(args, 1, {"--json"}, {"--root", "--bot", "--db"});
     if (arguments.words.size() != 2)
         throw UsageError("check needs a directory and an agent (claude or agy)");
     if (arguments.words[1] != "claude" && arguments.words[1] != "agy")
@@ -551,18 +634,69 @@ int checkMode(const std::vector<std::string>& args, std::ostream& out, const Cli
     std::string directory = arguments.words[0];
     if (!env.cwd.empty() && std::filesystem::path(directory).is_relative())
         directory = (std::filesystem::path(env.cwd) / directory).string();
-    const DirVerdict verdict = checkDirectory(directory, arguments.words[1], arguments.value("--root"));
-    if (arguments.has("--json"))
-        out << Json{{"ok", verdict.ok},
-                    {"reason", verdict.reason},
-                    {"kind", verdict.kind},
-                    {"checkout", verdict.checkout}}
+    DirVerdict verdict = checkDirectory(directory, arguments.words[1], arguments.value("--root"));
+    // With --bot: the configuration directory of this process is the bot's, and the usage of the bot.
+    std::vector<std::string> warnings;
+    if (verdict.ok && arguments.has("--bot")) {
+        const std::string id = arguments.value("--bot");
+        TaskList list(dbPath(arguments), env.now);
+        std::optional<BotRow> found;
+        for (auto& bot : list.bots())
+            if (bot.bot == id)
+                found = std::move(bot);
+        if (!found) {
+            verdict.ok = false;
+            verdict.reason = std::format("{} is no bot of the task list", id);
+        } else {
+            if (arguments.words[1] == "claude") {
+                const auto read = [&env](const std::string& name) -> std::optional<std::string> {
+                    if (env.variable)
+                        return env.variable(name);
+                    const char* value = std::getenv(name.c_str());
+                    return value ? std::optional<std::string>(value) : std::nullopt;
+                };
+                const std::string here =
+                    recordedConfigDir(read("CLAUDE_CONFIG_DIR").value_or(""), read("HOME").value_or(""));
+                if (found->configDir.empty()) {
+                    warnings.push_back(std::format("no CLAUDE_CONFIG_DIR of {} is known before its first session", id));
+                } else if (found->configDir != here) {
+                    verdict.ok = false;
+                    verdict.reason =
+                        std::format("CLAUDE_CONFIG_DIR is {}, not the one of {} ({})", here, id, found->configDir);
+                } else {
+                    verdict.passed.push_back(std::format("CLAUDE_CONFIG_DIR is the one of {}", id));
+                }
+            }
+            const int stop = list.usageStop();
+            const auto now = env.now ? env.now() : std::int64_t(std::time(nullptr));
+            if (!found->stateDir.empty()) {
+                const Usage usage = readUsage(usagePath(found->stateDir));
+                const std::string account = found->account.empty() ? id : found->account;
+                for (const auto& [name, window] : {std::pair{"5h", usage.fiveHour}, std::pair{"7d", usage.sevenDay}})
+                    if (window && (window->resetsAt == 0 || window->resetsAt > now) && window->used >= 80)
+                        warnings.push_back(
+                            std::format("{} {} at {}%, stop at {}%", account, name, int(window->used), stop));
+            }
+            if (found->cooldownUntil > now)
+                warnings.push_back(std::format("{} cools down until {}", id, clockText(found->cooldownUntil)));
+        }
+    }
+    if (arguments.has("--json")) {
+        out << Json{{"ok", verdict.ok},         {"reason", verdict.reason},
+                    {"kind", verdict.kind},     {"checkout", verdict.checkout},
+                    {"passed", verdict.passed}, {"warnings", warnings}}
                    .dump(2)
             << "\n";
-    else if (verdict.ok)
-        out << std::format("ok: {} ({})\n", verdict.checkout, verdict.kind);
-    else
-        out << verdict.reason << "\n";
+    } else {
+        for (const auto& line : verdict.passed)
+            out << "✓ " << line << "\n";
+        for (const auto& line : warnings)
+            out << "▲ " << line << "\n";
+        if (verdict.ok)
+            out << std::format("ok: {} ({})\n", verdict.checkout, verdict.kind);
+        else
+            out << verdict.reason << "\n";
+    }
     return verdict.ok ? 0 : 1;
 }
 
@@ -657,6 +791,85 @@ int askHookMode(const std::vector<std::string>& args, std::istream& in, std::ost
     return 0;
 }
 
+/// `nocti config BOT`: what the task list and the rule table say of one bot, for a view. It reads no env file.
+int configMode(const std::vector<std::string>& args, std::ostream& out, const CliEnv& env, std::int64_t now)
+{
+    const Arguments arguments(args, 1, {}, {"--db", "--rules"});
+    if (arguments.words.size() != 1 || !validBot(arguments.words[0]))
+        throw UsageError("config needs the id of one bot");
+    const std::string id = arguments.words[0];
+    TaskList list(dbPath(arguments), env.now);
+    const auto bots = list.bots();
+    const auto found = std::find_if(bots.begin(), bots.end(), [&](const BotRow& bot) {
+        return bot.bot == id;
+    });
+    if (found == bots.end())
+        throw TaskError(std::format("{} is no bot of the task list", id));
+    const BotRow& bot = *found;
+    std::vector<AskRule> rules;
+    if (arguments.has("--rules")) {
+        std::string error;
+        const auto text = Bots::readFile(arguments.value("--rules"), &error);
+        if (!text)
+            throw TaskError(std::format("the ask rules {}: {}", arguments.value("--rules"),
+                                        error.empty() ? "no such file" : error));
+        rules = parseAskRules(Json::parse(*text, nullptr, false));
+    }
+    rules.insert(rules.end(), defaultAskRules().begin(), defaultAskRules().end());
+    const auto field = [&out](const std::string& label, const std::string& value) {
+        out << std::format("{:<12}{}\n", label, value);
+    };
+    // "a tag: no tag without the owner's word" is "a tag" in the list.
+    const auto subject = [](const std::string& reason) {
+        const auto colon = reason.find(':');
+        return colon == std::string::npos ? reason : reason.substr(0, colon);
+    };
+    std::vector<std::string> asks;
+    std::vector<std::string> passes;
+    for (const auto& rule : rules) {
+        auto& into = rule.action == "pass" ? passes : asks;
+        const std::string name = subject(rule.reason.empty() ? rule.pattern : rule.reason);
+        if (std::find(into.begin(), into.end(), name) == into.end())
+            into.push_back(name);
+    }
+    passes.push_back("a merge");
+    passes.push_back("git push --force-with-lease");
+    const auto joinNames = [](const std::vector<std::string>& parts) {
+        std::string line;
+        for (const auto& name : parts)
+            line += (line.empty() ? "" : " · ") + name;
+        return line;
+    };
+    field("bot",
+          bot.bot + (bot.account.empty() ? "" : " · " + bot.account) + " · "
+              + (bot.agent.empty() ? std::string("no agent") : bot.agent));
+    field("roles", bot.roles.empty() ? std::string("every role") : bot.roles);
+    if (bot.agent == "router") {
+        field("model", bot.models.empty() ? std::string("none") : bot.models);
+        return 0;
+    }
+    field("models", bot.models.empty() ? std::string("the default of the account") : bot.models);
+    field("config dir", bot.configDir.empty() ? std::string("not known before its first session") : bot.configDir);
+    field("reviewer", "a subagent on the account of the bot");
+    // The verifier of a task of this bot, as it would be chosen now.
+    Task probe;
+    probe.bot = bot.bot;
+    probe.account = bot.account;
+    std::string why;
+    const auto usageOf = [](const BotRow& row) {
+        return row.stateDir.empty() ? Usage{} : readUsage(usagePath(row.stateDir));
+    };
+    const auto verifier = chooseVerifier(probe, bots, usageOf, now, &why, list.usageStop());
+    field("verifier",
+          "opt-in for each task · "
+              + (verifier ? std::format("Claude in print mode on {} ({})", verifier->account, verifier->bot)
+                          : "none now: " + why));
+    field("ask before", joinNames(asks));
+    field("no ask", joinNames(passes));
+    out << "A rule can make a bot ask. It never allows what the settings of the client deny.\n";
+    return 0;
+}
+
 int usageMode(const std::vector<std::string>& args, std::istream& in, std::ostream& out, std::int64_t now)
 {
     const Arguments arguments(args, 1, {"--json", "--agy"}, {"--bot", "--state"});
@@ -720,8 +933,8 @@ int cooldownMode(const std::vector<std::string>& args, std::ostream& out, const 
 std::optional<int> runCli(const std::vector<std::string>& args, std::istream& in, std::ostream& out, std::ostream& err,
                           const CliEnv& given)
 {
-    static const std::set<std::string> modes = {"tasks", "status",   "check", "ask-hook",
-                                                "usage", "cooldown", "route", "fleet"};
+    static const std::set<std::string> modes = {"tasks",    "status", "check", "ask-hook", "usage",
+                                                "cooldown", "route",  "fleet", "config"};
     if (args.empty() || !modes.contains(args[0]))
         return std::nullopt;
     if (args[0] == "route")
@@ -750,6 +963,8 @@ std::optional<int> runCli(const std::vector<std::string>& args, std::istream& in
             return fleetMode(args, out, env, now);
         if (args[0] == "check")
             return checkMode(args, out, env);
+        if (args[0] == "config")
+            return configMode(args, out, env, now);
         if (args[0] == "ask-hook")
             return askHookMode(args, in, out, env);
         if (args[0] == "usage")

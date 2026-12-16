@@ -120,13 +120,12 @@ TEST(Status, GathersTheBotsTasksSlotsWaitsSessionsAndNotices)
 
     const std::string text = statusText(status, Now);
     for (const char* line :
-         {"nocti  claude-1  claude  session up  5h 62% (4m old)  7d unknown  context unknown",
-          "phee  claude-2  claude  no session", "(a rate limit)", "T-1 working: check the OBS rebuild of 3.6.2",
-          "in /pw/workspace  packaging#70", "Tasks (1 open, 2 active, 0 done today)",
-          "T-2 open  -  a task that waits  [no .claude setup]", "slot 1: nocti, 4m, idle 6m: cmake --build build -j12",
-          "slot 2: free", "waits 1m: phee: ctest", "workspace#70: waiting, 5/7 checks passed, merges when green",
-          "nocti: a window shows it, 2 tabs, 3 panes, created 3h 12m ago", "phee: window closed at ",
-          "cooldown phee: a rate limit"})
+         {"bots      ● nocti  T-1    working     claude-1  5h 62% · 7d unknown  4m ago\n",
+          "          ✕ phee   -      no session  claude-2  5h unknown · 7d unknown  no reading\n",
+          "            cooldown until ", " (a rate limit)\n", "tasks     2 active · 1 open · 0 done today\n",
+          "          T-2 open · a task that waits [no .claude setup]\n", "slots     1 nocti 4m idle 6m · 2 free\n",
+          "          waits: phee 1m\n", "pr waits  workspace#70 5/7\n", "sessions  nocti, phee · oldest up 3h 12m\n",
+          "windows   1 · shows nocti · phee hidden at ", "notices   ", " cooldown phee: a rate limit\n"})
         EXPECT_NE(text.find(line), std::string::npos) << line << "\n" << text;
 }
 
@@ -178,10 +177,10 @@ TEST(Status, ValuesOfOtherTypesDoNotStopIt)
         return R"([{"name": "s", "attached": null, "tabs": "2"}, 4])";
     };
     const std::string text = statusText(gatherStatus(list, sources), Now);
-    EXPECT_NE(text.find("slot 1: no name"), std::string::npos) << text;
-    EXPECT_NE(text.find("slot 2: free"), std::string::npos) << text;
-    EXPECT_NE(text.find("a#1: waiting, 0/0 checks passed\n"), std::string::npos) << text;
-    EXPECT_NE(text.find("  s: no window showed it yet, 0 tabs"), std::string::npos) << text;
+    EXPECT_NE(text.find("slots     1 no name "), std::string::npos) << text;
+    EXPECT_NE(text.find(" · 2 free\n"), std::string::npos) << text;
+    EXPECT_NE(text.find("pr waits  a#1 0/0\n"), std::string::npos) << text;
+    EXPECT_NE(text.find("windows   0 · s not shown yet\n"), std::string::npos) << text;
 }
 
 TEST(Status, TheNoticeOfACooldownGoesWhenTheCooldownEnds)
@@ -217,4 +216,32 @@ TEST(Status, ALockIsReadWithoutTakingIt)
     ::close(other);
     ::close(fd);
     EXPECT_FALSE(flockHeld(path));
+}
+
+TEST(Status, ARouterHasItsModelAndTheTasksThatItOpenedToday)
+{
+    const TestDir dir("status");
+    TaskList list(dir.file("tasks.db"), [] {
+        return Now - 50;
+    });
+    list.registerBot({"tavi", "", "router", "", "qwen3-route:8b", dir.dir("state/tavi"), 0, {}, 0, {}});
+    NewTask routed;
+    routed.request = "a routed task";
+    routed.source = "tavi";
+    list.add(routed);
+    list.add({"a task of the owner", "", "", "", "", {}, "cli", "", false});
+    StatusSources sources;
+    sources.locked = [](const std::string&) {
+        return true;
+    };
+    sources.now = Now;
+    sources.dayStart = Now - 3600;
+    const Json status = gatherStatus(list, sources);
+    EXPECT_EQ(status["bots"][0]["routed_today"], 1);
+    EXPECT_NE(statusText(status, Now).find("bots      ◆ tavi  running · qwen3-route:8b · 1 routed today\n"),
+              std::string::npos)
+        << statusText(status, Now);
+    // A task of yesterday is no route of today.
+    sources.dayStart = Now;
+    EXPECT_EQ(gatherStatus(list, sources)["bots"][0]["routed_today"], 0);
 }

@@ -116,6 +116,7 @@ struct World : TestDir
               Json{{"format", 1},
                    {"bot", "tavi"},
                    {"model", "qwen3-route:8b"},
+                   {"score", "36/38"},
                    {"since", Now - 3600},
                    {"updated", Now - 5},
                    {"messages", 40},
@@ -163,10 +164,22 @@ struct World : TestDir
     }
 };
 
+/// The text of a rich text of Agent Fleet: a string, or the texts of its spans.
+std::string plain(const Json& rich)
+{
+    if (rich.is_string())
+        return rich.get<std::string>();
+    std::string out;
+    if (rich.is_array())
+        for (const auto& span : rich)
+            out += span.value("text", "");
+    return out;
+}
+
 const Json* rowTitled(const Json& rows, const std::string& start)
 {
     for (const auto& row : rows["rows"])
-        if (row["title"].get<std::string>().starts_with(start))
+        if (plain(row["title"]).starts_with(start))
             return &row;
     return nullptr;
 }
@@ -206,52 +219,77 @@ TEST(Rows, ACleanTextHasNoControlCharacterAndFitsItsBytes)
 TEST(Rows, TheBotsSectionHasTheRouterTheBotsAndTheTasks)
 {
     World world;
-    const Json rows = rowsJson(botRows(world.facts()));
-    ASSERT_EQ(rows["rows"].size(), 4U) << rows.dump(2);
+    const FleetFacts facts = world.facts();
 
-    // The lead card of the router, from router.json and the list.
-    const Json& lead = rows["rows"][0];
-    EXPECT_EQ(lead["title"], "tavi · router");
-    EXPECT_EQ(lead["state"], "working");
-    EXPECT_EQ(lead["lines"],
-              (Json{"model qwen3-route:8b · 0.06 s per message", "handed 12 · open 1 · 40 messages", "up 1h 0m"}));
-    EXPECT_FALSE(lead.contains("pane_var"));
+    // The LEAD section: the card of the router, from router.json and the list.
+    const Json lead = rowsJson(leadRows(facts), {{}, "violet"});
+    ASSERT_EQ(lead["rows"].size(), 1U) << lead.dump(2);
+    EXPECT_EQ(lead["tone"], "violet");
+    EXPECT_EQ(lead["rows"][0]["title"],
+              (Json{{{"text", "Tavi"}}, {{"text", " router · local model"}, {"tone", "muted"}}}));
+    EXPECT_EQ(lead["rows"][0]["icon"], "◆");
+    EXPECT_EQ(lead["rows"][0]["state"], "working");
+    EXPECT_EQ(lead["rows"][0]["lines"], (Json{"qwen3-route:8b · 36/38 · 0.06 s", "routed 1 today · 1 open"}));
+    EXPECT_FALSE(lead["rows"][0].contains("pane_var"));
 
-    // A bot with a task: account, task, roles, agent, directory, usage windows with their age, the slot.
-    const Json& nocti = rows["rows"][1];
-    EXPECT_EQ(nocti["title"], "nocti · claude-1");
+    // The BOTS section: one card for each bot that is no router, and the usage stop.
+    const Json rows = rowsJson(botRows(facts), botsHead(facts));
+    ASSERT_EQ(rows["rows"].size(), 2U) << rows.dump(2);
+    EXPECT_EQ(rows["subtitle"], "2 · no new task at 95%");
+
+    // A bot with a task: its roles, place and goals, its step, its directory, its usage windows with their
+    // age, and the slot that it holds.
+    const Json& nocti = rows["rows"][0];
+    EXPECT_EQ(nocti["title"], (Json{{{"text", "Nocti"}}, {{"text", " claude-1"}, {"tone", "muted"}}}));
     EXPECT_EQ(nocti["state"], "working");
-    EXPECT_EQ(nocti["meter"], 62);
-    EXPECT_EQ(nocti["lines"][0], "T-1 working · small · check the OBS rebuild of 3.6.2");
-    EXPECT_EQ(nocti["lines"][1], "worker,reviewer · claude (worker=opus) · in obs-check/packaging");
-    EXPECT_EQ(nocti["lines"][2], "5h 62% (4m old) · 7d 40% (2h 0m old)");
-    EXPECT_EQ(nocti["lines"][3], "holds slot 1 for 12m · reads the build log");
+    EXPECT_EQ(nocti["badge"], "T-1");
+    EXPECT_FALSE(nocti.contains("meter"));
+    ASSERT_EQ(nocti["lines"].size(), 5U) << nocti.dump(2);
+    EXPECT_EQ(nocti["lines"][0], "worker,reviewer · worktree · no plan");
+    EXPECT_EQ(nocti["lines"][1], "on: reads the build log");
+    EXPECT_EQ(nocti["lines"][2], "⎇ obs-check/packaging");
+    EXPECT_EQ(plain(nocti["lines"][3]), "5h 62% 4m ago · 7d 40% 2h 0m ago");
+    EXPECT_EQ(nocti["lines"][4], (Json{{{"text", "holds slot 1 · "}}, {{"text", "idle 6m"}, {"tone", "error"}}}));
     EXPECT_EQ(nocti["pane_var"], (Json{{"name", "agent_x_account"}, {"value", "claude-1"}}));
+    EXPECT_TRUE(nocti["pane_details"]);
 
     // A bot with no session, in a cooldown, that waits for a slot.
-    const Json& phee = rows["rows"][2];
-    EXPECT_EQ(phee["title"], "phee · claude-2");
+    const Json& phee = rows["rows"][1];
+    EXPECT_EQ(plain(phee["title"]), "Phee claude-2");
     EXPECT_EQ(phee["state"], "error");
-    EXPECT_FALSE(phee.contains("meter"));
-    EXPECT_EQ(phee["lines"][0], "no session");
-    EXPECT_EQ(phee["lines"][1], "no role · claude");
-    EXPECT_TRUE(phee["lines"][2].get<std::string>().starts_with("5h unknown · 7d unknown · cooldown until "));
-    EXPECT_TRUE(phee["lines"][2].get<std::string>().ends_with("(a rate limit)"));
-    EXPECT_EQ(phee["lines"][3], "waits for a build slot 1m");
+    EXPECT_FALSE(phee.contains("badge"));
+    EXPECT_EQ(phee["lines"][0], "no role · no session");
+    EXPECT_EQ(plain(phee["lines"][1]), "5h unknown · 7d unknown");
+    EXPECT_TRUE(plain(phee["lines"][2]).starts_with("cooldown until "));
+    EXPECT_TRUE(plain(phee["lines"][2]).ends_with("(a rate limit)"));
+    EXPECT_EQ(phee["lines"][2][0]["tone"], "error");
+    EXPECT_EQ(plain(phee["lines"][3]), "! waits for a build slot · 1m");
 
-    // The count of the tasks, with the open ones.
-    const Json& tasks = rows["rows"][3];
-    EXPECT_EQ(tasks["title"], "tasks · 1 open · 0 done today");
-    EXPECT_EQ(tasks["lines"], (Json{"T-2 open · no bot · a task that waits [no .claude setup]"}));
+    // The context of the last session is the meter, and a window at 80% or more has a color.
+    Usage usage;
+    usage.fiveHour = UsageWindow{62, Now + 5000, Now - 240};
+    usage.sevenDay = UsageWindow{88, Now + 90000, Now - 240};
+    usage.context = UsageWindow{41, 0, Now - 240};
+    writeUsage(usagePath(world.file("state/nocti")), usage);
+    const Json fuller = rowsJson(botRows(world.facts()))["rows"][0];
+    EXPECT_EQ(fuller["meter"], 41);
+    EXPECT_EQ(fuller["meter_label"], "context");
+    EXPECT_EQ(fuller["lines"][3][4], (Json{{"text", "88%"}, {"tone", "blocked"}}));
 }
 
 TEST(Rows, ACardSaysReportSentOnlyWhenTheTaskHasAReport)
 {
     World world;
-    EXPECT_EQ(rowsJson(botRows(world.facts()))["rows"][1]["lines"][3], "holds slot 1 for 12m · reads the build log");
+    const auto hasLine = [](const Json& row, const std::string& text) {
+        for (const auto& line : row["lines"])
+            if (plain(line) == text)
+                return true;
+        return false;
+    };
+    EXPECT_FALSE(hasLine(rowsJson(botRows(world.facts()))["rows"][0], "✓ report sent"));
     world.list.setReport(1, "nocti", "The rebuild is green. SECRET-REPORT-TEXT");
     const Json rows = rowsJson(botRows(world.facts()));
-    EXPECT_EQ(rows["rows"][1]["lines"][3], "holds slot 1 for 12m · report sent · reads the build log");
+    EXPECT_TRUE(hasLine(rows["rows"][0], "✓ report sent")) << rows.dump(2);
     // The text of the report stays in the list.
     EXPECT_EQ(rows.dump().find("SECRET-REPORT-TEXT"), std::string::npos);
     EXPECT_EQ(panelJson(world.facts()).dump().find("SECRET-REPORT-TEXT"), std::string::npos);
@@ -262,12 +300,12 @@ TEST(Rows, ARouterWithNoStateFileHasAnEmptyCard)
 {
     World world;
     std::filesystem::remove(world.path / "state/tavi/router.json");
-    const Json rows = rowsJson(botRows(world.facts()));
-    EXPECT_EQ(rows["rows"][0]["title"], "tavi · router");
+    const Json rows = rowsJson(leadRows(world.facts()));
+    EXPECT_EQ(plain(rows["rows"][0]["title"]), "Tavi router · local model");
     EXPECT_EQ(rows["rows"][0]["lines"], (Json{"no state yet"}));
     // A file that is no JSON object is no state either.
     world.write("state/tavi/router.json", "[1, 2");
-    EXPECT_EQ(rowsJson(botRows(world.facts()))["rows"][0]["lines"], (Json{"no state yet"}));
+    EXPECT_EQ(rowsJson(leadRows(world.facts()))["rows"][0]["lines"], (Json{"no state yet"}));
 }
 
 TEST(Rows, TheTopBarCountsTheSlotsAndGivesTheAgeOfTheOldestBotSession)
@@ -275,11 +313,14 @@ TEST(Rows, TheTopBarCountsTheSlotsAndGivesTheAgeOfTheOldestBotSession)
     World world;
     const Json rows = rowsJson(topbarRows(world.facts()));
     ASSERT_EQ(rows["rows"].size(), 2U);
-    EXPECT_EQ(rows["rows"][0]["title"], "slots 2/2 held · 1 waits");
+    EXPECT_EQ(rows["rows"][0]["title"],
+              (Json{{{"text", "slots "}, {"tone", "muted"}},
+                    {{"text", "2/2 held"}, {"tone", "error"}},
+                    {{"text", " · 1 waits"}, {"tone", "muted"}}}));
     EXPECT_EQ(rows["rows"][0]["state"], "blocked");
     // "scratch" and "noctiluca" are older, and are no sessions of a bot. "phee:fix-x" is the session of a
     // bot by its name, and "7" by its kind: the first one is the oldest.
-    EXPECT_EQ(rows["rows"][1]["title"], "bots up 8h 20m");
+    EXPECT_EQ(plain(rows["rows"][1]["title"]), "● bot sessions up 8h 20m");
 
     // With no answer of run-slot and of afterglow.
     StatusSources none = world.sources();
@@ -288,49 +329,18 @@ TEST(Rows, TheTopBarCountsTheSlotsAndGivesTheAgeOfTheOldestBotSession)
     };
     const Json unknown = rowsJson(topbarRows(gatherFleet(world.list, none)));
     ASSERT_EQ(unknown["rows"].size(), 1U);
-    EXPECT_EQ(unknown["rows"][0]["title"], "slots unknown");
+    EXPECT_EQ(plain(unknown["rows"][0]["title"]), "slots unknown");
     EXPECT_EQ(unknown["rows"][0]["state"], "error");
 }
 
 TEST(Rows, TheNeedsYouTabGetsTheTasksThePullRequestsAndTheNotices)
 {
+    // The tab has what only the owner can do. An open task, a pull request and a notice are in the TASKS
+    // section and the tabs of the bottom panel.
     World world;
-    const Json rows = rowsJson(needsRows(world.facts()));
-
-    // An open task with a reason.
-    const Json* open = rowTitled(rows, "T-2 stays open");
-    ASSERT_TRUE(open) << rows.dump(2);
-    EXPECT_EQ((*open)["title"], "T-2 stays open: no .claude setup");
-    EXPECT_EQ((*open)["state"], "blocked");
-    EXPECT_EQ((*open)["lines"], (Json{"a task that waits"}));
-
-    // A pull request that ended badly, with its link as an argument list and no shell.
-    const Json* failed = rowTitled(rows, "Afterglow#31");
-    ASSERT_TRUE(failed);
-    EXPECT_EQ((*failed)["title"], "Afterglow#31: failed");
-    EXPECT_EQ((*failed)["state"], "error");
-    EXPECT_EQ(
-        (*failed)["actions"],
-        (Json{{{"title", "Show PR"}, {"argv", {"xdg-open", "https://github.com/phosphorworks/Afterglow/pull/31"}}}}));
-    const Json* passed = rowTitled(rows, "packaging#9");
-    ASSERT_TRUE(passed);
-    EXPECT_EQ((*passed)["title"], "packaging#9: checks passed 7/7");
-    EXPECT_EQ((*passed)["state"], "done");
-    // A pull request that still waits is no row.
-    EXPECT_FALSE(rowTitled(rows, "workspace#70"));
-    // An owner or a repository that is no name makes no link.
-    const Json* evil = rowTitled(rows, "evil#1");
-    ASSERT_TRUE(evil);
-    EXPECT_FALSE(evil->contains("actions"));
-
-    // A notice of no task shows. The notice of T-2 shows with its task only.
-    const Json* notice = rowTitled(rows, "the model of the route");
-    ASSERT_TRUE(notice);
-    EXPECT_EQ((*notice)["state"], "blocked");
-    int forTask = 0;
-    for (const auto& row : rows["rows"])
-        forTask += row["title"].get<std::string>().find("T-2") != std::string::npos;
-    EXPECT_EQ(forTask, 1);
+    const Json rows = rowsJson(needsRows(world.facts()), needsHead());
+    EXPECT_EQ(rows["subtitle"], "work goes on");
+    EXPECT_TRUE(rows["rows"].empty()) << rows.dump(2);
 }
 
 TEST(Rows, ATaskThatWaitsForTheOwnerLinksItsPane)
@@ -349,8 +359,8 @@ TEST(Rows, ATaskThatWaitsForTheOwnerLinksItsPane)
     EXPECT_EQ((*waits)["pane_var"], (Json{{"name", "agent_x_task"}, {"value", "T-1"}}));
     // The card of the bot says so too.
     const Json cards = rowsJson(botRows(facts));
-    EXPECT_EQ(cards["rows"][1]["state"], "blocked");
-    EXPECT_NE(cards["rows"][1]["lines"][3].get<std::string>().find("waits for you"), std::string::npos);
+    EXPECT_EQ(cards["rows"][0]["state"], "blocked");
+    EXPECT_NE(cards["rows"][0]["lines"].dump().find("▲ waits for you"), std::string::npos) << cards.dump(2);
 }
 
 TEST(Rows, TheVerifierRunsShowOnTheCardAndInTheNeedsYouTab)
@@ -366,12 +376,13 @@ TEST(Rows, TheVerifierRunsShowOnTheCardAndInTheNeedsYouTab)
     ASSERT_TRUE(met) << rows.dump(2);
     EXPECT_EQ((*met)["state"], "done");
     EXPECT_EQ((*met)["lines"][0], "check the OBS rebuild of 3.6.2");
-    EXPECT_TRUE((*met)["lines"][1].get<std::string>().starts_with("verifier · on the account of phee · "));
+    EXPECT_TRUE(plain((*met)["lines"][1]).starts_with("verifier · on the account of phee · "));
     EXPECT_EQ((*met)["pane_var"], (Json{{"name", "agent_x_task"}, {"value", "T-1"}}));
     Json cards = rowsJson(botRows(facts));
-    EXPECT_NE(cards["rows"][1]["lines"][3].get<std::string>().find("report sent · 2/2 goals met"), std::string::npos)
-        << cards.dump(2);
-    EXPECT_NE(panelJson(facts).dump().find("verifier: 2/2 goals met"), std::string::npos);
+    EXPECT_EQ(cards["rows"][0]["lines"][0], "worker,reviewer · worktree · 2/2 done");
+    EXPECT_NE(cards["rows"][0]["lines"].dump().find("✓ report sent"), std::string::npos) << cards.dump(2);
+    EXPECT_NE(cards["rows"][0]["lines"].dump().find("2/2 goals met"), std::string::npos) << cards.dump(2);
+    EXPECT_NE(panelJson(facts)["tabs"]["board"].dump().find("2/2 goals met · nocti did the work"), std::string::npos);
     const auto all = [](const FleetFacts& read) {
         return rowsText(needsRows(read)) + rowsText(botRows(read)) + panelJson(read).dump();
     };
@@ -397,17 +408,17 @@ TEST(Rows, TheVerifierRunsShowOnTheCardAndInTheNeedsYouTab)
     EXPECT_EQ((*waits)["pane_var"], (Json{{"name", "agent_x_task"}, {"value", "T-1"}}));
     int forTask = 0;
     for (const auto& row : rows["rows"])
-        forTask += row["title"].get<std::string>().starts_with("T-1");
+        forTask += plain(row["title"]).starts_with("T-1");
     EXPECT_EQ(forTask, 1) << "one row for the task";
     cards = rowsJson(botRows(facts));
-    EXPECT_NE(cards["rows"][1]["lines"][3].get<std::string>().find("1/2 goals met"), std::string::npos);
+    EXPECT_NE(cards["rows"][0]["lines"].dump().find("1/2 goals met"), std::string::npos);
     EXPECT_EQ(all(facts).find("SECRET-REPORT-TEXT"), std::string::npos);
     // A check that fails for the next report of that task adds no second row for the task.
     world.list.failVerification(1, "run-5", "the verifier ended with the exit status 1", "phee");
     rows = rowsJson(needsRows(world.facts()));
     forTask = 0;
     for (const auto& row : rows["rows"])
-        forTask += row["title"].get<std::string>().starts_with("T-1");
+        forTask += plain(row["title"]).starts_with("T-1");
     EXPECT_EQ(forTask, 1) << rows.dump(2);
     EXPECT_TRUE(rowTitled(rows, "T-1 waits for you"));
 
@@ -428,17 +439,12 @@ TEST(Rows, TheVerifierRunsShowOnTheCardAndInTheNeedsYouTab)
     const Json* failed = rowTitled(rows, "T-1: check failed: the verifier ended with the exit status 1");
     ASSERT_TRUE(failed) << rows.dump(2);
     EXPECT_EQ((*failed)["state"], "error");
-    EXPECT_NE(rowsJson(botRows(facts))["rows"][1]["lines"][3].get<std::string>().find("check failed"),
-              std::string::npos);
-    // The Board tab has the line with the state of an error.
-    bool boardLine = false;
-    const Json panel = panelJson(facts);
-    for (const auto& row : panel["tabs"]["board"]["rows"])
-        if (row["text"].get<std::string>().find("verifier: check failed") != std::string::npos) {
-            boardLine = true;
-            EXPECT_EQ(row["state"], "error");
-        }
-    EXPECT_TRUE(boardLine);
+    EXPECT_NE(rowsJson(botRows(facts))["rows"][0]["lines"].dump().find("✕ check failed"), std::string::npos);
+    // The row of the task in the Board tab has the state of an error, and the line in its report cell.
+    const Json board = panelJson(facts)["tabs"]["board"];
+    ASSERT_EQ(board["rows"].size(), 1U);
+    EXPECT_EQ(board["rows"][0]["state"], "error");
+    EXPECT_NE(board["rows"][0]["text"].get<std::string>().find("check failed"), std::string::npos);
 
     // The owner gives a task with a met run to another bot: the verdict was of the work of the bot before,
     // so no row says that the new bot did the work.
@@ -461,51 +467,90 @@ TEST(Rows, EverySourceOfTheNeedsYouTabIsInOneList)
     for (const RowSource source : needsSources())
         source(facts, fromSources);
     EXPECT_EQ(rowsJson(fromSources), rowsJson(needsRows(facts)));
-    EXPECT_GE(needsSources().size(), 4U);
+    EXPECT_EQ(needsSources().size(), 3U);
 }
 
 TEST(Rows, TheRowsStayInsideTheLimitsOfAgentFleet)
 {
     // More than 32 rows: 31 stay, and one row counts the others.
     std::vector<Row> many;
-    for (int i = 0; i < 40; ++i)
-        many.push_back({std::format("row {}", i), "idle", {}, {}, {}, {}, {}});
+    for (int i = 0; i < 40; ++i) {
+        Row row;
+        row.title = std::format("row {}", i);
+        row.state = "idle";
+        many.push_back(std::move(row));
+    }
     const Json cut = rowsJson(many);
     ASSERT_EQ(cut["rows"].size(), RowLimits::Rows);
     EXPECT_EQ(cut["rows"][30]["title"], "row 30");
     EXPECT_EQ(cut["rows"][31]["title"], "and 9 more");
 
-    // Each text is cut to its limit, and a row keeps 4 lines and 4 actions.
+    // Each text is cut to its limit, and a row keeps 8 lines and 4 actions.
     Row big;
     big.title = std::string(500, 't');
     big.state = "no state";
     big.meter = 250;
-    big.lines = {std::string(1000, 'l'), "", "two", "three", "four", "five"};
+    big.meterLabel = std::string(40, 'm');
+    big.badge = std::string(40, 'b');
+    big.icon = "ab";
+    big.footer = std::string(400, 'f');
+    big.lines = {std::string(1000, 'l'), "", "two", "three", "four", "five", "six", "seven", "eight", "nine"};
     big.varName = "agent_x_account";
     big.varValue = std::string(65, 'v');
+    big.paneDetails = true;
     for (int i = 0; i < 6; ++i)
-        big.actions.push_back({std::string(40, 'a'), {"xdg-open", "https://example.org/"}});
-    big.actions.push_back({"", {"true"}});
+        big.actions.push_back({std::string(40, 'a'), {"xdg-open", "https://example.org/"}, std::string(200, 'p')});
+    big.actions.push_back({"", {"true"}, {}});
+    big.options = true;
     const Json one = rowsJson({big})["rows"][0];
     EXPECT_EQ(one["title"].get<std::string>().size(), RowLimits::Title);
     EXPECT_FALSE(one.contains("state"));
+    EXPECT_FALSE(one.contains("icon"));
     EXPECT_EQ(one["meter"], 100);
+    EXPECT_LE(one["meter_label"].get<std::string>().size(), RowLimits::MeterLabel);
+    EXPECT_LE(one["badge"].get<std::string>().size(), RowLimits::Badge);
+    EXPECT_LE(one["footer"].get<std::string>().size(), RowLimits::Footer);
     ASSERT_EQ(one["lines"].size(), RowLimits::Lines);
     EXPECT_EQ(one["lines"][0].get<std::string>().size(), RowLimits::Line);
     EXPECT_EQ(one["lines"][3], "four");
-    // A value that a cut would change links no pane.
+    // A value that a cut would change links no pane, and asks for no details.
     EXPECT_FALSE(one.contains("pane_var"));
+    EXPECT_FALSE(one.contains("pane_details"));
     ASSERT_EQ(one["actions"].size(), RowLimits::Actions);
     EXPECT_LE(one["actions"][0]["title"].get<std::string>().size(), RowLimits::ActionTitle);
+    EXPECT_LE(one["actions"][0]["prompt"].get<std::string>().size(), RowLimits::Prompt);
+    EXPECT_EQ(one["layout"], "options");
+
+    // A rich text keeps 16 spans, and a tone that Agent Fleet does not know goes.
+    Row rich;
+    for (int i = 0; i < 20; ++i)
+        rich.title.spans.push_back({std::format("{} ", i), i == 0 ? "loud" : "accent"});
+    rich.icon = "◆";
+    const Json spans = rowsJson({rich})["rows"][0];
+    ASSERT_EQ(spans["title"].size(), RowLimits::Spans);
+    EXPECT_EQ(spans["title"][0], (Json{{"text", "0 "}}));
+    EXPECT_EQ(spans["title"][1], (Json{{"text", "1 "}, {"tone", "accent"}}));
+    EXPECT_EQ(spans["icon"], "◆");
+    // Layout "options" needs actions.
+    Row noActions;
+    noActions.title = "a question";
+    noActions.options = true;
+    EXPECT_FALSE(rowsJson({noActions})["rows"][0].contains("layout"));
 
     // A row with no title, and an action with no command, would refuse the whole output.
     Row empty;
     empty.title = " \n ";
-    empty.actions.push_back({"Run", {}});
-    empty.actions.push_back({"Long", {std::string(5000, 'x')}});
+    empty.actions.push_back({"Run", {}, {}});
+    empty.actions.push_back({"Long", {std::string(5000, 'x')}, {}});
     const Json bare = rowsJson({empty})["rows"][0];
     EXPECT_EQ(bare["title"], "-");
     EXPECT_FALSE(bare.contains("actions"));
+
+    // The subtitle and the tone of the whole output.
+    const Json head = rowsJson({}, {std::string(100, 's'), "violet"});
+    EXPECT_LE(head["subtitle"].get<std::string>().size(), RowLimits::Subtitle);
+    EXPECT_EQ(head["tone"], "violet");
+    EXPECT_FALSE(rowsJson({}, {"", "loud"}).contains("tone"));
 
     // The whole output stays under 64 KiB: the last rows go.
     std::vector<Row> heavy;
@@ -513,9 +558,10 @@ TEST(Rows, TheRowsStayInsideTheLimitsOfAgentFleet)
         Row row;
         // A quote takes two bytes in JSON.
         row.title = std::string(128, '"');
-        row.lines = {std::string(256, '"'), std::string(256, '"'), std::string(256, '"'), std::string(256, '"')};
+        for (int j = 0; j < 8; ++j)
+            row.lines.push_back(std::string(256, '"'));
         for (int j = 0; j < 4; ++j)
-            row.actions.push_back({"Show", {"xdg-open", std::string(4000, 'u')}});
+            row.actions.push_back({"Show", {"xdg-open", std::string(4000, 'u')}, {}});
         heavy.push_back(std::move(row));
     }
     const std::string text = rowsText(heavy);
@@ -544,7 +590,8 @@ TEST(Rows, ControlCharactersAndBrokenTextOfTheListNeverReachARow)
         return text.find(RightToLeftOverride) == std::string::npos && text.find('\x7f') == std::string::npos;
     };
     for (const std::string& text :
-         {rowsText(botRows(facts)), rowsText(needsRows(facts)), rowsText(topbarRows(facts)), panelJson(facts).dump(),
+         {rowsText(leadRows(facts)), rowsText(botRows(facts)), rowsText(openTaskRows(facts)),
+          rowsText(needsRows(facts)), rowsText(topbarRows(facts)), panelJson(facts).dump(),
           taskListJson(world.list.list("all"), world.list.bots()).dump(), spawnJson(facts).dump()}) {
         EXPECT_TRUE(clean(text)) << text;
         // nlohmann writes a control character of a text as \u00XX: none is left to write.
@@ -553,7 +600,7 @@ TEST(Rows, ControlCharactersAndBrokenTextOfTheListNeverReachARow)
     }
     // An account with a control character links no pane: the variable of the pane could not match.
     const Json rows = rowsJson(botRows(facts));
-    const Json* aster = rowTitled(rows, "aster");
+    const Json* aster = rowTitled(rows, "Aster");
     ASSERT_TRUE(aster);
     EXPECT_FALSE(aster->contains("pane_var"));
 }
@@ -561,7 +608,7 @@ TEST(Rows, ControlCharactersAndBrokenTextOfTheListNeverReachARow)
 TEST(Rows, OnlyTheRequestOfATaskGoesOut)
 {
     // The list holds questions, answers, reports, goals and notes of the verifier. A view of Afterglow
-    // shows the request, the oldest open question and "report sent", and nothing else of them.
+    // shows the request, the open questions and "report sent", and nothing else of them.
     World world;
     world.list.setGoals(1, {"GOAL-TEXT is met"});
     world.list.setVerdicts(1, "run-1", {{1, "", "not met", "VERDICT-NOTE"}});
@@ -572,19 +619,20 @@ TEST(Rows, OnlyTheRequestOfATaskGoesOut)
     world.list.recordAsk("nocti", "SESSION-ID", world.file("pw"), "git tag SECRET-COMMAND", "a tag asks first",
                          "CALL-ID");
     const FleetFacts facts = world.facts();
-    const std::string all = rowsText(botRows(facts)) + rowsText(needsRows(facts)) + rowsText(topbarRows(facts))
-        + panelJson(facts).dump() + taskListJson(world.list.list("all"), world.list.bots()).dump()
-        + spawnJson(facts).dump();
+    const std::string all = rowsText(leadRows(facts)) + rowsText(botRows(facts)) + rowsText(openTaskRows(facts))
+        + rowsText(needsRows(facts)) + rowsText(topbarRows(facts)) + panelJson(facts).dump()
+        + taskListJson(world.list.list("all"), world.list.bots()).dump() + spawnJson(facts).dump();
     for (const char* secret : {"GOAL-TEXT", "VERDICT-NOTE", "FIRST-QUESTION", "OPTION-ONE", "OPTION-TWO", "ANSWER-TEXT",
                                "REPORT-TEXT", "SECRET-COMMAND", "SESSION-ID", "CALL-ID"})
         EXPECT_EQ(all.find(secret), std::string::npos) << secret;
     // The answers of the open question are the actions of its row, and a stopped call shows its reason.
     EXPECT_NE(rowsText(needsRows(facts)).find("OPTION-THREE"), std::string::npos);
     EXPECT_NE(rowsText(needsRows(facts)).find("a tag asks first"), std::string::npos);
+    EXPECT_NE(rowsText(botRows(facts)).find("▲ asks before a call · a tag asks first"), std::string::npos);
     // No path of a state folder, and no command line of another tool than the slots.
     EXPECT_EQ(all.find(world.path.string()), std::string::npos);
     // The Board tab shows the question that waits.
-    EXPECT_NE(panelJson(facts)["tabs"]["board"].dump().find("asks: which branch is the base?"), std::string::npos);
+    EXPECT_NE(panelJson(facts)["tabs"]["board"].dump().find("which branch is the base?"), std::string::npos);
 }
 
 TEST(Rows, ThePanelHasTheFourTabsTheRequestLinesTheSlotsAndTheSettings)
@@ -593,45 +641,84 @@ TEST(Rows, ThePanelHasTheFourTabsTheRequestLinesTheSlotsAndTheSettings)
     world.list.setReport(1, "nocti", "done");
     const Json panel = panelJson(world.facts());
     const Json& tabs = panel["tabs"];
+    const auto cellText = [](const Json& row, std::size_t cell) {
+        return plain(row["cells"][cell]);
+    };
 
-    EXPECT_EQ(tabs["slots"]["label"], "Slots 2/2");
-    ASSERT_EQ(tabs["slots"]["rows"].size(), 3U);
-    EXPECT_EQ(tabs["slots"]["rows"][0]["text"],
-              "1     nocti                12m      idle 6m    cmake --build build -j12");
-    EXPECT_EQ(tabs["slots"]["rows"][0]["state"], "blocked");
-    EXPECT_EQ(tabs["slots"]["rows"][0]["slot"], 1);
-    EXPECT_NE(tabs["slots"]["rows"][1]["text"].get<std::string>().find("exclusive"), std::string::npos);
-    EXPECT_NE(tabs["slots"]["rows"][2]["text"].get<std::string>().find("waits"), std::string::npos);
-    EXPECT_TRUE(tabs["slots"]["header"].get<std::string>().starts_with("Slot  Holder"));
+    // Slots: one row for each slot, then the runs that wait.
+    const Json& slots = tabs["slots"];
+    EXPECT_EQ(slots["label"], "Slots 2/2");
+    EXPECT_EQ(slots["count_tone"], "error");
+    EXPECT_EQ(slots["hint"], "tools/run-slot · 20G cap each · a held slot names its holder");
+    ASSERT_EQ(slots["columns"].size(), 5U);
+    EXPECT_EQ(slots["columns"][1], (Json{{"title", "HELD BY"}, {"width", 10}}));
+    EXPECT_TRUE(slots["header"].get<std::string>().starts_with("SLOT  HELD BY"));
+    ASSERT_EQ(slots["rows"].size(), 3U);
+    const Json& idle = slots["rows"][0];
+    EXPECT_EQ(cellText(idle, 0), "1");
+    EXPECT_EQ(cellText(idle, 1), "Nocti");
+    EXPECT_EQ(cellText(idle, 2), "cmake --build build -j12 · idle 6m");
+    EXPECT_EQ(cellText(idle, 4), "12m 01s");
+    EXPECT_EQ(idle["state"], "blocked");
+    EXPECT_EQ(idle["tone"], "error");
+    EXPECT_EQ(idle["button"], "Free slot");
+    EXPECT_EQ(idle["slot"], 1);
+    EXPECT_TRUE(idle["text"].get<std::string>().starts_with("1     Nocti     "));
+    // run-slot --free refuses an exclusive run: no button.
+    EXPECT_NE(cellText(slots["rows"][1], 2).find("exclusive"), std::string::npos);
+    EXPECT_FALSE(slots["rows"][1].contains("button"));
+    EXPECT_EQ(cellText(slots["rows"][2], 0), "waits");
+    EXPECT_EQ(cellText(slots["rows"][2], 1), "Phee");
 
-    EXPECT_EQ(tabs["board"]["label"], "Board 2");
-    ASSERT_EQ(tabs["board"]["rows"].size(), 4U) << tabs["board"].dump(2);
-    EXPECT_EQ(tabs["board"]["rows"][0]["text"], "T-1    working  nocti      check the OBS rebuild of 3.6.2");
-    EXPECT_EQ(tabs["board"]["rows"][0]["task"], "T-1");
-    EXPECT_EQ(tabs["board"]["rows"][1]["text"], "       report sent");
-    EXPECT_EQ(tabs["board"]["rows"][2]["state"], "blocked");
-    EXPECT_EQ(tabs["board"]["rows"][3]["text"], "       stays open: no .claude setup");
+    // Board: one row for each task that a bot has. The open tasks are in the TASKS section.
+    const Json& board = tabs["board"];
+    EXPECT_EQ(board["label"], "Board 1");
+    ASSERT_EQ(board["rows"].size(), 1U) << board.dump(2);
+    EXPECT_EQ(board["rows"][0]["task"], "T-1");
+    EXPECT_EQ(board["rows"][0]["state"], "working");
+    EXPECT_EQ(board["rows"][0]["cells"][2], (Json{{{"text", "● working"}, {"tone", "working"}}}));
+    EXPECT_EQ(cellText(board["rows"][0], 3), "check the OBS rebuild of 3.6.2");
+    EXPECT_EQ(cellText(board["rows"][0], 4), "none");
+    EXPECT_EQ(cellText(board["rows"][0], 5), "report sent");
 
-    EXPECT_EQ(tabs["pr_waits"]["label"], "PR waits 4");
-    EXPECT_EQ(tabs["pr_waits"]["rows"][0]["state"], "working");
-    EXPECT_EQ(tabs["pr_waits"]["rows"][0]["url"], "https://github.com/phosphorworks/workspace/pull/70");
-    EXPECT_NE(tabs["pr_waits"]["rows"][0]["text"].get<std::string>().find("5/7     merges when green"),
-              std::string::npos);
-    EXPECT_EQ(tabs["pr_waits"]["rows"][1]["state"], "error");
-    EXPECT_FALSE(tabs["pr_waits"]["rows"][3].contains("url"));
+    // PR waits: the bot and the task from the task list, the checks, the state and a button.
+    const Json& pulls = tabs["pr_waits"];
+    EXPECT_EQ(pulls["label"], "PR waits 4");
+    EXPECT_EQ(pulls["rows"][0]["state"], "working");
+    EXPECT_EQ(pulls["rows"][0]["url"], "https://github.com/phosphorworks/workspace/pull/70");
+    EXPECT_EQ(pulls["rows"][0]["button"], "Show PR");
+    EXPECT_EQ(cellText(pulls["rows"][0], 3), "5/7 passed");
+    EXPECT_EQ(cellText(pulls["rows"][0], 4), "● checks run");
+    EXPECT_EQ(pulls["rows"][1]["state"], "error");
+    EXPECT_EQ(cellText(pulls["rows"][1], 4), "✕ failed");
+    EXPECT_EQ(pulls["rows"][2]["cells"][3], (Json{{{"text", "7/7 passed"}, {"tone", "done"}}}));
+    EXPECT_FALSE(pulls["rows"][3].contains("url"));
+    EXPECT_FALSE(pulls["rows"][3].contains("button"));
 
-    EXPECT_EQ(tabs["notices"]["label"], "Notices 3");
-    EXPECT_EQ(tabs["notices"]["rows"][1]["task"], "T-2");
+    // Notices: the time, the kind as a word with its color, and the text.
+    const Json& notices = tabs["notices"];
+    EXPECT_EQ(notices["label"], std::format("Notices {}", notices["rows"].size()));
+    bool ofTask = false;
+    for (const auto& row : notices["rows"])
+        if (row.value("task", "") == "T-2") {
+            ofTask = true;
+            EXPECT_EQ(row["cells"][1], (Json{{{"text", "failed check"}, {"tone", "error"}}}));
+        }
+    EXPECT_TRUE(ofTask) << notices.dump(2);
 
-    // The request line of a pane: who gave the task to whom, and what decided the route.
+    // The request block of a pane: who gave the task to whom, what decided the route, and the state.
     EXPECT_EQ(panel["requests"],
               (Json{{"T-1",
-                     {{"line", "tavi → nocti · small request · by model 0.93"},
-                      {"text", "check the OBS rebuild of 3.6.2"}}}}));
+                     {{"line", "tavi → nocti · small request · by model 0.93 · T-1"},
+                      {"text", "check the OBS rebuild of 3.6.2"},
+                      {"state", "working"}}}}));
     // What the palette commands are made of.
-    EXPECT_EQ(panel["slots"],
-              (Json{{{"slot", 1}, {"state", "held"}, {"holder", "nocti"}, {"free", true}},
-                    {{"slot", 2}, {"state", "held"}, {"holder", "bench"}, {"free", false}}}));
+    EXPECT_EQ(
+        panel["slots"],
+        (Json{
+            {{"slot", 1}, {"state", "held"}, {"holder", "nocti"}, {"pid", 4242}, {"idle_minutes", 6}, {"free", true}},
+            {{"slot", 2}, {"state", "held"}, {"holder", "bench"}, {"pid", 0}, {"idle_minutes", 0}, {"free", false}}}));
+    EXPECT_EQ(panel["waiting"], 1);
     EXPECT_EQ(panel["settings"], (Json{{"slot-ask", "on"}}));
     EXPECT_EQ(panel["tools"],
               (Json{{"run_slot", "/pw/workspace/tools/run-slot"}, {"change", "/pw/workspace/tools/change"}}));
@@ -653,15 +740,18 @@ TEST(Rows, APanelWithNoToolsSaysSo)
 TEST(Rows, ATabOfThePanelKeepsFewRows)
 {
     World world;
-    for (int i = 0; i < 80; ++i)
-        world.list.add({std::format("task {}", i), "", "", "", "", {}, "cli", "", false});
+    for (int i = 0; i < 80; ++i) {
+        const Task task = world.list.add({std::format("task {}", i), "", "", "", "", {}, "cli", "", false});
+        world.list.claim(task.id, "phee", "claude-2");
+    }
     const Json panel = panelJson(world.facts());
-    EXPECT_EQ(panel["tabs"]["board"]["label"], "Board 82");
+    EXPECT_EQ(panel["tabs"]["board"]["label"], "Board 81");
     EXPECT_EQ(panel["tabs"]["board"]["rows"].size(), 32U);
     // The package reads at most 256 KiB. The panel stays far below.
     EXPECT_LT(panel.dump().size(), 64U * 1024);
-    // The rows of the section stay inside the limits with many open tasks too.
+    // The rows of the sections stay inside the limits with many tasks too.
     EXPECT_LE(rowsText(botRows(world.facts())).size(), RowLimits::Bytes);
+    EXPECT_LE(rowsText(openTaskRows(world.facts())).size(), RowLimits::Bytes);
     EXPECT_LE(rowsJson(needsRows(world.facts()))["rows"].size(), RowLimits::Rows);
 }
 
@@ -671,28 +761,40 @@ TEST(Rows, TheItemsOfTheOwnerAreRowsWithTheirActions)
     world.list.ask(1, "nocti", "which branch is the base?", {"main", "v3.6"});
     world.list.ask(1, "nocti", "one of many?", {"a", "b", "c", "d", "e"});
     world.list.recordAsk("nocti", "session-1", "/pw", "git tag v1.0.0", "a tag asks the owner first", "call-1");
-    world.list.notice("slot", "slot 1: nocti holds it for 20m", 0, "nocti", "slot-1-4242-1");
+    world.list.notice("slot", "slot 1: nocti holds it for 20m", 0, "nocti", "slot:1:4242:1");
+    world.list.notice("slot", "a slot notice with no key of a run", 0, "nocti");
     FleetFacts facts = world.facts();
     facts.program = "/opt/bin/nocti";
     const Json rows = rowsJson(needsRows(facts));
 
-    // A question: one action for each answer, as the command line of the answer with the path of this program.
+    // A question: one action for each answer, as the command line of the answer with the path of this
+    // program, then "Other…", which asks for a text.
     const Json* question = nullptr;
     const Json* many = nullptr;
     for (const auto& row : rows["rows"])
-        if (row["title"] == "T-1 · nocti asks")
-            (row["lines"][0] == "which branch is the base?" ? question : many) = &row;
+        if (plain(row["title"]) == "Nocti asks · T-1 · task_ask")
+            (row["lines"][0][0]["text"] == "which branch is the base?" ? question : many) = &row;
     ASSERT_TRUE(question) << rows.dump(2);
     EXPECT_EQ((*question)["state"], "blocked");
+    EXPECT_EQ((*question)["icon"], "?");
+    EXPECT_EQ((*question)["layout"], "options");
+    EXPECT_EQ((*question)["footer"], "Nocti asks, it does not guess.");
+    EXPECT_FALSE((*question).contains("merge"));
+    EXPECT_EQ((*question)["lines"][0], (Json{{{"text", "which branch is the base?"}, {"tone", "strong"}}}));
     EXPECT_EQ((*question)["pane_var"], (Json{{"name", "agent_x_task"}, {"value", "T-1"}}));
-    ASSERT_EQ((*question)["actions"].size(), 2U);
+    ASSERT_EQ((*question)["actions"].size(), 3U);
     EXPECT_EQ((*question)["actions"][0],
               (Json{{"title", "main"},
                     {"argv", {"/opt/bin/nocti", "tasks", "answer", "T-1", "--question", "1", "--", "main"}}}));
+    EXPECT_EQ((*question)["actions"][2],
+              (Json{{"title", "Other…"},
+                    {"argv", {"/opt/bin/nocti", "tasks", "answer", "T-1", "--question", "1", "--"}},
+                    {"prompt", "Answer of T-1"}}));
     EXPECT_EQ((*question)["lines"].size(), 1U);
-    // A row has 4 actions. With more answers, a line names the command of another answer.
+    // A row has 4 actions: 3 answers and Other…. With more answers, a line names the command of another one.
     ASSERT_TRUE(many);
     EXPECT_EQ((*many)["actions"].size(), 4U);
+    EXPECT_EQ((*many)["actions"][3]["title"], "Other…");
     EXPECT_EQ((*many)["lines"][1], "another answer: nocti tasks answer T-1 --question 2 TEXT");
 
     // An answer with a control character is no action, and the row names the command of another answer.
@@ -701,10 +803,10 @@ TEST(Rows, TheItemsOfTheOwnerAreRowsWithTheirActions)
     const Json dirtyRows = rowsJson(needsRows(dirty));
     const Json* third = nullptr;
     for (const auto& row : dirtyRows["rows"])
-        if (row["title"] == "T-1 · nocti asks" && row["lines"][0] == "a third question?")
+        if (plain(row["title"]) == "Nocti asks · T-1 · task_ask" && plain(row["lines"][0]) == "a third question?")
             third = &row;
     ASSERT_TRUE(third);
-    EXPECT_EQ((*third)["actions"].size(), 1U);
+    EXPECT_EQ((*third)["actions"].size(), 2U);
     EXPECT_EQ((*third)["lines"][1], "another answer: nocti tasks answer T-1 --question 3 TEXT");
     EXPECT_EQ(rowsText(needsRows(dirty)).find("\\u001b"), std::string::npos);
 
@@ -712,8 +814,9 @@ TEST(Rows, TheItemsOfTheOwnerAreRowsWithTheirActions)
     dirty.program = "/opt/b\x1b/nocti";
     const Json noActions = rowsJson(needsRows(dirty));
     for (const auto& row : noActions["rows"])
-        if (row["title"] == "T-1 · nocti asks") {
+        if (plain(row["title"]) == "Nocti asks · T-1 · task_ask") {
             EXPECT_FALSE(row.contains("actions"));
+            EXPECT_FALSE(row.contains("layout"));
             EXPECT_TRUE(row["lines"][1].get<std::string>().starts_with("another answer: "));
         }
     EXPECT_EQ(noActions.dump().find("\\u001b"), std::string::npos);
@@ -725,27 +828,40 @@ TEST(Rows, TheItemsOfTheOwnerAreRowsWithTheirActions)
         world.list.setVerdicts(1, run, {{1, "", "not met", ""}});
     EXPECT_TRUE(rowTitled(rowsJson(needsRows(world.facts())), "T-1 waits for you"));
 
-    // A stopped call: the reason of the rule, and never the command.
-    const Json* ask = rowTitled(rows, "T-1 · nocti asks before a call");
+    // A stopped call: the reason of the rule, and never the command. Its pane is the pane of the task.
+    const Json* ask = rowTitled(rows, "Nocti wants to run · T-1");
     ASSERT_TRUE(ask);
-    EXPECT_EQ((*ask)["lines"], (Json{"a tag asks the owner first"}));
+    EXPECT_EQ(plain((*ask)["lines"][0]), "Ask rule: a tag asks the owner first.");
+    EXPECT_EQ((*ask)["footer"], "Also in the terminal and on Discord. The first answer counts.");
+    // Only the row of a stopped call joins the permission card of its pane. A question is a card of its own.
+    EXPECT_EQ((*ask)["merge"], "request");
+    EXPECT_EQ((*ask)["pane_var"], (Json{{"name", "agent_x_task"}, {"value", "T-1"}}));
     EXPECT_EQ(rows.dump().find("git tag"), std::string::npos);
 
     // The task of a question has the row of the question, and no second row that says "waits for you".
     EXPECT_FALSE(rowTitled(rows, "T-1 waits for you"));
 
-    // A held slot is one row, not a second one as a notice.
-    int slots = 0;
-    for (const auto& row : rows["rows"])
-        slots += row["title"] == "slot 1: nocti holds it for 20m";
-    EXPECT_EQ(slots, 1);
+    // A held slot is one row, with Free slot while the same run holds it. A notice with no key of a run is
+    // in the Notices tab only.
+    const Json* slot = rowTitled(rows, "slot 1: nocti holds it for 20m");
+    ASSERT_TRUE(slot);
+    EXPECT_EQ((*slot)["lines"], (Json{"build slot 1 · Nocti"}));
+    EXPECT_EQ(
+        (*slot)["actions"],
+        (Json{{{"title", "Free slot"}, {"argv", {"/pw/workspace/tools/run-slot", "--free", "1", "--pid", "4242"}}}}));
+    EXPECT_FALSE(rowTitled(rows, "a slot notice with no key"));
+    // Another run holds the slot now: no button.
+    world.list.notice("slot", "slot 1: an old run", 0, "nocti", "slot:1:999:1");
+    const Json* old = rowTitled(rowsJson(needsRows(world.facts())), "slot 1: an old run");
+    ASSERT_TRUE(old);
+    EXPECT_FALSE(old->contains("actions"));
 }
 
 TEST(Rows, ANoticeWithNoKeyLeavesTheNeedsYouTabAfterADay)
 {
+    // The tab has no notices: the Notices tab of the panel keeps them all, old or new.
     World world;
     {
-        // Two notices of two days ago: one with a key, which stays until it closes, and one with none.
         TaskList old(world.file("tasks.db"), [] {
             return Now - 2 * 86400;
         });
@@ -754,11 +870,11 @@ TEST(Rows, ANoticeWithNoKeyLeavesTheNeedsYouTabAfterADay)
     }
     world.list.notice("route", "a new notice with no key");
     const Json rows = rowsJson(needsRows(world.facts()));
-    EXPECT_TRUE(rowTitled(rows, "an old notice with a key"));
-    EXPECT_FALSE(rowTitled(rows, "an old notice with no key"));
-    EXPECT_TRUE(rowTitled(rows, "a new notice with no key"));
-    // The Notices tab of the panel keeps all of them.
-    EXPECT_NE(panelJson(world.facts())["tabs"]["notices"].dump().find("an old notice with no key"), std::string::npos);
+    EXPECT_FALSE(rowTitled(rows, "an old notice with a key"));
+    EXPECT_FALSE(rowTitled(rows, "a new notice with no key"));
+    const std::string tab = panelJson(world.facts())["tabs"]["notices"].dump();
+    EXPECT_NE(tab.find("an old notice with no key"), std::string::npos);
+    EXPECT_NE(tab.find("a new notice with no key"), std::string::npos);
 }
 
 TEST(Rows, TheTaskListOfThePackageKeepsTheNewestTasksAndNamesTheOpenQuestion)
@@ -792,17 +908,30 @@ TEST(Rows, TheTaskListOfThePackageHasOneTitleForEachTask)
 {
     World world;
     world.list.cancel(2);
-    const Json all = taskListJson(world.list.list("all"), world.list.bots());
+    world.list.setGoals(1, {"one", "two"});
+    world.list.setVerdicts(1, "run-1", {{1, "", "met", ""}, {2, "", "not met", ""}});
+    const Json all = taskListJson(world.list.list("all"), world.list.bots(), {}, {{1, {1, 2}}});
     ASSERT_EQ(all["tasks"].size(), 2U);
     EXPECT_EQ(all["tasks"][0]["id"], "T-1");
-    EXPECT_EQ(all["tasks"][0]["title"], "T-1 working · nocti · check the OBS rebuild of 3.6.2");
+    EXPECT_EQ(all["tasks"][0]["title"],
+              "T-1 working · Nocti · small · check the OBS rebuild of 3.6.2 · packaging#70 · 1/2");
+    EXPECT_FALSE(all["tasks"][0].contains("tone"));
     EXPECT_EQ(all["tasks"][0]["prs"], (Json{"packaging#70"}));
     EXPECT_EQ(all["tasks"][0]["directory"], "/pw/.worktrees/obs-check/packaging");
     EXPECT_TRUE(all["tasks"][0]["active"]);
     EXPECT_FALSE(all["tasks"][1]["active"]);
-    EXPECT_EQ(all["tasks"][1]["title"], "T-2 failed · no bot · a task that waits [canceled]");
-    // The router takes no task.
+    EXPECT_EQ(all["tasks"][1]["title"], "T-2 failed · no bot · a task that waits · canceled");
+    EXPECT_EQ(all["tasks"][1]["tone"], "error");
+    // A task with a question that waits is yellow, and an open one is gray.
+    world.list.ask(1, "nocti", "which base?", {});
+    world.list.add({"an open task", "", "", "", "", {}, "cli", "", false});
+    const Json asks = taskListJson(world.list.list("all"), world.list.bots(), world.list.openQuestions());
+    EXPECT_TRUE(asks["tasks"][0]["title"].get<std::string>().starts_with("T-1 asks · Nocti"));
+    EXPECT_EQ(asks["tasks"][0]["tone"], "blocked");
+    EXPECT_EQ(asks["tasks"][2]["tone"], "muted");
+    // The router takes no task, and is named apart.
     EXPECT_EQ(all["bots"], (Json{"nocti", "phee"}));
+    EXPECT_EQ(all["router"], "tavi");
 }
 
 TEST(Rows, TheSpawnStepsGetTheBotsTheOpenTasksAndTheWorktrees)
@@ -818,16 +947,19 @@ TEST(Rows, TheSpawnStepsGetTheBotsTheOpenTasksAndTheWorktrees)
     const Json spawn = spawnJson(gatherFleet(world.list, sources));
     ASSERT_EQ(spawn["bots"].size(), 2U);
     EXPECT_EQ(spawn["bots"][0]["id"], "nocti");
+    EXPECT_EQ(spawn["bots"][0]["name"], "Nocti");
     EXPECT_EQ(spawn["bots"][0]["agent"], "claude");
     EXPECT_TRUE(spawn["bots"][0]["locked"]);
-    EXPECT_EQ(spawn["bots"][0]["title"],
-              "nocti · claude · claude-1 · 5h 62% (4m old) · 7d 40% (2h 0m old) · lock held: a session runs");
+    EXPECT_EQ(spawn["bots"][0]["title"], "Nocti · claude-1 · lock held · 5h 62% 4m ago · 7d 40% 2h 0m ago");
+    EXPECT_EQ(spawn["bots"][0]["tone"], "muted");
     EXPECT_FALSE(spawn["bots"][1]["locked"]);
-    EXPECT_TRUE(spawn["bots"][1]["title"].get<std::string>().ends_with(" · free"));
+    EXPECT_TRUE(spawn["bots"][1]["title"].get<std::string>().starts_with("Phee · claude-2 · free · 5h unknown"));
     EXPECT_NE(spawn["bots"][1]["title"].get<std::string>().find("cooldown until"), std::string::npos);
-    EXPECT_EQ(
-        spawn["tasks"],
-        (Json{{{"id", "T-2"}, {"bot", ""}, {"title", "T-2 open · no bot · a task that waits [no .claude setup]"}}}));
+    EXPECT_EQ(spawn["bots"][1]["tone"], "error");
+    EXPECT_EQ(spawn["tasks"],
+              (Json{{{"id", "T-2"}, {"bot", ""}, {"title", "T-2 · a task that waits · no .claude setup"}}}));
+    EXPECT_EQ(spawn["router"], "Tavi");
+    EXPECT_EQ(spawn["usage_stop"], 95);
     EXPECT_EQ(spawn["root"], world.file("pw"));
     EXPECT_EQ(spawn["workspace"], world.file("pw/workspace"));
     EXPECT_EQ(spawn["change"], world.file("pw/workspace/tools/change"));
@@ -835,4 +967,41 @@ TEST(Rows, TheSpawnStepsGetTheBotsTheOpenTasksAndTheWorktrees)
     EXPECT_EQ(spawn["worktrees"][0],
               (Json{{"path", world.file("pw/.worktrees/fix-x/Afterglow")}, {"title", "fix-x/Afterglow"}}));
     EXPECT_EQ(spawn["worktrees"][2]["title"], "obs-check/workspace");
+}
+
+TEST(Rows, TheTasksSectionHasTheOpenTasks)
+{
+    World world;
+    world.list.add({"plan the screen API", "", "", "", "", {}, "cli", "", false}); // T-3
+    world.list.give(3, "phee");
+    const FleetFacts facts = world.facts();
+    const Json rows = rowsJson(openTaskRows(facts), openTasksHead(facts));
+    ASSERT_EQ(rows["rows"].size(), 2U) << rows.dump(2);
+    EXPECT_EQ(rows["subtitle"], "2 open · 0 done today");
+    EXPECT_EQ(rows["rows"][0]["title"],
+              (Json{{{"text", "T-2"}},
+                    {{"text", " · "}, {"tone", "muted"}},
+                    {{"text", "no .claude setup"}, {"tone", "error"}}}));
+    EXPECT_EQ(rows["rows"][0]["state"], "idle");
+    EXPECT_EQ(plain(rows["rows"][1]["title"]), "T-3 · waits for Phee");
+}
+
+TEST(Rows, ACutSpanEndsTheTitleAndATitleOfSpacesIsBlank)
+{
+    Row cut;
+    cut.state = "idle";
+    cut.title.spans = {Span{std::string(200, 'a'), ""}, Span{"tail", "muted"}};
+    Row spaces;
+    spaces.state = "idle";
+    spaces.title.spans = {Span{"   ", ""}, Span{" ", "muted"}};
+    const Json rows = rowsJson({cut, spaces})["rows"];
+    ASSERT_EQ(rows[0]["title"].size(), 1U);
+    EXPECT_TRUE(rows[0]["title"][0]["text"].get<std::string>().ends_with("…"));
+    EXPECT_EQ(rows[1]["title"], "-");
+    // A span that finds no room for "…" ends the title too: no later short span shows after the gap.
+    Row tight;
+    tight.state = "idle";
+    tight.title.spans = {Span{std::string(RowLimits::Title - 2, 'a'), ""}, Span{"xyz", "muted"}, Span{"ab", "muted"}};
+    const Json title = rowsJson({tight})["rows"][0]["title"];
+    ASSERT_EQ(title.size(), 1U) << title.dump();
 }

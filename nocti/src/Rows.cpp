@@ -3,6 +3,8 @@
 
 #include "Rows.h"
 
+#include "SlotWatch.h"
+
 #include "Files.h"
 #include "Usage.h"
 
@@ -101,29 +103,95 @@ const std::set<std::string>& rowStates()
     return states;
 }
 
+const std::set<std::string>& tones()
+{
+    static const std::set<std::string> known = {"muted", "strong", "accent", "working", "blocked",
+                                                "done",  "error",  "idle",   "violet"};
+    return known;
+}
+
+/// A rich text for Agent Fleet: a plain string for one span with no tone, else a list of spans. The text of all
+/// spans together is cut to @p bytes, and empty spans go.
+Json richJson(const Rich& text, std::size_t bytes)
+{
+    if (text.spans.size() == 1 && text.spans[0].tone.empty())
+        return cleanText(text.spans[0].text, bytes);
+    Json spans = Json::array();
+    std::size_t used = 0;
+    for (const auto& span : text.spans) {
+        if (spans.size() == RowLimits::Spans || used >= bytes)
+            break;
+        const std::string clean = cleanText(span.text, bytes - used);
+        // An empty result of a text that is not empty is a cut with no room for "…": nothing comes after it.
+        if (clean.empty()) {
+            if (!span.text.empty())
+                break;
+            continue;
+        }
+        used += clean.size();
+        Json one = {{"text", clean}};
+        if (tones().contains(span.tone))
+            one["tone"] = span.tone;
+        spans.push_back(std::move(one));
+        // A span that was cut ends in "…": nothing comes after it.
+        if (clean != cleanText(span.text, span.text.size() * 3 + 3)) // a bad byte becomes U+FFFD, 3 bytes
+            break;
+    }
+    return spans;
+}
+
+bool blank(const Json& rich)
+{
+    if (rich.is_string())
+        return rich.get<std::string>().find_first_not_of(' ') == std::string::npos;
+    return std::all_of(rich.begin(), rich.end(), [](const Json& span) {
+        return span.value("text", std::string()).find_first_not_of(' ') == std::string::npos;
+    });
+}
+
+/// One character for the icon of a row: at most 4 bytes, no space and no control character.
+bool oneCharacter(const std::string& text)
+{
+    if (text.empty() || text.size() > 4 || cleanText(text, 4) != text || text.find(' ') != std::string::npos)
+        return false;
+    std::size_t at = 0;
+    nextCharacter(text, at);
+    return at == text.size();
+}
+
 Json rowJson(const Row& row)
 {
     Json out = Json::object();
-    const std::string title = cleanText(row.title, RowLimits::Title);
+    Json title = richJson(row.title, RowLimits::Title);
     // Agent Fleet refuses the whole output for a row with no title.
-    out["title"] = title.find_first_not_of(' ') == std::string::npos ? std::string("-") : title;
+    out["title"] = blank(title) ? Json("-") : std::move(title);
     if (rowStates().contains(row.state))
         out["state"] = row.state;
-    if (row.meter)
+    if (oneCharacter(row.icon))
+        out["icon"] = row.icon;
+    if (const std::string badge = cleanText(row.badge, RowLimits::Badge); !badge.empty())
+        out["badge"] = badge;
+    if (row.meter) {
         out["meter"] = std::clamp(*row.meter, 0, 100);
+        if (const std::string label = cleanText(row.meterLabel, RowLimits::MeterLabel); !label.empty())
+            out["meter_label"] = label;
+    }
     Json lines = Json::array();
     for (const auto& line : row.lines) {
         if (lines.size() == RowLimits::Lines)
             break;
-        if (const std::string clean = cleanText(line, RowLimits::Line); !clean.empty())
-            lines.push_back(clean);
+        if (Json clean = richJson(line, RowLimits::Line); !blank(clean))
+            lines.push_back(std::move(clean));
     }
     if (!lines.empty())
         out["lines"] = std::move(lines);
     // A link must name the variable as the pane has it: a value that a cut would change links nothing.
     if (!row.varName.empty() && !row.varValue.empty() && cleanText(row.varName, RowLimits::Var) == row.varName
-        && cleanText(row.varValue, RowLimits::Var) == row.varValue)
+        && cleanText(row.varValue, RowLimits::Var) == row.varValue) {
         out["pane_var"] = {{"name", row.varName}, {"value", row.varValue}};
+        if (row.paneDetails)
+            out["pane_details"] = true;
+    }
     Json actions = Json::array();
     for (const auto& action : row.actions) {
         if (actions.size() == RowLimits::Actions)
@@ -136,26 +204,26 @@ Json rowJson(const Row& row)
         // Agent Fleet refuses the whole output for an action with no title or no command.
         if (name.empty() || !fits)
             continue;
-        actions.push_back({{"title", name}, {"argv", action.argv}});
+        Json one = {{"title", name}, {"argv", action.argv}};
+        if (const std::string prompt = cleanText(action.prompt, RowLimits::Prompt); !prompt.empty())
+            one["prompt"] = prompt;
+        actions.push_back(std::move(one));
     }
-    if (!actions.empty())
+    if (!actions.empty()) {
         out["actions"] = std::move(actions);
+        if (row.options)
+            out["layout"] = "options";
+    }
+    if (const std::string footer = cleanText(row.footer, RowLimits::Footer); !footer.empty())
+        out["footer"] = footer;
+    if (row.mergeRequest)
+        out["merge"] = "request";
     return out;
 }
 
 std::string dumped(const Json& value)
 {
     return value.dump(-1, ' ', false, Json::error_handler_t::replace);
-}
-
-/// "62% (4m old)" for a window of the status JSON, or "unknown".
-std::string windowLine(const Json& window)
-{
-    if (!window.is_object())
-        return "unknown";
-    const auto used = window.find("used");
-    return std::format("{:.0f}% ({} old)", used != window.end() && used->is_number() ? used->get<double>() : 0.0,
-                       spanText(fieldNumber(window, "age")));
 }
 
 /// The used percentage of a window of the status JSON, or nothing for a window that is unknown.
@@ -207,31 +275,6 @@ bool isRouter(const Json& bot)
     return fieldText(bot, "agent") == "router";
 }
 
-std::string usageLine(const Json& bot)
-{
-    const Json& usage = part(bot, "usage");
-    return std::format("5h {} · 7d {}", windowLine(part(usage, "five_hour")), windowLine(part(usage, "seven_day")));
-}
-
-/// What the slots say of the holder @p name: "holds slot 1 for 12m", "waits for a build slot 1m 40s".
-std::vector<std::string> slotNotes(const FleetFacts& facts, const std::string& name)
-{
-    std::vector<std::string> notes;
-    if (name.empty())
-        return notes;
-    if (const Json& slots = part(facts.status, "slots"); slots.is_array())
-        for (const auto& slot : slots)
-            if (fieldText(slot, "state") == "held" && fieldText(slot, "holder") == name)
-                notes.push_back(std::format("holds slot {} for {}", fieldNumber(slot, "slot"),
-                                            spanText(facts.now - fieldNumber(slot, "since"))));
-    if (const Json& waiters = part(facts.status, "waiters"); waiters.is_array())
-        for (const auto& waiter : waiters)
-            if (fieldText(waiter, "holder") == name)
-                notes.push_back(
-                    std::format("waits for a build slot {}", spanText(facts.now - fieldNumber(waiter, "since"))));
-    return notes;
-}
-
 std::string joined(const std::vector<std::string>& parts, const std::string& between)
 {
     std::string out;
@@ -241,30 +284,82 @@ std::string joined(const std::vector<std::string>& parts, const std::string& bet
     return out;
 }
 
+/// "Nocti" for the bot "nocti": the name of a bot in a view.
+std::string displayName(const std::string& id)
+{
+    if (id.empty())
+        return id;
+    std::string name = id;
+    name[0] = char(std::toupper(static_cast<unsigned char>(name[0])));
+    return name;
+}
+
+/// The tone of a used percentage: error at the usage stop of the list, blocked from 80, else none.
+std::string usageTone(int used, int stop)
+{
+    return used >= stop ? "error" : used >= 80 ? "blocked" : "";
+}
+
+/// "34% 2m ago" for a window of the status JSON, with the tone of its percentage, or "unknown".
+std::vector<Span> windowSpans(const Json& window, int stop)
+{
+    const auto used = windowUsed(window);
+    if (!used)
+        return {{"unknown", "muted"}};
+    return {{std::format("{}%", *used), usageTone(*used, stop)},
+            {std::format(" {} ago", spanText(fieldNumber(window, "age"))), {}}};
+}
+
+/// "5h 34% 2m ago · 7d 62% 2m ago": each window of the bot with its age.
+Rich usageRich(const Json& bot, int stop)
+{
+    const Json& usage = part(bot, "usage");
+    Rich out{{"5h ", {}}};
+    for (auto& span : windowSpans(part(usage, "five_hour"), stop))
+        out.spans.push_back(std::move(span));
+    out.spans.push_back({" · 7d ", {}});
+    for (auto& span : windowSpans(part(usage, "seven_day"), stop))
+        out.spans.push_back(std::move(span));
+    return out;
+}
+
 Row routerCard(const FleetFacts& facts, const Json& bot)
 {
     Row row;
     const std::string id = fieldText(bot, "bot");
-    row.title = id + " · router";
-    row.state = fieldFlag(bot, "session") ? "working" : "idle";
+    const bool session = fieldFlag(bot, "session");
+    row.title = Rich{{displayName(id), {}}, {" router · local model", "muted"}};
+    row.state = session ? "working" : "idle";
+    row.icon = "◆";
     const auto found = facts.routers.find(id);
     const Json state = found == facts.routers.end() ? Json(nullptr) : found->second;
     if (!state.is_object()) {
-        row.lines.push_back(fieldFlag(bot, "session") ? "no state yet" : "no session");
+        row.lines.push_back(Rich{{session ? "no state yet" : "no session", session ? "" : "error"}});
         return row;
     }
     const Json& seconds = part(state, "model_seconds");
-    row.lines.push_back(std::format("model {} · {}",
-                                    fieldText(state, "model").empty() ? "none" : fieldText(state, "model"),
-                                    seconds.is_number() ? std::format("{:.2f} s per message", seconds.get<double>())
-                                                        : std::string("no answer yet")));
-    row.lines.push_back(std::format("handed {} · open {} · {} messages", fieldNumber(state, "handed"),
-                                    fieldNumber(part(facts.status, "counts"), "open"), fieldNumber(state, "messages")));
-    if (!fieldFlag(bot, "session"))
-        row.lines.push_back("no session");
-    else if (fieldNumber(state, "since") > 0)
-        row.lines.push_back(std::format("up {}", spanText(facts.now - fieldNumber(state, "since"))));
+    row.lines.push_back(
+        joined({fieldText(state, "model").empty() ? std::string("no model") : fieldText(state, "model"),
+                fieldText(state, "score"),
+                seconds.is_number() ? std::format("{:.2f} s", seconds.get<double>()) : std::string("no answer yet")},
+               " · "));
+    row.lines.push_back(std::format("routed {} today · {} open", fieldNumber(bot, "routed_today"),
+                                    fieldNumber(part(facts.status, "counts"), "open")));
+    if (!session)
+        row.lines.push_back(Rich{{"no session", "error"}});
     return row;
+}
+
+/// "worktree", "workspace" or "no directory": where the task of a bot runs.
+std::string placeOf(const std::string& directory)
+{
+    if (directory.empty())
+        return "no directory";
+    if (directory.find("/.worktrees/") != std::string::npos)
+        return "worktree";
+    if (std::filesystem::path(directory).filename() == "workspace")
+        return "workspace";
+    return "checkout";
 }
 
 Row botCard(const FleetFacts& facts, const Json& bot)
@@ -274,84 +369,106 @@ Row botCard(const FleetFacts& facts, const Json& bot)
     const std::string account = fieldText(bot, "account");
     const Json& task = part(bot, "task");
     const bool session = fieldFlag(bot, "session");
-    row.title = std::format("{} · {}", id, account.empty() ? "no account" : account);
+    const std::string taskId = fieldText(task, "id");
+    row.title = Rich{{displayName(id), {}}, {" " + (account.empty() ? std::string("no account") : account), "muted"}};
     const std::string taskState = fieldText(task, "state");
-    row.state = fieldFlag(bot, "cooling_down") ? "error"
-        : fieldFlag(task, "needs_owner")       ? "blocked"
-        : taskState == "review"                ? "done"
-        : task.is_object() && session          ? "working"
-                                               : "idle";
-    // The window that is nearer to its limit: that one stops new tasks.
-    const Json& usage = part(bot, "usage");
-    const auto fiveHour = windowUsed(part(usage, "five_hour"));
-    const auto sevenDay = windowUsed(part(usage, "seven_day"));
-    if (fiveHour || sevenDay)
-        row.meter = std::max(fiveHour.value_or(0), sevenDay.value_or(0));
-    if (task.is_object())
-        row.lines.push_back(joined({fieldText(task, "id") + " " + taskState, fieldText(task, "size"),
-                                    cleanText(fieldText(task, "request"), 160)},
-                                   " · "));
-    else
-        row.lines.push_back(session ? "no task" : "no session");
-    const std::string models = fieldText(bot, "models");
-    const std::string directory = shortDirectory(fieldText(task, "directory"));
-    row.lines.push_back(joined({fieldText(bot, "roles").empty() ? std::string("no role") : fieldText(bot, "roles"),
-                                fieldText(bot, "agent") + (models.empty() ? "" : " (" + models + ")"),
-                                directory.empty() ? "" : "in " + directory},
-                               " · "));
-    std::string limits = usageLine(bot);
-    if (fieldFlag(bot, "cooling_down"))
-        limits += std::format(
-            " · cooldown until {}{}", clockText(fieldNumber(bot, "cooldown_until")),
-            fieldText(bot, "cooldown_reason").empty() ? "" : " (" + fieldText(bot, "cooldown_reason") + ")");
-    row.lines.push_back(limits);
-    std::vector<std::string> notes = slotNotes(facts, id);
+    const bool asks = facts.questionCounts.contains(taskId);
+    row.state = fieldFlag(bot, "cooling_down")   ? "error"
+        : fieldFlag(task, "needs_owner") || asks ? "blocked"
+        : taskState == "review"                  ? "done"
+        : task.is_object() && session            ? "working"
+                                                 : "idle";
+    row.badge = taskId;
+    // The roles, where the task runs, and the goals that are met.
+    const std::string roles = fieldText(bot, "roles").empty() ? std::string("no role") : fieldText(bot, "roles");
     if (task.is_object()) {
-        if (fieldFlag(task, "needs_owner"))
-            notes.push_back("waits for you");
-        if (facts.reports.contains(fieldText(task, "id")))
-            notes.push_back("report sent");
-        // The last verifier run: the count of the goals that are met, or that the check failed.
-        if (const std::string verdict = fieldText(task, "verify_state"); verdict == "failed")
-            notes.push_back("check failed");
-        else if (!verdict.empty())
-            notes.push_back(
-                std::format("{}/{} goals met", fieldNumber(task, "goals_met"), fieldNumber(task, "goals_total")));
-        notes.push_back(fieldText(task, "progress"));
+        const std::int64_t goals = fieldNumber(task, "goals_total");
+        row.lines.push_back(joined(
+            {roles, placeOf(fieldText(task, "directory")),
+             goals > 0 ? std::format("{}/{} done", fieldNumber(task, "goals_met"), goals) : std::string("no plan")},
+            " · "));
+        if (const std::string progress = fieldText(task, "progress"); !progress.empty())
+            row.lines.push_back("on: " + cleanText(progress, 120));
+        if (const std::string directory = shortDirectory(fieldText(task, "directory")); !directory.empty())
+            row.lines.push_back("⎇ " + directory);
+    } else {
+        row.lines.push_back(joined({roles, session ? "no task" : "no session"}, " · "));
     }
-    row.lines.push_back(joined(notes, " · "));
+    // The context of the last session, as the status line chain wrote it.
+    if (const auto context = windowUsed(part(part(bot, "usage"), "context"))) {
+        row.meter = *context;
+        row.meterLabel = "context";
+    }
+    row.lines.push_back(usageRich(bot, facts.usageStop));
+    if (fieldFlag(bot, "cooling_down"))
+        row.lines.push_back(
+            Rich{{std::format(
+                      "cooldown until {}{}", clockText(fieldNumber(bot, "cooldown_until")),
+                      fieldText(bot, "cooldown_reason").empty() ? "" : " (" + fieldText(bot, "cooldown_reason") + ")"),
+                  "error"}});
+    // The notes: the build slots, the questions, what waits for the owner and the report.
+    if (const Json& slots = part(facts.status, "slots"); slots.is_array())
+        for (const auto& slot : slots)
+            if (fieldText(slot, "state") == "held" && fieldText(slot, "holder") == id) {
+                const std::int64_t idle = fieldNumber(slot, "idle_seconds");
+                if (idle >= 360)
+                    row.lines.push_back(Rich{{std::format("holds slot {} · ", fieldNumber(slot, "slot")), {}},
+                                             {std::format("idle {}m", idle / 60), "error"}});
+                else
+                    row.lines.push_back(std::format("holds slot {} · {}", fieldNumber(slot, "slot"),
+                                                    spanText(facts.now - fieldNumber(slot, "since"))));
+            }
+    if (const Json& waiters = part(facts.status, "waiters"); waiters.is_array())
+        for (const auto& waiter : waiters)
+            if (fieldText(waiter, "holder") == id)
+                row.lines.push_back(Rich{
+                    {"! ", "error"},
+                    {std::format("waits for a build slot · {}", spanText(facts.now - fieldNumber(waiter, "since"))),
+                     {}}});
+    // A call that the ask rules stopped: its reason, never its command.
+    bool stopped = false;
+    if (const Json& items = part(facts.status, "needs"); items.is_array())
+        for (const auto& item : items)
+            if (fieldText(item, "kind") == "ask" && fieldText(item, "bot") == id && !stopped) {
+                stopped = true;
+                const std::string reason = fieldText(item, "reason");
+                row.lines.push_back(
+                    Rich{{"▲ asks before a call · " + cleanText(reason.substr(0, reason.find(':')), 80), "blocked"}});
+            }
+    if (stopped && row.state != "error")
+        row.state = "blocked";
+    if (asks) {
+        const std::int64_t count = facts.questionCounts.at(taskId);
+        row.lines.push_back(Rich{{std::format("? {} {}", count, count == 1 ? "question" : "questions"), "blocked"}});
+    }
+    if (task.is_object()) {
+        if (fieldFlag(task, "needs_owner") && !asks)
+            row.lines.push_back(Rich{{"▲ waits for you", "blocked"}});
+        if (facts.reports.contains(taskId))
+            row.lines.push_back(Rich{{"✓ report sent", "done"}});
+        if (const std::string verdict = fieldText(task, "verify_state"); verdict == "failed")
+            row.lines.push_back(Rich{{"✕ check failed", "error"}});
+        else if (!verdict.empty())
+            row.lines.push_back(
+                Rich{{std::format("{}/{} goals met", fieldNumber(task, "goals_met"), fieldNumber(task, "goals_total")),
+                      verdict == "met" ? "done" : "blocked"}});
+    }
     if (!account.empty()) {
         row.varName = "agent_x_account";
         row.varValue = account;
+        row.paneDetails = true;
     }
     return row;
 }
 
-std::string taskTitle(const Json& task)
+/// The state of a task as a view says it: "needs you", "asks", or its state.
+std::string stateWords(const FleetFacts& facts, const Json& task)
 {
-    std::string line = joined({fieldText(task, "id") + " " + fieldText(task, "state"),
-                               fieldText(task, "bot").empty() ? std::string("no bot") : fieldText(task, "bot"),
-                               cleanText(fieldText(task, "request"), 120)},
-                              " · ");
-    if (!fieldText(task, "reason").empty())
-        line += std::format(" [{}]", fieldText(task, "reason"));
-    if (fieldFlag(task, "needs_owner"))
-        line += " [waits for you]";
-    return line;
-}
-
-Row tasksRow(const FleetFacts& facts)
-{
-    Row row;
-    const Json& counts = part(facts.status, "counts");
-    row.title =
-        std::format("tasks · {} open · {} done today", fieldNumber(counts, "open"), fieldNumber(counts, "done_today"));
-    row.state = "idle";
-    if (const Json& tasks = part(facts.status, "tasks"); tasks.is_array())
-        for (const auto& task : tasks)
-            if (fieldText(task, "state") == "open")
-                row.lines.push_back(taskTitle(task));
-    return row;
+    if (fieldFlag(task, "needs_owner") && !facts.questionCounts.contains(fieldText(task, "id")))
+        return "needs you";
+    if (facts.questionCounts.contains(fieldText(task, "id")))
+        return "asks";
+    return fieldText(task, "state");
 }
 
 /// "https://github.com/OWNER/REPO/pull/N" for a pull request of pr-wait, or empty when a part is none.
@@ -385,11 +502,6 @@ void forEachPull(const FleetFacts& facts, Each each)
             if (pr.is_object())
                 each(pr);
     }
-}
-
-std::string checksText(const Json& pr)
-{
-    return std::format("{}/{}", fieldNumber(pr, "checks_passed"), fieldNumber(pr, "checks_total"));
 }
 
 // The sources of the "Needs you" tab.
@@ -476,45 +588,39 @@ void verifierChecks(const FleetFacts& facts, std::vector<Row>& rows)
 }
 
 /// An open task that no bot can take, with the reason.
-void tasksThatStayOpen(const FleetFacts& facts, std::vector<Row>& rows)
+/// The task of the active list named @p id, or null.
+const Json& taskNamed(const FleetFacts& facts, const std::string& id)
 {
-    const Json& tasks = part(facts.status, "tasks");
-    if (!tasks.is_array())
-        return;
-    for (const auto& task : tasks) {
-        if (fieldText(task, "state") != "open" || fieldText(task, "reason").empty() || fieldFlag(task, "needs_owner"))
-            continue;
-        Row row;
-        row.title = std::format("{} stays open: {}", fieldText(task, "id"), fieldText(task, "reason"));
-        row.state = "blocked";
-        row.lines = {cleanText(fieldText(task, "request"), 200)};
-        rows.push_back(std::move(row));
-    }
+    static const Json none;
+    if (const Json& tasks = part(facts.status, "tasks"); tasks.is_array())
+        for (const auto& task : tasks)
+            if (fieldText(task, "id") == id)
+                return task;
+    return none;
 }
 
-/// A pull request of pr-wait that has its result: its checks passed, or it ended badly.
-void pullResults(const FleetFacts& facts, std::vector<Row>& rows)
+/// The entry of pr-wait for the pull request @p name ("REPO#N"), or null.
+Json pullNamed(const FleetFacts& facts, const std::string& name)
 {
+    Json found = nullptr;
     forEachPull(facts, [&](const Json& pr) {
-        const std::string result = fieldText(pr, "result");
-        if (result.empty() || result == "merged")
-            return;
-        const bool passed = result == "passed" || result == "no-checks";
-        Row row;
-        row.title = passed ? std::format("{}: checks passed {}", fieldText(pr, "pr"), checksText(pr))
-                           : std::format("{}: {}", fieldText(pr, "pr"), result);
-        row.state = passed ? "done" : "error";
-        row.lines = {std::format("pr-wait · {} checks passed", checksText(pr))};
-        if (const std::string url = pullUrl(pr); !url.empty())
-            row.actions.push_back({"Show PR", {"xdg-open", url}});
-        rows.push_back(std::move(row));
+        if (found.is_null() && fieldText(pr, "pr") == name)
+            found = pr;
     });
+    return found;
 }
 
-/// What Needs.h lists for the owner: a question of a task with one action for each of its first answers, a
-/// build slot that one run holds too long, and a call that a rule of the ask hook stopped. The row of a
-/// stopped call has the reason of the rule, never the command: Agent Fleet shows the call itself, and
-/// withholds one with a secret.
+/// "engine-libs#70 merged, 7/7 green": what pr-wait says of a pull request.
+std::string pullState(const Json& pr)
+{
+    const std::string result = fieldText(pr, "result");
+    const std::int64_t passed = fieldNumber(pr, "checks_passed");
+    const std::int64_t total = fieldNumber(pr, "checks_total");
+    const std::string checks = total > 0 && passed == total ? std::format("{}/{} green", passed, total)
+                                                            : std::format("{}/{} checks", passed, total);
+    return std::format("{} {}, {}", fieldText(pr, "pr"), result.empty() ? std::string("waits") : result, checks);
+}
+
 void ownerItems(const FleetFacts& facts, std::vector<Row>& rows)
 {
     const Json& items = part(facts.status, "needs");
@@ -524,12 +630,15 @@ void ownerItems(const FleetFacts& facts, std::vector<Row>& rows)
         const std::string kind = fieldText(item, "kind");
         const std::string bot = fieldText(item, "bot");
         const std::string task = fieldText(item, "task");
+        const std::string name = bot.empty() ? std::string("A bot") : displayName(bot);
         Row row;
         row.state = "blocked";
         if (kind == "question") {
-            row.title = joined({task, bot.empty() ? std::string("a bot asks") : bot + " asks"}, " · ");
-            row.lines.push_back(cleanText(fieldText(item, "text"), 200));
-            std::size_t answers = 0;
+            row.icon = "?";
+            row.title = Rich{{name + " asks", {}}, {" · " + joined({task, "task_ask"}, " · "), "muted"}};
+            row.lines.push_back(Rich{{cleanText(fieldText(item, "text"), 200), "strong"}});
+            std::vector<Row::Action> answers;
+            bool broken = false;
             if (const Json& actions = part(item, "actions"); actions.is_array())
                 for (const auto& action : actions) {
                     const Json& words = part(action, "argv");
@@ -538,34 +647,80 @@ void ownerItems(const FleetFacts& facts, std::vector<Row>& rows)
                         for (const auto& word : words)
                             if (word.is_string())
                                 argv.push_back(word.get<std::string>());
-                    // The command line of Needs.h starts with the name of the program: the row names this one.
                     if (!argv.empty())
                         argv[0] = facts.program;
-                    // A word with a control character is no action: a row holds none, also in a command line.
-                    // This counts for an answer and for the path of the program. A line of the row then
-                    // names the command of another answer.
                     const bool clean = std::all_of(argv.begin(), argv.end(), [](const std::string& word) {
                         return cleanText(word, 4096) == word;
                     });
                     if (argv.empty() || argv.size() != words.size() || argv.size() > 64 || !clean
                         || cleanText(fieldText(action, "label"), RowLimits::ActionTitle).empty()) {
-                        answers = RowLimits::Actions + 1;
+                        broken = true;
                         continue;
                     }
-                    ++answers;
-                    row.actions.push_back({fieldText(action, "label"), std::move(argv)});
+                    answers.push_back({fieldText(action, "label"), std::move(argv), {}});
                 }
-            // A row has 4 actions. Another answer goes through the command, or the menu of the task.
-            if (answers == 0 || answers > RowLimits::Actions)
+            // The answers that fit, then "Other…", which asks for a text: the last of the 4 actions.
+            std::vector<std::string> other;
+            if (const Json& base = part(item, "answer_argv"); base.is_array())
+                for (const auto& word : base)
+                    if (word.is_string())
+                        other.push_back(word.get<std::string>());
+            if (!other.empty())
+                other[0] = facts.program;
+            // A word that is no text would shift the argv: such a base gives no "Other…", as for the answers.
+            const bool canAsk = !other.empty() && other.size() == part(item, "answer_argv").size() && other.size() < 64
+                && std::all_of(
+                    other.begin(), other.end(),
+                    [](const std::string& word) {
+                        return cleanText(word, 4096) == word;
+                    });
+            const std::size_t room = RowLimits::Actions - (canAsk ? 1 : 0);
+            if (broken || answers.size() > room)
                 row.lines.push_back(std::format("another answer: nocti tasks answer {} --question {} TEXT", task,
                                                 fieldNumber(item, "question")));
+            for (std::size_t i = 0; i < answers.size() && i < room; ++i)
+                row.actions.push_back(std::move(answers[i]));
+            if (canAsk)
+                row.actions.push_back({"Other…", std::move(other), std::format("Answer of {}", task)});
+            row.options = true;
+            row.footer = std::format("{} asks, it does not guess.", name);
         } else if (kind == "slot") {
+            // The slot watcher keys each notice with the run that holds the slot. A notice with no such key
+            // names no run, and is in the Notices tab only.
+            const auto key = parseSlotKey(fieldText(item, "key"));
+            if (!key)
+                continue;
             row.title = fieldText(item, "text");
-            row.lines.push_back(joined({"build slot", bot}, " · "));
+            row.lines.push_back(joined({"build slot " + std::to_string(key->slot), bot.empty() ? "" : name}, " · "));
+            // Free slot while the same run holds the slot. --pid makes run-slot stop nothing when another run took
+            // the slot since this read. It also checks the lock, the unit and the pid, and refuses an exclusive run.
+            if (const Json& slots = part(facts.status, "slots"); slots.is_array() && !facts.root.empty())
+                for (const auto& slot : slots)
+                    if (fieldNumber(slot, "slot") == key->slot && fieldNumber(slot, "pid") == key->pid
+                        && fieldText(slot, "state") == "held" && !fieldFlag(slot, "exclusive"))
+                        row.actions.push_back({"Free slot",
+                                               {facts.root + "/workspace/tools/run-slot", "--free",
+                                                std::to_string(key->slot), "--pid", std::to_string(key->pid)},
+                                               {}});
         } else if (kind == "ask") {
-            row.title = joined(
-                {task, bot.empty() ? std::string("a bot asks before a call") : bot + " asks before a call"}, " · ");
-            row.lines.push_back(cleanText(fieldText(item, "reason"), 200));
+            row.title = Rich{{name + " wants to run", {}}, {task.empty() ? "" : " · " + task, "muted"}};
+            Rich review{{"Ask rule: ", "muted"}, {cleanText(fieldText(item, "reason"), 160) + ".", {}}};
+            // The state of the pull requests of the task, from pr-wait, and a button for each one that it knows.
+            const Json& owner = taskNamed(facts, task);
+            if (const Json& prs = part(owner, "prs"); prs.is_array())
+                for (const auto& pr : prs) {
+                    if (!pr.is_string())
+                        continue;
+                    const Json wait = pullNamed(facts, pr.get<std::string>());
+                    if (wait.is_null())
+                        continue;
+                    review.spans.push_back({" " + pullState(wait) + ".", "muted"});
+                    if (const std::string url = pullUrl(wait); !url.empty() && row.actions.size() < 2)
+                        row.actions.push_back({"Show PR", {"xdg-open", url}, {}});
+                }
+            row.lines.push_back(std::move(review));
+            row.footer = "Also in the terminal and on Discord. The first answer counts.";
+            row.mergeRequest = true;
         } else {
             continue;
         }
@@ -577,35 +732,96 @@ void ownerItems(const FleetFacts& facts, std::vector<Row>& rows)
     }
 }
 
-/// A notice that belongs to no task: the route has no model, the router missed messages. A notice of a task
-/// shows with its task (tasksThatStayOpen), a held slot with the items of the owner (ownerItems), and a
-/// cooldown ends by itself. A notice with a key stays until what it says is over. One with no key is
-/// never closed, so it shows for 24 hours.
-void notices(const FleetFacts& facts, std::vector<Row>& rows)
-{
-    const Json& all = part(facts.status, "notices");
-    if (!all.is_array())
-        return;
-    for (const auto& notice : all) {
-        const std::string kind = fieldText(notice, "kind");
-        if (!notice.is_object() || kind == "cooldown" || kind == "slot" || part(notice, "task").is_string()
-            || (fieldText(notice, "key").empty() && facts.now - fieldNumber(notice, "created") > 86400))
-            continue;
-        Row row;
-        row.title = fieldText(notice, "text");
-        row.state = "blocked";
-        row.lines = {joined(
-            {fieldText(notice, "kind"), fieldText(notice, "bot"), clockText(fieldNumber(notice, "created"))}, " · ")};
-        rows.push_back(std::move(row));
-    }
-}
-
-Json panelRow(const std::string& text, const std::string& state)
-{
-    return {{"text", cleanText(text, 240)}, {"state", state}};
-}
-
 constexpr std::size_t PanelRows = 32; ///< of one tab of the panel
+
+/// "11m 02s", "40s" or "1h 05m": a time of the panel, to the second below an hour.
+std::string clockSpan(std::int64_t seconds)
+{
+    seconds = std::max<std::int64_t>(0, seconds);
+    if (seconds < 60)
+        return std::format("{}s", seconds);
+    if (seconds < 3600)
+        return std::format("{}m {:02}s", seconds / 60, seconds % 60);
+    return std::format("{}h {:02}m", seconds / 3600, seconds % 3600 / 60);
+}
+
+/// A column of a tab: its title and its width in columns. Width 0 shares the room that the others leave.
+struct Column
+{
+    std::string title;
+    int width;
+};
+
+/// A cell of a row of the panel: its spans, each with a tone of the package (as the tones of Agent Fleet).
+using Cell = std::vector<Span>;
+
+Json cellJson(const Cell& cell)
+{
+    Json spans = Json::array();
+    for (const auto& span : cell)
+        if (const std::string text = cleanText(span.text, 200); !text.empty()) {
+            Json one = {{"text", text}};
+            if (tones().contains(span.tone))
+                one["tone"] = span.tone;
+            spans.push_back(std::move(one));
+        }
+    return spans;
+}
+
+/// The plain text of a row, for a shell: each cell padded to the width of its column.
+std::string cellsText(const std::vector<Cell>& cells, const std::vector<Column>& columns)
+{
+    std::string out;
+    for (std::size_t i = 0; i < cells.size() && i < columns.size(); ++i) {
+        std::string text;
+        for (const auto& span : cells[i])
+            text += span.text;
+        text = cleanText(text, 200);
+        if (i + 1 < cells.size() && columns[i].width > 0) {
+            std::size_t width = 0;
+            for (std::size_t at = 0; at < text.size(); ++width)
+                nextCharacter(text, at);
+            text += std::string(std::size_t(columns[i].width) > width ? std::size_t(columns[i].width) - width : 1, ' ');
+        } else if (i + 1 < cells.size()) {
+            text += "  ";
+        }
+        out += text;
+    }
+    return out;
+}
+
+/// A row of a tab: `text` for a shell, `state`, `cells`, and `tone` for the color of the whole row.
+Json panelRow(const std::vector<Cell>& cells, const std::vector<Column>& columns, const std::string& state,
+              const std::string& tone = {})
+{
+    Json row = {{"text", cleanText(cellsText(cells, columns), 240)}, {"state", state}, {"cells", Json::array()}};
+    for (const auto& cell : cells)
+        row["cells"].push_back(cellJson(cell));
+    if (tones().contains(tone))
+        row["tone"] = tone;
+    return row;
+}
+
+Json tabJson(const std::string& name, const std::string& count, const std::string& countTone,
+             const std::vector<Column>& columns, const std::string& hint, Json rows)
+{
+    Json heads = Json::array();
+    std::vector<Cell> titles;
+    for (const auto& column : columns) {
+        heads.push_back({{"title", column.title}, {"width", column.width}});
+        titles.push_back({{column.title, {}}});
+    }
+    Json tab = {{"label", count.empty() ? name : name + " " + count},
+                {"name", name},
+                {"count", count},
+                {"header", cellsText(titles, columns)},
+                {"columns", std::move(heads)},
+                {"hint", cleanText(hint, 120)},
+                {"rows", std::move(rows)}};
+    if (tones().contains(countTone))
+        tab["count_tone"] = countTone;
+    return tab;
+}
 
 void addPanelRow(Json& rows, Json row)
 {
@@ -613,8 +829,16 @@ void addPanelRow(Json& rows, Json row)
         rows.push_back(std::move(row));
 }
 
+/// "Aster" for the holder of a slot, "no name" for none.
+std::string holderName(const Json& entry)
+{
+    const std::string holder = fieldText(entry, "holder");
+    return holder.empty() ? std::string("no name") : displayName(cleanText(holder, 20));
+}
+
 Json slotsTab(const FleetFacts& facts)
 {
+    const std::vector<Column> columns = {{"SLOT", 6}, {"HELD BY", 10}, {"COMMAND", 0}, {"DIRECTORY", 30}, {"TIME", 9}};
     Json rows = Json::array();
     const Json& slots = part(facts.status, "slots");
     std::int64_t held = 0;
@@ -626,129 +850,206 @@ Json slotsTab(const FleetFacts& facts)
             Json row;
             if (state == "held") {
                 const std::int64_t idle = fieldNumber(slot, "idle_seconds");
-                row = panelRow(
-                    std::format(
-                        "{:<5} {:<20} {:<8} {:<10} {}", number,
-                        cleanText(fieldText(slot, "holder").empty() ? "no name" : fieldText(slot, "holder"), 20),
-                        spanText(facts.now - fieldNumber(slot, "since")),
-                        fieldFlag(slot, "exclusive") ? std::string("exclusive")
-                            : idle >= 360            ? std::format("idle {}m", idle / 60)
-                                                     : std::string("runs"),
-                        commandLine(slot, 120)),
-                    idle >= 360 ? "blocked" : "working");
+                const bool idles = idle >= 360;
+                Cell command = {{commandLine(slot, 120), {}}};
+                if (fieldFlag(slot, "exclusive"))
+                    command.push_back({" · exclusive", "muted"});
+                if (idles)
+                    command.push_back({std::format(" · idle {}m", idle / 60), "error"});
+                row = panelRow({{{std::to_string(number), {}}},
+                                {{holderName(slot), {}}},
+                                command,
+                                {{shortDirectory(fieldText(slot, "cwd")), "muted"}},
+                                {{clockSpan(facts.now - fieldNumber(slot, "since")), idles ? "error" : "muted"}}},
+                               columns, idles ? "blocked" : "working", idles ? "error" : "");
+                // run-slot --free refuses an exclusive run. The panel offers it at once for a slot that idles.
+                if (idles && !fieldFlag(slot, "exclusive"))
+                    row["button"] = "Free slot";
             } else if (state == "free") {
-                row = panelRow(std::format("{:<5} free", number), "idle");
+                row = panelRow({{{std::to_string(number), {}}}, {{"free", "muted"}}}, columns, "idle");
             } else {
-                row = panelRow(std::format("{:<5} held with no record", number), "error");
+                row = panelRow({{{std::to_string(number), {}}}, {{"held with no record", "error"}}}, columns, "error");
             }
             row["slot"] = number;
             addPanelRow(rows, std::move(row));
         }
         if (const Json& waiters = part(facts.status, "waiters"); waiters.is_array())
             for (const auto& waiter : waiters)
-                addPanelRow(
-                    rows,
-                    panelRow(std::format(
-                                 "{:<5} {:<20} {:<8} {:<10} {}", "-",
-                                 cleanText(
-                                     fieldText(waiter, "holder").empty() ? "no name" : fieldText(waiter, "holder"), 20),
-                                 spanText(facts.now - fieldNumber(waiter, "since")), "waits", commandLine(waiter, 120)),
-                             "blocked"));
+                addPanelRow(rows,
+                            panelRow({{{"waits", "muted"}},
+                                      {{holderName(waiter), {}}},
+                                      {{commandLine(waiter, 120), "muted"}},
+                                      {{shortDirectory(fieldText(waiter, "cwd")), "muted"}},
+                                      {{clockSpan(facts.now - fieldNumber(waiter, "since")), "muted"}}},
+                                     columns, "blocked"));
     } else {
-        addPanelRow(rows, panelRow("unknown: run-slot gave no answer (nocti tasks set work-root DIR)", "error"));
+        addPanelRow(rows,
+                    panelRow({{{"?", {}}},
+                              {{"unknown", "error"}},
+                              {{"run-slot gave no answer (nocti tasks set work-root DIR)", "error"}}},
+                             columns, "error"));
     }
-    return {{"label", slots.is_array() ? std::format("Slots {}/{}", held, slots.size()) : std::string("Slots ?")},
-            {"header", std::format("{:<5} {:<20} {:<8} {:<10} {}", "Slot", "Holder", "Time", "State", "Command")},
-            {"rows", std::move(rows)}};
+    return tabJson("Slots", slots.is_array() ? std::format("{}/{}", held, slots.size()) : std::string("?"),
+                   slots.is_array() && held == std::int64_t(slots.size()) && held > 0 ? "error" : "", columns,
+                   "tools/run-slot · 20G cap each · a held slot names its holder", std::move(rows));
 }
 
 Json boardTab(const FleetFacts& facts)
 {
+    const std::vector<Column> columns = {{"TASK", 7},    {"BOT", 9},      {"STATE", 13},
+                                         {"REQUEST", 0}, {"QUESTION", 0}, {"REPORT", 12}};
     Json rows = Json::array();
     std::size_t count = 0;
     if (const Json& tasks = part(facts.status, "tasks"); tasks.is_array())
         for (const auto& task : tasks) {
             const std::string id = fieldText(task, "id");
             const std::string state = fieldText(task, "state");
+            // The Board shows the tasks that a bot has. The open tasks are in the TASKS section of the sidebar.
+            if (state == "open")
+                continue;
             ++count;
-            const auto add = [&](const std::string& text, const std::string& rowState) {
-                Json row = panelRow(text, rowState);
-                row["task"] = id;
-                addPanelRow(rows, std::move(row));
-            };
-            add(std::format("{:<6} {:<8} {:<10} {}", id, state,
-                            cleanText(fieldText(task, "bot").empty() ? "no bot" : fieldText(task, "bot"), 10),
-                            cleanText(fieldText(task, "request"), 160)),
-                fieldFlag(task, "needs_owner") || (state == "open" && !fieldText(task, "reason").empty()) ? "blocked"
-                    : state == "open"                                                                     ? "idle"
-                    : state == "review"                                                                   ? "done"
-                                                                                                          : "working");
-            if (!fieldText(task, "reason").empty())
-                add(std::format("{:<6} stays open: {}", "", fieldText(task, "reason")), "blocked");
-            if (const auto question = facts.questions.find(id); question != facts.questions.end())
-                add(std::format("{:<6} asks: {}", "", cleanText(question->second, 160)), "blocked");
-            if (facts.reports.contains(id))
-                add(std::format("{:<6} report sent", ""), "done");
-            if (const std::string line = fieldText(task, "verify_line"); !line.empty())
-                add(std::format("{:<6} verifier: {}", "", cleanText(line, 160)),
-                    fieldText(task, "verify_state") == "met"          ? "done"
-                        : fieldText(task, "verify_state") == "failed" ? "error"
-                                                                      : "blocked");
+            const std::string words = stateWords(facts, task);
+            Span stateSpan{"● " + words, "working"};
+            if (words == "needs you")
+                stateSpan = {"▲ needs you", "blocked"};
+            else if (words == "asks")
+                stateSpan = {"? asks", "blocked"};
+            else if (words == "review")
+                stateSpan = {"✓ review", "done"};
+            const auto question = facts.questions.find(id);
+            Span questionSpan{"none", "muted"};
+            if (question != facts.questions.end())
+                questionSpan = {cleanText(question->second, 160), "blocked"};
+            // The report, then the last verifier run: "report sent · 2/2 goals met · nocti did the work".
+            Cell reportCell = {facts.reports.contains(id) ? Span{"report sent", "done"} : Span{"none yet", "muted"}};
+            if (const std::string verdict = fieldText(task, "verify_state"); !verdict.empty())
+                reportCell.push_back({" · " + cleanText(fieldText(task, "verify_line"), 120),
+                                      verdict == "met"          ? "done"
+                                          : verdict == "failed" ? "error"
+                                                                : "blocked"});
+            std::vector<Cell> cells = {{{id, {}}},     {{displayName(cleanText(fieldText(task, "bot"), 10)), {}}},
+                                       {stateSpan},    {{cleanText(fieldText(task, "request"), 160), {}}},
+                                       {questionSpan}, reportCell};
+            Json row = panelRow(cells, columns,
+                                fieldText(task, "verify_state") == "failed"   ? "error"
+                                    : words == "needs you" || words == "asks" ? "blocked"
+                                    : words == "review"                       ? "done"
+                                                                              : "working");
+            row["task"] = id;
+            addPanelRow(rows, std::move(row));
         }
-    return {{"label", std::format("Board {}", count)},
-            {"header", std::format("{:<6} {:<8} {:<10} {}", "Task", "State", "Bot", "Request")},
-            {"rows", std::move(rows)}};
+    return tabJson("Board", std::to_string(count), "accent", columns,
+                   "each active task: its request, question and report", std::move(rows));
 }
 
 Json pullsTab(const FleetFacts& facts)
 {
+    const std::vector<Column> columns = {{"PR", 20},     {"BOT", 9},   {"TASK", 7},
+                                         {"CHECKS", 13}, {"STATE", 0}, {"TIME", 9}};
     Json rows = Json::array();
     std::size_t count = 0;
-    const bool known = part(facts.status, "pr_waits").is_array();
-    forEachPull(facts, [&](const Json& pr) {
-        ++count;
-        const std::string result = fieldText(pr, "result");
-        const bool bad = !result.empty() && result != "merged" && result != "passed" && result != "no-checks";
-        Json row = panelRow(std::format("{:<28} {:<12} {:<7} {}", cleanText(fieldText(pr, "pr"), 28),
-                                        result.empty() ? "waiting" : cleanText(result, 12), checksText(pr),
-                                        fieldFlag(pr, "waits_for_merge") ? "merges when green" : ""),
-                            bad ? "error"
-                                : result.empty() ? "working"
-                                                 : "done");
-        if (const std::string url = pullUrl(pr); !url.empty())
-            row["url"] = url;
-        addPanelRow(rows, std::move(row));
-    });
+    const Json& runs = part(facts.status, "pr_waits");
+    const bool known = runs.is_array();
+    if (known)
+        for (const auto& run : runs) {
+            const Json& prs = part(run, "prs");
+            if (!prs.is_array())
+                continue;
+            const Json& since = part(run, "since");
+            const std::int64_t started = since.is_number() ? std::int64_t(since.get<double>()) : 0;
+            for (const auto& pr : prs) {
+                if (!pr.is_object())
+                    continue;
+                ++count;
+                const std::string name = fieldText(pr, "pr");
+                // The task and the bot of the pull request, from the pull requests of the active tasks.
+                std::string task;
+                std::string bot;
+                if (const Json& tasks = part(facts.status, "tasks"); tasks.is_array())
+                    for (const auto& entry : tasks)
+                        if (const Json& its = part(entry, "prs"); its.is_array() && task.empty())
+                            for (const auto& one : its)
+                                if (one.is_string() && one.get<std::string>() == name) {
+                                    task = fieldText(entry, "id");
+                                    bot = fieldText(entry, "bot");
+                                }
+                const std::string result = fieldText(pr, "result");
+                const std::int64_t passed = fieldNumber(pr, "checks_passed");
+                const std::int64_t total = fieldNumber(pr, "checks_total");
+                const bool bad = !result.empty() && result != "merged" && result != "passed" && result != "no-checks";
+                Span state{"● checks run", "working"};
+                if (result == "merged")
+                    state = {"✓ merged", "done"};
+                else if (!result.empty() && !bad)
+                    state = {"✓ " + cleanText(result, 12), "done"};
+                else if (bad)
+                    state = {"✕ " + cleanText(result, 12), "error"};
+                std::vector<Cell> cells = {
+                    {{cleanText(name, 28), "accent"}},
+                    {{bot.empty() ? std::string("-") : displayName(bot), {}}},
+                    {{task.empty() ? std::string("-") : task, {}}},
+                    {{std::format("{}/{} passed", passed, total), total > 0 && passed == total ? "done" : ""}},
+                    {state},
+                    {{started > 0 ? clockSpan(facts.now - started) : std::string("-"), "muted"}}};
+                Json row = panelRow(cells, columns, bad ? "error" : result.empty() ? "working" : "done");
+                if (const std::string url = pullUrl(pr); !url.empty()) {
+                    row["url"] = url;
+                    row["button"] = "Show PR";
+                }
+                addPanelRow(rows, std::move(row));
+            }
+        }
     if (!known)
-        addPanelRow(rows, panelRow("unknown: pr-wait gave no answer (nocti tasks set work-root DIR)", "error"));
-    return {{"label", known ? std::format("PR waits {}", count) : std::string("PR waits ?")},
-            {"header", std::format("{:<28} {:<12} {:<7} {}", "Pull request", "Result", "Checks", "")},
-            {"rows", std::move(rows)}};
+        addPanelRow(
+            rows,
+            panelRow({{{"unknown", "error"}}, {{"pr-wait gave no answer (nocti tasks set work-root DIR)", "error"}}},
+                     columns, "error"));
+    return tabJson("PR waits", known ? std::to_string(count) : std::string("?"), "", columns,
+                   "tools/pr-wait state files · a file with no lock is ignored", std::move(rows));
+}
+
+/// The word and the tone of the kind of a notice in the Notices tab.
+std::pair<std::string, std::string> noticeKind(const Json& notice)
+{
+    const std::string kind = fieldText(notice, "kind");
+    if (kind == "slot")
+        return fieldText(notice, "text").find("idle") != std::string::npos
+            ? std::pair{std::string("idle slot"), std::string("error")}
+            : std::pair{std::string("slot"), std::string("blocked")};
+    if (kind == "route")
+        return {"routing", "violet"};
+    if (kind == "check")
+        return {"failed check", "error"};
+    if (kind == "cooldown")
+        return {"cooldown", "muted"};
+    if (kind == "usage")
+        return {"usage", "blocked"};
+    return {cleanText(kind, 14), {}};
 }
 
 Json noticesTab(const FleetFacts& facts)
 {
+    const std::vector<Column> columns = {{"TIME", 8}, {"KIND", 15}, {"NOTICE", 0}};
     Json rows = Json::array();
     if (const Json& all = part(facts.status, "notices"); all.is_array())
         for (const auto& notice : all) {
             if (!notice.is_object())
                 continue;
-            Json row =
-                panelRow(std::format("{:<6} {:<9} {:<10} {}", clockText(fieldNumber(notice, "created")),
-                                     cleanText(fieldText(notice, "kind"), 9), cleanText(fieldText(notice, "bot"), 10),
-                                     cleanText(fieldText(notice, "text"), 180)),
-                         fieldText(notice, "kind") == "cooldown" ? "idle" : "blocked");
+            // A notice of the last 30 minutes has its colors. An older one is gray.
+            const bool recent = facts.now - fieldNumber(notice, "created") < 1800;
+            const auto [word, tone] = noticeKind(notice);
+            Json row = panelRow({{{clockText(fieldNumber(notice, "created")), "muted"}},
+                                 {{word, recent ? tone : "muted"}},
+                                 {{cleanText(fieldText(notice, "text"), 180), recent ? "" : "muted"}}},
+                                columns, fieldText(notice, "kind") == "cooldown" ? "idle" : "blocked");
             if (part(notice, "task").is_string())
                 row["task"] = part(notice, "task");
             addPanelRow(rows, std::move(row));
         }
     const std::size_t count = rows.size();
-    return {{"label", std::format("Notices {}", count)},
-            {"header", std::format("{:<6} {:<9} {:<10} {}", "Time", "Kind", "Bot", "Notice")},
-            {"rows", std::move(rows)}};
+    return tabJson("Notices", std::to_string(count), "", columns, "a new item never takes the focus", std::move(rows));
 }
 
-/// "tavi → nocti · small request · by model 0.93": who gave the task to whom, and what decided its route.
 std::string requestLine(const Json& task)
 {
     const std::string bot = fieldText(task, "bot");
@@ -761,7 +1062,7 @@ std::string requestLine(const Json& task)
         if (const Json& probability = part(task, "route_probability"); probability.is_number())
             line += std::format(" {:.2f}", probability.get<double>());
     }
-    return line;
+    return line + " · " + fieldText(task, "id");
 }
 
 /// The directories of the folders in @p directory, by name.
@@ -809,7 +1110,7 @@ std::string cleanText(const std::string& text, std::size_t bytes)
     return out;
 }
 
-Json rowsJson(const std::vector<Row>& rows)
+Json rowsJson(const std::vector<Row>& rows, const RowsHead& head)
 {
     std::vector<Json> made;
     made.reserve(rows.size());
@@ -821,7 +1122,12 @@ Json rowsJson(const std::vector<Row>& rows)
             list.push_back(made[i]);
         if (keep < made.size())
             list.push_back({{"title", std::format("and {} more", made.size() - keep)}, {"state", "idle"}});
-        return Json{{"rows", std::move(list)}};
+        Json out = {{"rows", std::move(list)}};
+        if (const std::string subtitle = cleanText(head.subtitle, RowLimits::Subtitle); !subtitle.empty())
+            out["subtitle"] = subtitle;
+        if (tones().contains(head.tone))
+            out["tone"] = head.tone;
+        return out;
     };
     std::size_t keep = made.size() > RowLimits::Rows ? RowLimits::Rows - 1 : made.size();
     for (;; --keep) {
@@ -832,9 +1138,17 @@ Json rowsJson(const std::vector<Row>& rows)
     }
 }
 
-std::string rowsText(const std::vector<Row>& rows)
+std::string rowsText(const std::vector<Row>& rows, const RowsHead& head)
 {
-    return dumped(rowsJson(rows)) + "\n";
+    return dumped(rowsJson(rows, head)) + "\n";
+}
+
+std::string Rich::plain() const
+{
+    std::string out;
+    for (const auto& span : spans)
+        out += span.text;
+    return out;
 }
 
 FleetFacts gatherFleet(TaskList& tasks, const StatusSources& sources)
@@ -858,29 +1172,74 @@ FleetFacts gatherFleet(TaskList& tasks, const StatusSources& sources)
             facts.reports[task.name()] = true;
         for (const auto& question : tasks.questions(task.id))
             if (!question.answer) {
-                facts.questions[task.name()] = question.question;
-                break;
+                if (!facts.questions.contains(task.name()))
+                    facts.questions[task.name()] = question.question;
+                ++facts.questionCounts[task.name()];
             }
     }
     for (const auto& setting : listSettings())
         facts.settings[setting.key] = tasks.setting(setting.key);
+    facts.usageStop = tasks.usageStop();
     return facts;
+}
+
+std::vector<Row> leadRows(const FleetFacts& facts)
+{
+    std::vector<Row> rows;
+    if (const Json& bots = part(facts.status, "bots"); bots.is_array())
+        for (const auto& bot : bots)
+            if (isRouter(bot))
+                rows.push_back(routerCard(facts, bot));
+    return rows;
 }
 
 std::vector<Row> botRows(const FleetFacts& facts)
 {
     std::vector<Row> rows;
-    const Json& bots = part(facts.status, "bots");
-    if (bots.is_array()) {
-        for (const auto& bot : bots)
-            if (isRouter(bot))
-                rows.push_back(routerCard(facts, bot));
+    if (const Json& bots = part(facts.status, "bots"); bots.is_array())
         for (const auto& bot : bots)
             if (!isRouter(bot))
                 rows.push_back(botCard(facts, bot));
-    }
-    rows.push_back(tasksRow(facts));
     return rows;
+}
+
+RowsHead botsHead(const FleetFacts& facts)
+{
+    std::size_t count = 0;
+    if (const Json& bots = part(facts.status, "bots"); bots.is_array())
+        for (const auto& bot : bots)
+            count += !isRouter(bot);
+    return {std::format("{} · no new task at {}%", count, facts.usageStop), "muted"};
+}
+
+std::vector<Row> openTaskRows(const FleetFacts& facts)
+{
+    std::vector<Row> rows;
+    if (const Json& tasks = part(facts.status, "tasks"); tasks.is_array())
+        for (const auto& task : tasks) {
+            if (fieldText(task, "state") != "open")
+                continue;
+            Row row;
+            row.state = "idle";
+            row.title = Rich{{joined({fieldText(task, "id"), fieldText(task, "size")}, " "), {}}};
+            if (const std::string reason = fieldText(task, "reason"); !reason.empty()) {
+                row.title.spans.push_back({" · ", "muted"});
+                row.title.spans.push_back({reason, "error"});
+            } else if (const std::string bot = fieldText(task, "bot"); !bot.empty()) {
+                row.title.spans.push_back({" · waits for " + displayName(bot), "muted"});
+            } else {
+                row.title.spans.push_back({" · " + cleanText(fieldText(task, "request"), 80), "muted"});
+            }
+            rows.push_back(std::move(row));
+        }
+    return rows;
+}
+
+RowsHead openTasksHead(const FleetFacts& facts)
+{
+    const Json& counts = part(facts.status, "counts");
+    return {std::format("{} open · {} done today", fieldNumber(counts, "open"), fieldNumber(counts, "done_today")),
+            "muted"};
 }
 
 std::vector<Row> topbarRows(const FleetFacts& facts)
@@ -893,12 +1252,14 @@ std::vector<Row> topbarRows(const FleetFacts& facts)
             held += fieldText(slot, "state") != "free";
         const Json& waiters = part(facts.status, "waiters");
         const std::size_t waits = waiters.is_array() ? waiters.size() : 0;
-        slotsRow.title = std::format("slots {}/{} held", held, slots.size());
+        const bool full = !slots.empty() && held == std::int64_t(slots.size());
+        slotsRow.title =
+            Rich{{"slots ", "muted"}, {std::format("{}/{} held", held, slots.size()), full ? "error" : "muted"}};
         if (waits > 0)
-            slotsRow.title += std::format(" · {} {}", waits, waits == 1 ? "waits" : "wait");
+            slotsRow.title.spans.push_back({std::format(" · {} {}", waits, waits == 1 ? "waits" : "wait"), "muted"});
         slotsRow.state = waits > 0 ? "blocked" : held > 0 ? "working" : "idle";
     } else {
-        slotsRow.title = "slots unknown";
+        slotsRow.title = Rich{{"slots unknown", "error"}};
         slotsRow.state = "error";
     }
     rows.push_back(std::move(slotsRow));
@@ -924,7 +1285,7 @@ std::vector<Row> topbarRows(const FleetFacts& facts)
         }
     if (oldest > 0) {
         Row age;
-        age.title = std::format("bots up {}", spanText(facts.now - oldest));
+        age.title = Rich{{"● ", "done"}, {std::format("bot sessions up {}", spanText(facts.now - oldest)), "muted"}};
         age.state = "idle";
         rows.push_back(std::move(age));
     }
@@ -933,9 +1294,13 @@ std::vector<Row> topbarRows(const FleetFacts& facts)
 
 const std::vector<RowSource>& needsSources()
 {
-    static const std::vector<RowSource> sources = {tasksThatWait,     ownerItems,  verifierChecks,
-                                                   tasksThatStayOpen, pullResults, notices};
+    static const std::vector<RowSource> sources = {tasksThatWait, ownerItems, verifierChecks};
     return sources;
+}
+
+RowsHead needsHead()
+{
+    return {"work goes on", {}};
 }
 
 std::vector<Row> needsRows(const FleetFacts& facts)
@@ -958,7 +1323,8 @@ Json panelJson(const FleetFacts& facts)
         for (const auto& task : tasks)
             if (fieldText(task, "state") != "open" && !fieldText(task, "bot").empty() && out["requests"].size() < 32)
                 out["requests"][fieldText(task, "id")] = {{"line", cleanText(requestLine(task), 160)},
-                                                          {"text", cleanText(fieldText(task, "request"), 400)}};
+                                                          {"text", cleanText(fieldText(task, "request"), 400)},
+                                                          {"state", stateWords(facts, task)}};
     out["slots"] = Json::array();
     if (const Json& slots = part(facts.status, "slots"); slots.is_array())
         for (const auto& slot : slots) {
@@ -968,9 +1334,13 @@ Json panelJson(const FleetFacts& facts)
             out["slots"].push_back({{"slot", fieldNumber(slot, "slot")},
                                     {"state", cleanText(state, 16)},
                                     {"holder", cleanText(fieldText(slot, "holder"), 40)},
+                                    {"pid", fieldNumber(slot, "pid")},
+                                    {"idle_minutes", state == "held" ? fieldNumber(slot, "idle_seconds") / 60 : 0},
                                     // run-slot --free refuses an exclusive run, and stops nothing without a record.
                                     {"free", state == "held" && !fieldFlag(slot, "exclusive")}});
         }
+    const Json& waiters = part(facts.status, "waiters");
+    out["waiting"] = waiters.is_array() ? waiters.size() : 0;
     out["settings"] = Json::object();
     for (const auto& setting : listSettings())
         if (setting.values.starts_with("on or off"))
@@ -982,37 +1352,61 @@ Json panelJson(const FleetFacts& facts)
     return out;
 }
 
-Json taskListJson(const std::vector<Task>& tasks, const std::vector<BotRow>& bots, const std::vector<Question>& open)
+Json taskListJson(const std::vector<Task>& tasks, const std::vector<BotRow>& bots, const std::vector<Question>& open,
+                  const std::map<std::int64_t, std::pair<int, int>>& goals)
 {
     Json out = {{"tasks", Json::array()}, {"bots", Json::array()}};
     // A select dialog of Afterglow takes 500 rows: the newest tasks stay, in the order of the list.
     constexpr std::size_t Most = 500;
     for (std::size_t i = tasks.size() > Most ? tasks.size() - Most : 0; i < tasks.size(); ++i) {
         const Task& task = tasks[i];
-        const Json row = toJson(task);
         Json prs = Json::array();
         for (const auto& pr : task.prs)
             if (prs.size() < 8)
                 prs.push_back(cleanText(pr, 100));
+        const Question* question = nullptr;
+        for (const auto& one : open)
+            if (one.task == task.id) {
+                question = &one;
+                break;
+            }
+        // "T-42 needs you · Phee · small · cherry-pick the tray fix to v0.2 · engine-libs#70 · 3/4"
+        const std::string state = task.needsOwner && !question ? "needs you" : question ? "asks" : task.state;
+        std::vector<std::string> parts = {task.name() + " " + state,
+                                          task.bot.empty() ? std::string("no bot") : displayName(task.bot), task.size,
+                                          cleanText(task.request, 120), task.reason};
+        if (!task.prs.empty())
+            parts.push_back(task.prs.front());
+        if (const auto counted = goals.find(task.id); counted != goals.end() && counted->second.second > 0)
+            parts.push_back(std::format("{}/{}", counted->second.first, counted->second.second));
         Json entry = {{"id", task.name()},
-                      {"title", cleanText(taskTitle(row), 300)},
+                      {"title", cleanText(joined(parts, " · "), 300)},
+                      {"tone",
+                       question || task.needsOwner                        ? "blocked"
+                           : !task.reason.empty() && task.state == "open" ? "error"
+                           : task.state == "open"                         ? "muted"
+                           : task.state == "failed"                       ? "error"
+                           : task.state == "done"                         ? "done"
+                                                                          : ""},
                       {"state", task.state},
                       {"active", task.active()},
                       {"bot", cleanText(task.bot, 64)},
                       // A path is not cut: one that is too long for a view is left out.
                       {"directory", task.directory.size() <= 1024 ? task.directory : std::string()},
                       {"prs", std::move(prs)},
+                      {"size", task.size},
                       {"question", nullptr}};
-        for (const auto& question : open)
-            if (question.task == task.id) {
-                entry["question"] = {{"number", question.id}, {"text", cleanText(question.question, 200)}};
-                break;
-            }
+        if (entry["tone"] == "")
+            entry.erase("tone");
+        if (question)
+            entry["question"] = {{"number", question->id}, {"text", cleanText(question->question, 200)}};
         out["tasks"].push_back(std::move(entry));
     }
     for (const auto& bot : bots)
         if (bot.agent != "router")
             out["bots"].push_back(bot.bot);
+        else if (!out.contains("router"))
+            out["router"] = bot.bot;
     return out;
 }
 
@@ -1024,26 +1418,50 @@ Json spawnJson(const FleetFacts& facts)
             if (isRouter(bot))
                 continue;
             const bool locked = fieldFlag(bot, "session");
+            // "Phee · claude-2 · free · 5h 41% 1m ago · 7d 88% 1m ago"
+            const bool cooling = fieldFlag(bot, "cooling_down");
             std::string title =
-                joined({fieldText(bot, "bot"), fieldText(bot, "agent"),
-                        fieldText(bot, "account").empty() ? std::string("no account") : fieldText(bot, "account"),
-                        usageLine(bot),
-                        fieldFlag(bot, "cooling_down")
-                            ? std::format("cooldown until {}", clockText(fieldNumber(bot, "cooldown_until")))
-                            : std::string(),
-                        locked ? "lock held: a session runs" : "free"},
+                joined({displayName(fieldText(bot, "bot")),
+                        fieldText(bot, "account").empty() ? fieldText(bot, "agent") : fieldText(bot, "account"),
+                        locked ? "lock held" : "free", usageRich(bot, facts.usageStop).plain(),
+                        cooling ? std::format("cooldown until {}", clockText(fieldNumber(bot, "cooldown_until")))
+                                : std::string()},
                        " · ");
-            out["bots"].push_back({{"id", fieldText(bot, "bot")},
-                                   {"agent", fieldText(bot, "agent")},
-                                   {"locked", locked},
-                                   {"title", cleanText(title, 300)}});
+            // A bot at the usage stop is red, one at 80% or more yellow, one whose lock is held gray.
+            const Json& usage = part(bot, "usage");
+            const int used = std::max(windowUsed(part(usage, "five_hour")).value_or(0),
+                                      windowUsed(part(usage, "seven_day")).value_or(0));
+            const std::string tone = cooling || used >= facts.usageStop ? "error"
+                : locked                                                ? "muted"
+                : used >= 80                                            ? "blocked"
+                                                                        : "";
+            Json entry = {{"id", fieldText(bot, "bot")},
+                          {"name", displayName(fieldText(bot, "bot"))},
+                          {"agent", fieldText(bot, "agent")},
+                          {"locked", locked},
+                          {"title", cleanText(title, 300)}};
+            if (!tone.empty())
+                entry["tone"] = tone;
+            out["bots"].push_back(std::move(entry));
         }
     if (const Json& tasks = part(facts.status, "tasks"); tasks.is_array())
         for (const auto& task : tasks)
             if (fieldText(task, "state") == "open" && out["tasks"].size() < 200)
-                out["tasks"].push_back({{"id", fieldText(task, "id")},
-                                        {"bot", fieldText(task, "bot")},
-                                        {"title", cleanText(taskTitle(task), 300)}});
+                // "T-43 small · the Arch CI job fails on a warning"
+                out["tasks"].push_back(
+                    {{"id", fieldText(task, "id")},
+                     {"bot", fieldText(task, "bot")},
+                     {"title",
+                      cleanText(joined({joined({fieldText(task, "id"), fieldText(task, "size")}, " "),
+                                        cleanText(fieldText(task, "request"), 160), fieldText(task, "reason")},
+                                       " · "),
+                                300)}});
+    out["router"] = nullptr;
+    if (const Json& bots = part(facts.status, "bots"); bots.is_array())
+        for (const auto& bot : bots)
+            if (isRouter(bot) && out["router"].is_null())
+                out["router"] = displayName(fieldText(bot, "bot"));
+    out["usage_stop"] = facts.usageStop;
     out["root"] = facts.root;
     out["workspace"] = nullptr;
     out["change"] = nullptr;

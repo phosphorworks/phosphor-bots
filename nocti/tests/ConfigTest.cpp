@@ -90,6 +90,10 @@ TEST(NoctiConfig, TheBotsOfARouter)
     // A model of Ollama can have a namespace.
     EXPECT_EQ(with("NOCTI_ROUTE_MODEL", "hf.co/someone/route:Q4_K_M").routeModel, "hf.co/someone/route:Q4_K_M");
     EXPECT_THROW(with("NOCTI_ROUTE_MODEL", "a model"), std::runtime_error);
+    EXPECT_EQ(with("NOCTI_ROUTE_SCORE", "0.93").routeScore, "0.93");
+    EXPECT_EQ(with("NOCTI_ROUTE_SCORE", "36/38 93%").routeScore, "36/38 93%");
+    for (const char* wrong : {"best", "0.9;rm", "12345678901234567"})
+        EXPECT_THROW(with("NOCTI_ROUTE_SCORE", wrong), std::runtime_error) << wrong;
     EXPECT_EQ(with("NOCTI_ROUTE_URL", "http://127.0.0.1:8097").routeUrl, "http://127.0.0.1:8097");
     EXPECT_EQ(with("NOCTI_ROUTE_URL", "http://localhost:11434/").routeUrl, "http://localhost:11434");
     EXPECT_EQ(with("NOCTI_ROUTE_URL", "http://[::1]:11434").routeUrl, "http://[::1]:11434");

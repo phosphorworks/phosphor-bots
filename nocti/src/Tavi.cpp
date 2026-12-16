@@ -121,6 +121,7 @@ void Tavi::writeState()
                         {{"format", StateFormat},
                          {"bot", m_config.bot},
                          {"model", m_config.routeModel},
+                         {"score", m_config.routeScore},
                          {"since", m_since},
                          {"updated", now()},
                          {"messages", m_messages},

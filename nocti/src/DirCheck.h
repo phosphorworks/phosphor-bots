@@ -4,6 +4,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 namespace Nocti {
 
@@ -14,6 +15,9 @@ struct DirVerdict
     std::string reason; ///< why not, in a few words ("no .claude setup"); empty when ok
     std::string kind; ///< worktree (of a change set) or workspace, when ok
     std::string checkout; ///< the top of the checkout that holds the directory
+    /// The checks that passed, in order, for a view: "inside the phosphor-works folder", "a change-set
+    /// worktree" or "the workspace checkout", ".claude/settings.json exists" or ".agents/ exists".
+    std::vector<std::string> passed;
 };
 
 /// The folder that holds the repositories: @p root when it is given, else the nearest folder above @p from
