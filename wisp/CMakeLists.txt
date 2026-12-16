@@ -27,5 +27,6 @@ if(BUILD_TESTING)
         tests/StateTest.cpp
     )
     target_link_libraries(wisp_tests PRIVATE wisp_core GTest::gtest_main)
+    bots_test_sandbox(wisp_tests)
     gtest_discover_tests(wisp_tests)
 endif()

@@ -17,6 +17,21 @@ namespace Nocti {
 /// The command line is an argument list: no shell reads it.
 std::optional<std::string> runCommand(const std::vector<std::string>& argv, int seconds = 5);
 
+/// For the tests of runCommand itself: while it lives, the programs @p programs (as the first argument names
+/// them) start under the test marker BOTS_TEST (TestGuard.h). Without this, only a stub of the test run
+/// starts there.
+class AllowCommandsUnderTest
+{
+public:
+    explicit AllowCommandsUnderTest(std::vector<std::string> programs);
+    ~AllowCommandsUnderTest();
+    AllowCommandsUnderTest(const AllowCommandsUnderTest&) = delete;
+    AllowCommandsUnderTest& operator=(const AllowCommandsUnderTest&) = delete;
+
+private:
+    std::vector<std::string> m_programs;
+};
+
 /// How the bot starts the commands of other programs. The tests give their own, so no test starts a program
 /// of the user (aglow, afterglow, the tools of the workspace).
 using CommandRunner = std::function<std::optional<std::string>(const std::vector<std::string>& argv)>;

@@ -5,6 +5,7 @@
 
 #include "Discord.h"
 #include "Log.h"
+#include "TestGuard.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -140,6 +141,8 @@ void Gateway::run()
 
 bool Gateway::connection(const std::string& url)
 {
+    if (!urlAllowedUnderTest(url))
+        refuseUnderTest("the gateway connection");
     CurlHandle handle;
     CURL* curl = handle.curl;
     if (!curl)

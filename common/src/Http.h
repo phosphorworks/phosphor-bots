@@ -54,6 +54,10 @@ private:
     std::chrono::seconds m_timeout;
 };
 
+/// Whether @p url is plain HTTP to this computer: `http://127.0.0.1`, `http://localhost` or `http://[::1]`, then
+/// a port, a path or the end, with no user part. Only such a URL may use plain HTTP.
+bool loopbackUrl(const std::string& url);
+
 /// A transport as an HttpTransport, owning its CurlTransport.
 HttpTransport makeCurlTransport(std::chrono::seconds timeout = std::chrono::seconds(20));
 

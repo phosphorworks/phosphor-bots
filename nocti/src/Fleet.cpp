@@ -3,12 +3,17 @@
 
 #include "Fleet.h"
 
+#include "TestGuard.h"
+
 #include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
+#include <cstdlib>
 #include <memory>
 #include <mutex>
+#include <set>
+#include <string_view>
 #include <thread>
 
 #include <fcntl.h>
@@ -18,10 +23,59 @@
 
 namespace Nocti {
 
+namespace {
+
+std::set<std::string>& allowedForTests()
+{
+    static std::set<std::string> programs;
+    return programs;
+}
+
+/// The file that execvp would start for @p program: the name itself with a slash in it, else the first
+/// file of PATH with that name that the user may run. Empty when there is none.
+std::string programPath(const std::string& program)
+{
+    if (program.find('/') != std::string::npos)
+        return program;
+    const char* path = std::getenv("PATH");
+    std::string_view rest = path ? path : "";
+    while (!rest.empty()) {
+        const auto colon = rest.find(':');
+        const std::string folder(rest.substr(0, colon));
+        rest = colon == std::string_view::npos ? std::string_view() : rest.substr(colon + 1);
+        const std::string file = (folder.empty() ? std::string(".") : folder) + "/" + program;
+        if (::access(file.c_str(), X_OK) == 0)
+            return file;
+    }
+    return {};
+}
+
+} // namespace
+
+AllowCommandsUnderTest::AllowCommandsUnderTest(std::vector<std::string> programs)
+    : m_programs(std::move(programs))
+{
+    allowedForTests().insert(m_programs.begin(), m_programs.end());
+}
+
+AllowCommandsUnderTest::~AllowCommandsUnderTest()
+{
+    for (const auto& program : m_programs)
+        allowedForTests().erase(program);
+}
+
 std::optional<std::string> runCommand(const std::vector<std::string>& argv, int seconds)
 {
     if (argv.empty())
         return std::nullopt;
+    if (Bots::underTest()) {
+        // A test gives its own runner. Only the stubs of the test run may start here.
+        const std::string program = programPath(argv[0]);
+        const std::string problem = Bots::sandboxProblem();
+        if (!problem.empty() || (!Bots::programAllowedUnderTest(program) && !allowedForTests().contains(argv[0])))
+            Bots::refuseUnderTest("the command " + argv[0] + (argv.size() > 1 ? " " + argv[1] : std::string())
+                                  + (problem.empty() ? std::string() : " (" + problem + ")"));
+    }
     int out[2];
     if (::pipe2(out, O_CLOEXEC) != 0)
         return std::nullopt;
@@ -39,6 +93,10 @@ std::optional<std::string> runCommand(const std::vector<std::string>& argv, int 
         // Only async-signal-safe calls from here: the bot has other threads.
         // A process group of its own, so that a stop reaches what the command started too.
         ::setpgid(0, 0);
+        // A daemon blocks its end signals in every thread. The command gets them again.
+        sigset_t none;
+        sigemptyset(&none);
+        sigprocmask(SIG_SETMASK, &none, nullptr);
         const int null = ::open("/dev/null", O_RDWR);
         if (null >= 0) {
             ::dup2(null, STDIN_FILENO);

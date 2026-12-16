@@ -26,6 +26,16 @@ find_package(SQLite3 3.24 REQUIRED)
 if(BUILD_TESTING)
     find_package(GTest REQUIRED)
     include(GoogleTest)
+
+    # Every test binary runs in the sandbox of common/tests/TestSandbox.cpp, so that no test reaches a
+    # program, a bot, an account or a file of the user.
+    function(bots_test_sandbox target)
+        target_sources(${target} PRIVATE ${PROJECT_SOURCE_DIR}/common/tests/TestSandbox.cpp)
+        target_include_directories(${target} PRIVATE ${PROJECT_SOURCE_DIR}/common/tests)
+        target_compile_definitions(${target} PRIVATE
+            BOTS_SANDBOX_SCRIPT="${PROJECT_SOURCE_DIR}/common/tests/sandbox.sh"
+            BOTS_TEST_BINARY="$<TARGET_FILE:${target}>")
+    endfunction()
 endif()
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
