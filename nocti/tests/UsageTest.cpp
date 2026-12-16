@@ -1,0 +1,154 @@
+// SPDX-FileCopyrightText: 2026 Phosphor Works Team
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "Usage.h"
+
+#include "TestDir.h"
+
+#include <gtest/gtest.h>
+
+using namespace Nocti;
+using Json = nlohmann::json;
+
+namespace {
+
+/// Claude Code's status line input, as its documentation gives it.
+const Json StatusLine = Json::parse(R"({
+    "model": {"display_name": "Opus"},
+    "context_window": {"used_percentage": 41.5},
+    "rate_limits": {
+        "five_hour": {"used_percentage": 62, "resets_at": 20000},
+        "seven_day": {"used_percentage": 31.4, "resets_at": 500000}
+    }
+})");
+
+} // namespace
+
+TEST(Usage, TheStatusLineGivesBothWindowsAndTheContext)
+{
+    const Usage usage = withStatusLine({}, StatusLine, 10000);
+    ASSERT_TRUE(usage.fiveHour && usage.sevenDay && usage.context);
+    EXPECT_DOUBLE_EQ(usage.fiveHour->used, 62);
+    EXPECT_EQ(usage.fiveHour->resetsAt, 20000);
+    EXPECT_EQ(usage.fiveHour->at, 10000);
+    EXPECT_DOUBLE_EQ(usage.sevenDay->used, 31.4);
+    EXPECT_DOUBLE_EQ(usage.context->used, 41.5);
+}
+
+TEST(Usage, AMissingWindowKeepsItsLastReading)
+{
+    Usage usage = withStatusLine({}, StatusLine, 10000);
+    Json later = StatusLine;
+    later["rate_limits"].erase("seven_day");
+    later["rate_limits"]["five_hour"]["used_percentage"] = 70;
+    usage = withStatusLine(usage, later, 10500);
+    EXPECT_DOUBLE_EQ(usage.fiveHour->used, 70);
+    EXPECT_EQ(usage.fiveHour->at, 10500);
+    EXPECT_DOUBLE_EQ(usage.sevenDay->used, 31.4);
+    EXPECT_EQ(usage.sevenDay->at, 10000); // its age shows
+    // No rate_limits at all (before the first answer, or no subscription): nothing changes.
+    usage = withStatusLine(usage, Json{{"model", "x"}}, 11000);
+    EXPECT_EQ(usage.fiveHour->at, 10500);
+    EXPECT_FALSE(withStatusLine({}, Json{{"rate_limits", {{"five_hour", {{"used_percentage", "many"}}}}}}, 1).fiveHour);
+    EXPECT_FALSE(withStatusLine({}, Json::array(), 1).fiveHour);
+}
+
+TEST(Usage, ASessionCanGiveOneWindowOnly)
+{
+    // What a session of a subscription account gave: no five_hour window, and a whole number for the context.
+    const Json line = Json::parse(R"({
+        "context_window": {"context_window_size": 200000, "used_percentage": 12},
+        "rate_limits": {"seven_day": {"used_percentage": 86, "resets_at": 1797699600}}
+    })");
+    const Usage usage = withStatusLine({}, line, 1797600000);
+    EXPECT_FALSE(usage.fiveHour);
+    ASSERT_TRUE(usage.sevenDay && usage.context);
+    EXPECT_DOUBLE_EQ(usage.sevenDay->used, 86);
+    EXPECT_EQ(usage.sevenDay->resetsAt, 1797699600);
+    EXPECT_DOUBLE_EQ(usage.context->used, 12);
+    EXPECT_EQ(windowText(usage.fiveHour, 1797600000, FiveHourMaxAge), "unknown");
+    // A full seven-day window alone decides the end of a cooldown.
+    Usage full = usage;
+    full.sevenDay->used = 100;
+    EXPECT_EQ(cooldownEnd(full, 1797600000), 1797699600);
+}
+
+TEST(Usage, AnOldOrResetReadingIsUnknown)
+{
+    const Usage usage = withStatusLine({}, StatusLine, 10000);
+    EXPECT_EQ(windowText(usage.fiveHour, 10240, FiveHourMaxAge), "62% (4m old)");
+    EXPECT_EQ(windowText(usage.fiveHour, 20001, FiveHourMaxAge), "unknown"); // the window reset
+    EXPECT_EQ(windowText(usage.sevenDay, 10000 + SevenDayMaxAge + 1, SevenDayMaxAge), "unknown"); // too old
+    EXPECT_EQ(windowText(std::nullopt, 10000, FiveHourMaxAge), "unknown");
+    const Json json = toJson(usage, 20001);
+    EXPECT_TRUE(json["five_hour"].is_null());
+    EXPECT_EQ(json["seven_day"]["age"], 10001);
+}
+
+TEST(Usage, TheFileKeepsTheReadings)
+{
+    const TestDir dir("usage");
+    const std::string path = usagePath(dir.path.string());
+    EXPECT_FALSE(readUsage(path).fiveHour);
+    Usage usage = withStatusLine({}, StatusLine, 10000);
+    usage.sevenDay.reset();
+    ASSERT_TRUE(writeUsage(path, usage));
+    const Usage read = readUsage(path);
+    ASSERT_TRUE(read.fiveHour);
+    EXPECT_DOUBLE_EQ(read.fiveHour->used, 62);
+    EXPECT_EQ(read.fiveHour->resetsAt, 20000);
+    EXPECT_FALSE(read.sevenDay);
+    dir.write("usage.json", "not json");
+    EXPECT_FALSE(readUsage(path).fiveHour);
+}
+
+TEST(Usage, TimesComeAsSecondsMillisecondsOrText)
+{
+    Json line = StatusLine;
+    line["rate_limits"]["five_hour"]["resets_at"] = 1800000000000.0;
+    line["rate_limits"]["seven_day"]["resets_at"] = "2026-12-20T00:00:00Z";
+    const Usage usage = withStatusLine({}, line, 10000);
+    EXPECT_EQ(usage.fiveHour->resetsAt, 1800000000);
+    EXPECT_EQ(usage.sevenDay->resetsAt, 1797724800); // 2026-12-20 00:00 UTC
+}
+
+TEST(Usage, AgyUsageTakesAListOfWindows)
+{
+    // The field names of `agy usage --json` are not documented: these are the shapes the reader takes.
+    const Json answer = {{"quotas",
+                          {{{"name", "5-hour"}, {"remaining_fraction", 0.25}, {"reset_time", 20000}},
+                           {{"name", "weekly"}, {"used_percentage", 12}, {"resets_at", 500000}}}}};
+    const Usage usage = withAgyUsage({}, answer, 10000);
+    ASSERT_TRUE(usage.fiveHour && usage.sevenDay);
+    EXPECT_DOUBLE_EQ(usage.fiveHour->used, 75);
+    EXPECT_EQ(usage.fiveHour->resetsAt, 20000);
+    EXPECT_DOUBLE_EQ(usage.sevenDay->used, 12);
+    EXPECT_DOUBLE_EQ(withAgyUsage({}, StatusLine, 1).fiveHour->used, 62);
+    // Another shape changes nothing.
+    EXPECT_FALSE(withAgyUsage({}, Json{{"plan", "pro"}}, 1).fiveHour);
+}
+
+TEST(Usage, ACooldownEndsWhenTheFullWindowResets)
+{
+    Usage usage = withStatusLine({}, StatusLine, 10000);
+    // No window is full: the next reset.
+    EXPECT_EQ(cooldownEnd(usage, 10000), 20000);
+    usage.sevenDay->used = 100;
+    EXPECT_EQ(cooldownEnd(usage, 10000), 500000);
+    usage.fiveHour->used = 97;
+    EXPECT_EQ(cooldownEnd(usage, 10000), 500000); // the later one of two full windows
+    usage.sevenDay->used = 20;
+    EXPECT_EQ(cooldownEnd(usage, 10000), 20000);
+    // A reset in the past, or no reading: the fallback.
+    EXPECT_EQ(cooldownEnd(usage, 600000), 603600);
+    EXPECT_EQ(cooldownEnd({}, 100, 900), 1000);
+}
+
+TEST(Usage, Spans)
+{
+    EXPECT_EQ(spanText(45), "45s");
+    EXPECT_EQ(spanText(100), "1m");
+    EXPECT_EQ(spanText(3 * 3600 + 12 * 60), "3h 12m");
+    EXPECT_EQ(spanText(2 * 86400 + 4 * 3600), "2d 4h");
+    EXPECT_EQ(spanText(-5), "0s");
+}

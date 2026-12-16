@@ -1,0 +1,47 @@
+// SPDX-FileCopyrightText: 2026 Phosphor Works Team
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#pragma once
+
+#include "Fleet.h"
+#include "Tasks.h"
+
+#include <cstdint>
+#include <functional>
+#include <string>
+
+#include <nlohmann/json.hpp>
+
+namespace Nocti {
+
+/// Whether a process of the user holds a flock on the file at @p path, read from /proc/locks: the reader takes
+/// no lock itself, so it never stands in the way of a bot that starts. Only Linux has /proc/locks: on another
+/// system the answer is always false.
+bool flockHeld(const std::string& path);
+
+/// Where `nocti status` reads from. The tests give their own.
+struct StatusSources
+{
+    CommandRunner run; ///< starts run-slot, pr-wait and afterglow
+    std::function<bool(const std::string& path)> locked = flockHeld; ///< a bot's lock file
+    std::string root; ///< the folder that holds the repositories; empty: the slots and PR waits are unknown
+    std::int64_t now = 0;
+    std::int64_t dayStart = 0; ///< the start of today, for "done today"
+};
+
+/// The facts of `nocti status` as JSON: bots (with the lock, the usage windows, the cooldown and the task),
+/// tasks (the active ones, and the counts), slots and waiters (`run-slot --status --json`), pr_waits
+/// (`pr-wait --status --json`), sessions (`afterglow mux ls --json`) and notices. A source that gives no
+/// answer is null.
+nlohmann::json gatherStatus(TaskList& tasks, const StatusSources& sources);
+
+/// The same as text, for a terminal.
+std::string statusText(const nlohmann::json& status, std::int64_t now);
+
+/// @p text on one line, cut to @p length bytes at a character, with "…" when it was longer.
+std::string cutLine(const std::string& text, std::size_t length);
+
+/// "14:02" in local time.
+std::string clockText(std::int64_t time);
+
+} // namespace Nocti

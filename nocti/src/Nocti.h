@@ -69,6 +69,13 @@ public:
     {
         return m_passive;
     }
+    /// Why this session may not use the bot's tools now; empty when it may.
+    std::string refusal() const
+    {
+        return m_passive ? passiveReason() : std::string();
+    }
+    /// Called after the owner's answer to a permission prompt went to Claude Code (true: allow).
+    std::function<void(bool allow)> onVerdict;
     /// Takes the bot if the session that held it has gone (only a session
     /// that activates it waits for it). True when this one holds it.
     bool takeOver();

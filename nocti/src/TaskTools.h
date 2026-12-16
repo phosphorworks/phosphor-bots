@@ -1,0 +1,70 @@
+// SPDX-FileCopyrightText: 2026 Phosphor Works Team
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#pragma once
+
+#include "Fleet.h"
+#include "McpServer.h"
+#include "Tasks.h"
+
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+
+namespace Nocti {
+
+/// The MCP tools of the shared task list, the same for Claude Code and Antigravity: task_open, task_claim,
+/// task_update, task_finish and task_report. Each acts as one bot. After a write, Agent Fleet reads its
+/// sections again (Fleet::refresh).
+class TaskTools
+{
+public:
+    struct Options
+    {
+        std::string bot; ///< the bot's id
+        std::string account; ///< NOCTI_ACCOUNT
+        /// claude or agy: which setup the directory check asks for. A function, because the client is known
+        /// only after the handshake.
+        std::function<std::string()> agent;
+        std::string root; ///< NOCTI_WORK_ROOT; empty: found from the directory of the task
+        /// Why the session may not use the bot's tools now (another session holds the bot); empty when it may.
+        std::function<std::string()> refusal;
+        /// Called once, at the first tool call of a session that may use the tools: a session that took the bot
+        /// over after its start records the bot here.
+        std::function<void()> started = {};
+    };
+
+    /// @p list opens at the first call, so a bot starts when the file cannot be made. @p fleet may be null.
+    TaskTools(Options options, std::function<std::shared_ptr<TaskList>()> list, Fleet* fleet);
+
+    /// The tools, on @p mcp.
+    void registerTools(Bots::McpServer& mcp);
+
+    nlohmann::json open(const nlohmann::json& arguments);
+    nlohmann::json claim(const nlohmann::json& arguments);
+    nlohmann::json update(const nlohmann::json& arguments);
+    nlohmann::json finish(const nlohmann::json& arguments);
+    nlohmann::json report(const nlohmann::json& arguments);
+
+private:
+    TaskList& list();
+    std::int64_t taskOf(const nlohmann::json& arguments) const;
+    std::string agent() const;
+    std::string root();
+    /// Claims @p id after the directory check. A task that fails the check stays open with the reason.
+    nlohmann::json claimChecked(std::int64_t id, const std::string& directory);
+    void wrote();
+
+    Options m_options;
+    std::function<std::shared_ptr<TaskList>()> m_open;
+    std::shared_ptr<TaskList> m_list;
+    std::mutex m_mutex;
+    std::once_flag m_started;
+    Fleet* m_fleet;
+};
+
+/// A function that opens the task list at @p path once, and gives the same list after that.
+std::function<std::shared_ptr<TaskList>()> lazyTaskList(std::string path);
+
+} // namespace Nocti

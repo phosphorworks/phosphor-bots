@@ -1,0 +1,524 @@
+// SPDX-FileCopyrightText: 2026 Phosphor Works Team
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "Cli.h"
+
+#include "AskRules.h"
+#include "Config.h"
+#include "DirCheck.h"
+#include "Files.h"
+#include "Status.h"
+#include "Tasks.h"
+#include "Time.h"
+#include "Usage.h"
+
+#include <charconv>
+#include <cstdlib>
+#include <ctime>
+#include <filesystem>
+#include <format>
+#include <iostream>
+#include <iterator>
+#include <map>
+#include <set>
+#include <stdexcept>
+
+namespace Nocti {
+
+using Json = nlohmann::json;
+
+namespace {
+
+/// A wrong command line: said on the error output, with the exit status 2.
+struct UsageError : std::runtime_error
+{
+    using std::runtime_error::runtime_error;
+};
+
+/// The arguments of a mode: its options (those of @p valued take the next word as their value) and its words.
+struct Arguments
+{
+    std::map<std::string, std::string> options;
+    std::vector<std::string> words;
+
+    /// @p textFrom: for a verb in it, the count of words after which every argument is a word of the text
+    /// (`add` takes its request, `answer` its answer), so that "--json" in a request stays in the request.
+    Arguments(const std::vector<std::string>& args, std::size_t from, const std::set<std::string>& flags,
+              const std::set<std::string>& valued, const std::map<std::string, std::size_t>& textFrom = {})
+    {
+        bool onlyWords = false;
+        for (std::size_t i = from; i < args.size(); ++i) {
+            const std::string& argument = args[i];
+            if (!words.empty())
+                if (const auto text = textFrom.find(words[0]); text != textFrom.end() && words.size() >= text->second)
+                    onlyWords = true;
+            if (onlyWords || !argument.starts_with("--")) {
+                words.push_back(argument);
+            } else if (argument == "--") {
+                onlyWords = true;
+            } else if (flags.contains(argument)) {
+                options[argument] = "1";
+            } else if (valued.contains(argument)) {
+                if (i + 1 >= args.size())
+                    throw UsageError(std::format("{} needs a value", argument));
+                options[argument] = args[++i];
+            } else {
+                throw UsageError(std::format("{} is no option here", argument));
+            }
+        }
+    }
+    bool has(const std::string& option) const
+    {
+        return options.contains(option);
+    }
+    std::string value(const std::string& option) const
+    {
+        const auto it = options.find(option);
+        return it == options.end() ? std::string() : it->second;
+    }
+};
+
+std::string joined(const std::vector<std::string>& words, std::size_t from)
+{
+    std::string out;
+    for (std::size_t i = from; i < words.size(); ++i)
+        out += (i > from ? " " : "") + words[i];
+    return out;
+}
+
+std::int64_t taskId(const Arguments& arguments, std::size_t word)
+{
+    if (arguments.words.size() <= word)
+        throw UsageError("the id of a task is needed, such as T-41");
+    const auto id = parseTaskName(arguments.words[word]);
+    if (!id)
+        throw UsageError(std::format("\"{}\" is no id of a task (T-41)", arguments.words[word]));
+    return *id;
+}
+
+std::int64_t startOfDay(std::int64_t now)
+{
+    const std::time_t seconds = now;
+    std::tm local{};
+    ::localtime_r(&seconds, &local);
+    local.tm_hour = local.tm_min = local.tm_sec = 0;
+    return std::mktime(&local);
+}
+
+/// "T-41 working · nocti · check the OBS rebuild of 3.6.2".
+std::string taskLine(const Task& task)
+{
+    std::string line = std::format("{} {} · {} · {}", task.name(), task.state, task.bot.empty() ? "no bot" : task.bot,
+                                   cutLine(task.request, 100));
+    if (!task.reason.empty())
+        line += std::format(" [{}]", task.reason);
+    if (task.needsOwner)
+        line += " [waits for the owner]";
+    return line;
+}
+
+Json fullTask(TaskList& list, const Task& task)
+{
+    Json out = toJson(task);
+    out["goals"] = Json::array();
+    for (const auto& goal : list.goals(task.id))
+        out["goals"].push_back(toJson(goal));
+    out["questions"] = Json::array();
+    for (const auto& question : list.questions(task.id))
+        out["questions"].push_back(toJson(question));
+    const auto report = list.report(task.id);
+    out["report"] = report ? Json(report->text) : Json(nullptr);
+    out["events"] = Json::array();
+    for (const auto& event : list.events(task.id))
+        out["events"].push_back({{"at", event.at}, {"bot", event.bot}, {"kind", event.kind}, {"detail", event.detail}});
+    return out;
+}
+
+std::string taskText(const Json& task)
+{
+    std::string out = std::format("{} {}\n", task["id"].get<std::string>(), task["state"].get<std::string>());
+    out += std::format("Request: {}\n", task["request"].get<std::string>());
+    const auto field = [&](const char* label, const char* key) {
+        if (const std::string value = task[key].get<std::string>(); !value.empty())
+            out += std::format("{}: {}\n", label, value);
+    };
+    field("Bot", "bot");
+    field("Account", "account");
+    field("Directory", "directory");
+    if (!task["route_step"].get<std::string>().empty() || !task["size"].get<std::string>().empty()) {
+        out += std::format("Route: {}",
+                           task["size"].get<std::string>().empty() ? "not decided" : task["size"].get<std::string>());
+        if (!task["route_step"].get<std::string>().empty())
+            out += std::format(", decided by {}", task["route_step"].get<std::string>());
+        if (task["route_probability"].is_number())
+            out += std::format(" (probability {:.2f})", task["route_probability"].get<double>());
+        out += "\n";
+    }
+    if (!task["prs"].empty()) {
+        out += "Pull requests:";
+        for (const auto& pr : task["prs"])
+            out += " " + pr.get<std::string>();
+        out += "\n";
+    }
+    field("Progress", "progress");
+    field("Reason", "reason");
+    if (!task["goals"].empty()) {
+        out += "Goals:\n";
+        for (const auto& goal : task["goals"]) {
+            const std::string verdict = goal["verdict"].get<std::string>();
+            out += std::format("  {}. {}{}\n", goal["position"].get<int>(), goal["text"].get<std::string>(),
+                               verdict.empty() ? "" : " [" + verdict + "]");
+        }
+    }
+    for (const auto& question : task["questions"]) {
+        out += std::format("Question: {}\n", question["question"].get<std::string>());
+        for (const auto& option : question["options"])
+            out += std::format("  - {}\n", option.get<std::string>());
+        out += std::format("  Answer: {}\n",
+                           question["answer"].is_string() ? question["answer"].get<std::string>()
+                                                          : std::string("none yet"));
+    }
+    if (task["report"].is_string())
+        out += std::format("Report:\n{}\n", task["report"].get<std::string>());
+    if (!task["events"].empty()) {
+        out += "Events:\n";
+        for (const auto& event : task["events"])
+            out += std::format(
+                "  {} {}{}{}\n", clockText(event["at"].get<std::int64_t>()), event["kind"].get<std::string>(),
+                event["bot"].get<std::string>().empty() ? "" : " by " + event["bot"].get<std::string>(),
+                event["detail"].get<std::string>().empty() ? "" : ": " + event["detail"].get<std::string>());
+    }
+    return out;
+}
+
+std::string dbPath(const Arguments& arguments)
+{
+    return arguments.has("--db") ? arguments.value("--db") : defaultTasksPath();
+}
+
+std::string stateDirOf(const Arguments& arguments, const std::string& bot)
+{
+    // --state names the folder that holds the state folders of the bots, as XDG_STATE_HOME does.
+    if (arguments.has("--state"))
+        return arguments.value("--state") + "/" + bot;
+    const char* state = std::getenv("XDG_STATE_HOME");
+    const char* home = std::getenv("HOME");
+    if (state && *state)
+        return std::string(state) + "/" + bot;
+    if (!home || !*home)
+        throw UsageError("HOME is not set: name the state folder with --state");
+    return std::string(home) + "/.local/state/" + bot;
+}
+
+std::string botOf(const Arguments& arguments)
+{
+    const std::string bot = arguments.value("--bot");
+    if (!validBot(bot))
+        throw UsageError("--bot ID is needed: 1 to 32 lowercase letters, digits and dashes");
+    return bot;
+}
+
+std::string readAll(std::istream& in)
+{
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+void tellFleet(const CliEnv& env)
+{
+    // Agent Fleet shows the list: tell it to read the list again. No window is no error. The command waits
+    // for aglow (5 seconds at most), so that its end is not the end of aglow too.
+    if (env.run && env.fleetRefresh.value_or(true))
+        env.run({"aglow", "run", "agent-fleet", "refresh"});
+}
+
+int tasksMode(const std::vector<std::string>& args, std::ostream& out, const CliEnv& env, std::int64_t now)
+{
+    // The options of `add` and `answer` stand before the text: after its first word, all is text.
+    const Arguments arguments(args, 1, {"--json", "--all", "--active", "--today", "--big", "--small", "--verify"},
+                              {"--db", "--dir", "--bot"}, {{"add", 2}, {"answer", 3}});
+    const bool json = arguments.has("--json");
+    const std::string verb = arguments.words.empty() ? "list" : arguments.words[0];
+    static const std::set<std::string> verbs = {"list", "show", "add", "route", "give", "cancel", "answer", "set"};
+    if (!verbs.contains(verb))
+        throw UsageError(std::format("\"{}\" is not list, show, add, route, give, cancel, answer or set", verb));
+    TaskList list(dbPath(arguments), env.now);
+    const auto show = [&](const Task& task) {
+        if (json)
+            out << toJson(task).dump(2) << "\n";
+        else
+            out << taskLine(task) << "\n";
+    };
+    if (verb == "list") {
+        const std::string filter = arguments.has("--all") ? "all" : arguments.has("--today") ? "today" : "active";
+        const auto tasks = list.list(filter, startOfDay(now));
+        if (json) {
+            Json rows = Json::array();
+            for (const auto& task : tasks)
+                rows.push_back(toJson(task));
+            out << rows.dump(2) << "\n";
+        } else if (tasks.empty()) {
+            out << "no tasks\n";
+        } else {
+            for (const auto& task : tasks)
+                out << taskLine(task) << "\n";
+        }
+        return 0;
+    }
+    if (verb == "show") {
+        const auto task = list.get(taskId(arguments, 1));
+        if (!task)
+            throw TaskError(std::format("{} is not in the task list", arguments.words[1]));
+        const Json full = fullTask(list, *task);
+        out << (json ? full.dump(2) + "\n" : taskText(full));
+        return 0;
+    }
+    if (verb == "add") {
+        NewTask task;
+        task.request = joined(arguments.words, 1);
+        if (task.request.empty())
+            throw UsageError("add needs the request");
+        task.directory = arguments.value("--dir");
+        if (!task.directory.empty()) {
+            std::error_code error;
+            const auto absolute = std::filesystem::weakly_canonical(
+                std::filesystem::path(env.cwd.empty() ? std::filesystem::current_path(error).string() : env.cwd)
+                    / task.directory,
+                error);
+            if (!error)
+                task.directory = absolute.string();
+        }
+        task.bot = arguments.value("--bot");
+        if (!task.bot.empty() && !validBot(task.bot))
+            throw UsageError("--bot is the id of a bot");
+        if (arguments.has("--big") && arguments.has("--small"))
+            throw UsageError("a task is big or small, not both");
+        task.size = arguments.has("--big") ? "big" : arguments.has("--small") ? "small" : "";
+        task.routeStep = task.size.empty() && task.bot.empty() ? "" : "owner";
+        task.verify = arguments.has("--verify");
+        task.source = "cli";
+        show(list.add(task));
+    } else if (verb == "route") {
+        if (arguments.words.size() != 3)
+            throw UsageError("route needs a task, then big or small");
+        show(list.route(taskId(arguments, 1), arguments.words[2]));
+    } else if (verb == "give") {
+        if (arguments.words.size() != 3 || !validBot(arguments.words[2]))
+            throw UsageError("give needs a task, then the id of a bot");
+        show(list.give(taskId(arguments, 1), arguments.words[2]));
+    } else if (verb == "cancel") {
+        show(list.cancel(taskId(arguments, 1)));
+    } else if (verb == "answer") {
+        const std::int64_t id = taskId(arguments, 1);
+        const std::string text = joined(arguments.words, 2);
+        if (text.empty())
+            throw UsageError("answer needs the answer");
+        const Question question = list.answer(id, text);
+        if (json)
+            out << toJson(question).dump(2) << "\n";
+        else
+            out << std::format("T-{}: answered\n", id);
+    } else if (verb == "set") {
+        if (arguments.words.size() > 3)
+            throw UsageError("set takes a key and a value");
+        if (arguments.words.size() == 3)
+            list.setSetting(arguments.words[1], arguments.words[2]);
+        Json values = Json::object();
+        for (const auto& setting : listSettings())
+            if (arguments.words.size() == 1 || setting.key == arguments.words[1])
+                values[setting.key] = list.setting(setting.key);
+        if (values.empty())
+            throw TaskError(std::format("\"{}\" is no setting of the task list", arguments.words[1]));
+        if (json) {
+            out << values.dump(2) << "\n";
+        } else {
+            for (const auto& setting : listSettings())
+                if (values.contains(setting.key))
+                    out << std::format("{} = {}   ({})\n", setting.key, values[setting.key].get<std::string>(),
+                                       setting.values);
+        }
+        if (arguments.words.size() != 3)
+            return 0;
+    }
+    tellFleet(env);
+    return 0;
+}
+
+int statusMode(const std::vector<std::string>& args, std::ostream& out, const CliEnv& env, std::int64_t now)
+{
+    const Arguments arguments(args, 1, {"--json"}, {"--db", "--root"});
+    if (!arguments.words.empty())
+        throw UsageError("status takes no words");
+    TaskList list(dbPath(arguments), env.now);
+    StatusSources sources;
+    sources.run = env.run;
+    sources.now = now;
+    sources.dayStart = startOfDay(now);
+    sources.root = arguments.value("--root");
+    if (sources.root.empty())
+        sources.root = list.setting("work-root");
+    if (sources.root.empty()) {
+        std::error_code error;
+        sources.root = findWorkRoot(env.cwd.empty() ? std::filesystem::current_path(error).string() : env.cwd);
+    }
+    const Json status = gatherStatus(list, sources);
+    out << (arguments.has("--json") ? status.dump(2) + "\n" : statusText(status, now));
+    return 0;
+}
+
+int checkMode(const std::vector<std::string>& args, std::ostream& out)
+{
+    const Arguments arguments(args, 1, {"--json"}, {"--root"});
+    if (arguments.words.size() != 2)
+        throw UsageError("check needs a directory and an agent (claude or agy)");
+    if (arguments.words[1] != "claude" && arguments.words[1] != "agy")
+        throw UsageError(std::format("\"{}\" is not claude or agy", arguments.words[1]));
+    const DirVerdict verdict = checkDirectory(arguments.words[0], arguments.words[1], arguments.value("--root"));
+    if (arguments.has("--json"))
+        out << Json{{"ok", verdict.ok},
+                    {"reason", verdict.reason},
+                    {"kind", verdict.kind},
+                    {"checkout", verdict.checkout}}
+                   .dump(2)
+            << "\n";
+    else if (verdict.ok)
+        out << std::format("ok: {} ({})\n", verdict.checkout, verdict.kind);
+    else
+        out << verdict.reason << "\n";
+    return verdict.ok ? 0 : 1;
+}
+
+int askHookMode(const std::vector<std::string>& args, std::istream& in, std::ostream& out)
+{
+    const Json hook = Json::parse(readAll(in), nullptr, false);
+    std::vector<AskRule> rules;
+    // A hook that is set up wrong must not go by with no sign, and must not block every call either (the exit
+    // status 2 of a hook does that): every Bash call then asks, and the reason says what is wrong.
+    std::string problem;
+    try {
+        const Arguments arguments(args, 1, {}, {"--rules"});
+        if (!arguments.words.empty())
+            throw UsageError("ask-hook takes no words");
+        if (arguments.has("--rules")) {
+            std::string error;
+            const auto text = Bots::readFile(arguments.value("--rules"), &error);
+            if (!text)
+                problem = std::format("the ask rules {}: {}", arguments.value("--rules"),
+                                      error.empty() ? "no such file" : error);
+            else
+                try {
+                    rules = parseAskRules(Json::parse(*text, nullptr, false));
+                } catch (const std::exception& wrong) {
+                    problem = std::format("the ask rules {}: {}", arguments.value("--rules"), wrong.what());
+                }
+        }
+    } catch (const UsageError& wrong) {
+        problem = std::format("the command of the ask hook: {}", wrong.what());
+    }
+    if (!problem.empty())
+        rules = {{".", std::format("{}. Correct it: until then, every command asks", problem), "ask", ""}};
+    rules.insert(rules.end(), defaultAskRules().begin(), defaultAskRules().end());
+    if (const auto answer = askHookAnswer(hook, rules))
+        out << answer->dump() << "\n";
+    return 0;
+}
+
+int usageMode(const std::vector<std::string>& args, std::istream& in, std::ostream& out, std::int64_t now)
+{
+    const Arguments arguments(args, 1, {"--json", "--agy"}, {"--bot", "--state"});
+    const std::string verb = arguments.words.empty() ? "" : arguments.words[0];
+    const std::string bot = botOf(arguments);
+    const std::string path = usagePath(stateDirOf(arguments, bot));
+    if (verb == "record") {
+        const Json reading = Json::parse(readAll(in), nullptr, false);
+        if (!reading.is_object())
+            return 0; // no status line JSON: nothing to record
+        const Usage before = readUsage(path);
+        const Usage after =
+            arguments.has("--agy") ? withAgyUsage(before, reading, now) : withStatusLine(before, reading, now);
+        // The status line runs often: write the file only for a new value, or each minute for the age.
+        if (sameReadings(before, after, 60))
+            return 0;
+        std::error_code error;
+        std::filesystem::create_directories(std::filesystem::path(path).parent_path(), error);
+        return writeUsage(path, after) ? 0 : 1;
+    }
+    if (verb == "show") {
+        const Usage usage = readUsage(path);
+        if (arguments.has("--json"))
+            out << toJson(usage, now).dump(2) << "\n";
+        else
+            out << std::format("{}: 5h {}, 7d {}, context {}\n", bot, windowText(usage.fiveHour, now, FiveHourMaxAge),
+                               windowText(usage.sevenDay, now, SevenDayMaxAge),
+                               windowText(usage.context, now, ContextMaxAge));
+        return 0;
+    }
+    throw UsageError("usage needs record or show");
+}
+
+int cooldownMode(const std::vector<std::string>& args, std::ostream& out, const CliEnv& env, std::int64_t now)
+{
+    const Arguments arguments(args, 1, {"--clear"}, {"--bot", "--state", "--db", "--seconds"});
+    const std::string bot = botOf(arguments);
+    TaskList list(dbPath(arguments), env.now);
+    if (arguments.has("--clear")) {
+        list.setCooldown(bot, 0, "");
+        out << std::format("{}: no cooldown\n", bot);
+        tellFleet(env);
+        return 0;
+    }
+    std::int64_t fallback = 3600;
+    if (arguments.has("--seconds")) {
+        const std::string text = arguments.value("--seconds");
+        const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), fallback);
+        if (error != std::errc() || end != text.data() + text.size() || fallback < 60 || fallback > 7 * 86400)
+            throw UsageError("--seconds is a whole number from 60 to 604800");
+    }
+    const std::int64_t until = cooldownEnd(readUsage(usagePath(stateDirOf(arguments, bot))), now, fallback);
+    list.setCooldown(bot, until, "a rate limit");
+    out << std::format("{}: cooldown until {}\n", bot, clockText(until));
+    tellFleet(env);
+    return 0;
+}
+
+} // namespace
+
+std::optional<int> runCli(const std::vector<std::string>& args, std::istream& in, std::ostream& out, std::ostream& err,
+                          const CliEnv& given)
+{
+    static const std::set<std::string> modes = {"tasks", "status", "check", "ask-hook", "usage", "cooldown"};
+    if (args.empty() || !modes.contains(args[0]))
+        return std::nullopt;
+    CliEnv env = given;
+    if (!env.run)
+        env.run = [](const std::vector<std::string>& argv) {
+            return runCommand(argv, 5);
+        };
+    // NOCTI_FLEET_REFRESH=0 in the environment turns the refresh off, as the key of the env file does for a bot.
+    if (!env.fleetRefresh) {
+        const char* refresh = std::getenv("NOCTI_FLEET_REFRESH");
+        env.fleetRefresh = !(refresh && std::string(refresh) == "0");
+    }
+    const std::int64_t now = env.now ? env.now() : Bots::unixNow();
+    try {
+        if (args[0] == "tasks")
+            return tasksMode(args, out, env, now);
+        if (args[0] == "status")
+            return statusMode(args, out, env, now);
+        if (args[0] == "check")
+            return checkMode(args, out);
+        if (args[0] == "ask-hook")
+            return askHookMode(args, in, out);
+        if (args[0] == "usage")
+            return usageMode(args, in, out, now);
+        return cooldownMode(args, out, env, now);
+    } catch (const UsageError& error) {
+        err << "nocti " << args[0] << ": " << error.what() << "\n";
+        return 2;
+    } catch (const std::exception& error) {
+        // A refusal of the task list, or a file that is not what it should be.
+        err << "nocti " << args[0] << ": " << error.what() << "\n";
+        return 1;
+    }
+}
+
+} // namespace Nocti

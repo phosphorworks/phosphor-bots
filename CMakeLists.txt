@@ -21,6 +21,8 @@ include(cmake/BotsVersion.cmake)
 find_package(CURL 7.86 REQUIRED)
 find_package(OpenSSL 3 REQUIRED COMPONENTS Crypto)
 find_package(Threads REQUIRED)
+# The shared task list of nocti.
+find_package(SQLite3 3.24 REQUIRED)
 if(BUILD_TESTING)
     find_package(GTest REQUIRED)
     include(GoogleTest)

@@ -1,0 +1,237 @@
+// SPDX-FileCopyrightText: 2026 Phosphor Works Team
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "Usage.h"
+
+#include "Files.h"
+#include "Settings.h"
+#include "Time.h"
+
+#include <algorithm>
+#include <cmath>
+#include <format>
+
+namespace Nocti {
+
+using Json = nlohmann::json;
+
+namespace {
+
+constexpr int Format = 1;
+
+std::optional<double> numberOf(const Json& object, const char* key)
+{
+    if (!object.is_object())
+        return std::nullopt;
+    const auto it = object.find(key);
+    if (it == object.end() || !it->is_number())
+        return std::nullopt;
+    const double value = it->get<double>();
+    return std::isfinite(value) ? std::optional(value) : std::nullopt;
+}
+
+/// A time as Unix seconds: a number of seconds or of milliseconds, or an ISO 8601 text in UTC.
+std::int64_t timeOf(const Json& object, const char* key)
+{
+    if (!object.is_object())
+        return 0;
+    const auto it = object.find(key);
+    if (it == object.end())
+        return 0;
+    if (it->is_number()) {
+        const double value = it->get<double>();
+        if (!std::isfinite(value) || value <= 0)
+            return 0;
+        // A number past the year 30000 is no time.
+        if (value > 1e15)
+            return 0;
+        return std::int64_t(value > 1e11 ? value / 1000 : value);
+    }
+    if (it->is_string())
+        return Bots::isoSeconds(it->get<std::string>());
+    return 0;
+}
+
+std::optional<UsageWindow> windowOf(const Json& object, std::int64_t now)
+{
+    auto used = numberOf(object, "used_percentage");
+    if (!used)
+        if (const auto remaining = numberOf(object, "remaining_fraction"))
+            used = (1.0 - *remaining) * 100.0;
+    if (!used)
+        return std::nullopt;
+    UsageWindow window;
+    window.used = std::clamp(*used, 0.0, 100.0);
+    window.resetsAt = timeOf(object, "resets_at");
+    if (!window.resetsAt)
+        window.resetsAt = timeOf(object, "reset_time");
+    window.at = now;
+    return window;
+}
+
+std::optional<UsageWindow> savedWindow(const Json& state, const char* key)
+{
+    const auto it = state.find(key);
+    if (it == state.end() || !it->is_object())
+        return std::nullopt;
+    const auto used = numberOf(*it, "used");
+    if (!used)
+        return std::nullopt;
+    UsageWindow window;
+    window.used = std::clamp(*used, 0.0, 100.0);
+    window.resetsAt = timeOf(*it, "resets_at");
+    window.at = timeOf(*it, "at");
+    return window;
+}
+
+Json windowJson(const UsageWindow& window)
+{
+    return {{"used", window.used}, {"resets_at", window.resetsAt}, {"at", window.at}};
+}
+
+} // namespace
+
+std::string usagePath(const std::string& stateDir)
+{
+    return stateDir + "/usage.json";
+}
+
+Usage readUsage(const std::string& path)
+{
+    Usage usage;
+    const auto text = Bots::readFile(path);
+    if (!text)
+        return usage;
+    const Json state = Json::parse(*text, nullptr, false);
+    if (!state.is_object() || numberOf(state, "format") != double(Format))
+        return usage;
+    usage.fiveHour = savedWindow(state, "five_hour");
+    usage.sevenDay = savedWindow(state, "seven_day");
+    usage.context = savedWindow(state, "context");
+    return usage;
+}
+
+bool writeUsage(const std::string& path, const Usage& usage)
+{
+    Json state = {{"format", Format}};
+    if (usage.fiveHour)
+        state["five_hour"] = windowJson(*usage.fiveHour);
+    if (usage.sevenDay)
+        state["seven_day"] = windowJson(*usage.sevenDay);
+    if (usage.context)
+        state["context"] = windowJson(*usage.context);
+    return Bots::writeFileAtomically(path, state.dump(), "usage");
+}
+
+Usage withStatusLine(Usage before, const Json& statusLine, std::int64_t now)
+{
+    if (!statusLine.is_object())
+        return before;
+    if (const auto limits = statusLine.find("rate_limits"); limits != statusLine.end() && limits->is_object()) {
+        if (const auto it = limits->find("five_hour"); it != limits->end())
+            if (const auto window = windowOf(*it, now))
+                before.fiveHour = window;
+        if (const auto it = limits->find("seven_day"); it != limits->end())
+            if (const auto window = windowOf(*it, now))
+                before.sevenDay = window;
+    }
+    if (const auto context = statusLine.find("context_window"); context != statusLine.end())
+        if (auto window = windowOf(*context, now)) {
+            window->resetsAt = 0;
+            before.context = window;
+        }
+    return before;
+}
+
+Usage withAgyUsage(Usage before, const Json& answer, std::int64_t now)
+{
+    if (!answer.is_object())
+        return before;
+    const auto limits = answer.find("rate_limits");
+    before = withStatusLine(std::move(before), Json{{"rate_limits", limits != answer.end() ? *limits : answer}}, now);
+    for (const char* list : {"quotas", "limits", "windows"}) {
+        const auto it = answer.find(list);
+        if (it == answer.end() || !it->is_array())
+            continue;
+        for (const auto& entry : *it) {
+            const auto window = windowOf(entry, now);
+            if (!window || !entry.is_object())
+                continue;
+            std::string name;
+            for (const char* key : {"name", "window", "id"})
+                if (const auto found = entry.find(key); found != entry.end() && found->is_string() && name.empty())
+                    name = Bots::lower(found->get<std::string>());
+            if (name.find("hour") != std::string::npos || name.find("5h") != std::string::npos)
+                before.fiveHour = window;
+            else if (name.find("day") != std::string::npos || name.find("week") != std::string::npos
+                     || name.find("7d") != std::string::npos)
+                before.sevenDay = window;
+        }
+    }
+    return before;
+}
+
+bool sameReadings(const Usage& before, const Usage& after, std::int64_t seconds)
+{
+    const auto same = [seconds](const std::optional<UsageWindow>& a, const std::optional<UsageWindow>& b) {
+        if (!a || !b)
+            return !a && !b;
+        return a->used == b->used && a->resetsAt == b->resetsAt && b->at - a->at < seconds;
+    };
+    return same(before.fiveHour, after.fiveHour) && same(before.sevenDay, after.sevenDay)
+        && same(before.context, after.context);
+}
+
+bool known(const std::optional<UsageWindow>& window, std::int64_t now, std::int64_t maxAge)
+{
+    if (!window || now - window->at > maxAge)
+        return false;
+    return window->resetsAt == 0 || window->resetsAt > now;
+}
+
+std::string spanText(std::int64_t seconds)
+{
+    seconds = std::max<std::int64_t>(seconds, 0);
+    if (seconds < 60)
+        return std::format("{}s", seconds);
+    if (seconds < 3600)
+        return std::format("{}m", seconds / 60);
+    if (seconds < 86400)
+        return std::format("{}h {}m", seconds / 3600, seconds % 3600 / 60);
+    return std::format("{}d {}h", seconds / 86400, seconds % 86400 / 3600);
+}
+
+std::string windowText(const std::optional<UsageWindow>& window, std::int64_t now, std::int64_t maxAge)
+{
+    if (!known(window, now, maxAge))
+        return "unknown";
+    return std::format("{:.0f}% ({} old)", window->used, spanText(now - window->at));
+}
+
+std::int64_t cooldownEnd(const Usage& usage, std::int64_t now, std::int64_t fallback)
+{
+    std::int64_t full = 0;
+    std::int64_t next = 0;
+    for (const auto* window : {&usage.fiveHour, &usage.sevenDay}) {
+        if (!*window || (*window)->resetsAt <= now)
+            continue;
+        if ((*window)->used >= 90)
+            full = std::max(full, (*window)->resetsAt);
+        next = next ? std::min(next, (*window)->resetsAt) : (*window)->resetsAt;
+    }
+    return full ? full : next ? next : now + fallback;
+}
+
+Json toJson(const Usage& usage, std::int64_t now)
+{
+    const auto one = [now](const std::optional<UsageWindow>& window, std::int64_t maxAge) -> Json {
+        if (!known(window, now, maxAge))
+            return nullptr;
+        return {{"used", window->used}, {"resets_at", window->resetsAt}, {"age", now - window->at}};
+    };
+    return {{"five_hour", one(usage.fiveHour, FiveHourMaxAge)},
+            {"seven_day", one(usage.sevenDay, SevenDayMaxAge)},
+            {"context", one(usage.context, ContextMaxAge)}};
+}
+
+} // namespace Nocti

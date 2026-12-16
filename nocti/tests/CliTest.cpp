@@ -1,0 +1,347 @@
+// SPDX-FileCopyrightText: 2026 Phosphor Works Team
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "Cli.h"
+
+#include "Tasks.h"
+#include "TestDir.h"
+#include "Usage.h"
+
+#include <gtest/gtest.h>
+
+#include <cstdlib>
+#include <sstream>
+
+using namespace Nocti;
+using Json = nlohmann::json;
+
+namespace {
+
+constexpr std::int64_t Now = 1'797'400'000;
+
+/// One run of a command mode: its exit status and what it printed.
+struct Outcome
+{
+    int status = -1;
+    std::string out;
+    std::string err;
+};
+
+/// Runs the command modes against a temporary task list and state folder. No process starts: the runner
+/// keeps the command lines.
+struct Shell : TestDir
+{
+    std::vector<std::vector<std::string>> started;
+    std::int64_t clock = Now;
+    bool refresh = true; ///< given to the mode, so that the environment of the test run decides nothing
+
+    Shell()
+        : TestDir("cli")
+    {
+    }
+    Outcome run(std::vector<std::string> args, const std::string& input = {})
+    {
+        // The options stand before the words, as the text of `add` and `answer` takes all after its start.
+        if (args[0] == "tasks" || args[0] == "status" || args[0] == "cooldown")
+            args.insert(args.begin() + 1, {"--db", file("tasks.db")});
+        if (args[0] == "usage" || args[0] == "cooldown")
+            args.insert(args.begin() + 1, {"--state", file("state")});
+        CliEnv env;
+        env.run = [this](const std::vector<std::string>& argv) -> std::optional<std::string> {
+            started.push_back(argv);
+            return std::nullopt;
+        };
+        env.now = [this] {
+            return clock;
+        };
+        env.cwd = path.string();
+        env.fleetRefresh = refresh;
+        std::istringstream in(input);
+        std::ostringstream out;
+        std::ostringstream err;
+        const auto status = runCli(args, in, out, err, env);
+        return {status.value_or(-1), out.str(), err.str()};
+    }
+};
+
+} // namespace
+
+TEST(Cli, OtherArgumentsAreTheBots)
+{
+    std::istringstream in;
+    std::ostringstream out;
+    EXPECT_FALSE(runCli({}, in, out, out));
+    EXPECT_FALSE(runCli({"--bot", "phee"}, in, out, out));
+    EXPECT_FALSE(runCli({"--version"}, in, out, out));
+}
+
+TEST(Cli, TheTasksModeRunsWithNoEnvFile)
+{
+    // No env file, no bot and no HOME: the mode needs only the file of the list.
+    struct NoHome
+    {
+        std::string kept = std::getenv("HOME") ? std::getenv("HOME") : "";
+        NoHome()
+        {
+            ::unsetenv("HOME");
+        }
+        ~NoHome()
+        {
+            if (!kept.empty())
+                ::setenv("HOME", kept.c_str(), 1);
+        }
+    };
+    Shell shell;
+    Outcome added;
+    {
+        const NoHome noHome;
+        added = shell.run({"tasks", "add", "--small", "check", "the", "OBS", "rebuild"});
+    }
+    EXPECT_EQ(added.status, 0) << added.err;
+    EXPECT_EQ(added.out, "T-1 open · no bot · check the OBS rebuild\n");
+    // A write tells Agent Fleet to read the list again.
+    ASSERT_EQ(shell.started.size(), 1U);
+    EXPECT_EQ(shell.started[0], (std::vector<std::string>{"aglow", "run", "agent-fleet", "refresh"}));
+}
+
+TEST(Cli, AddListShowRouteGiveCancel)
+{
+    Shell shell;
+    shell.dir("work");
+    EXPECT_EQ(shell.run({"tasks"}).out, "no tasks\n");
+    EXPECT_EQ(
+        shell.run({"tasks", "add", "--dir", "work", "--bot", "aster", "--big", "--verify", "design the panel"}).status,
+        0);
+    shell.run({"tasks", "add", "a second task"});
+    const Outcome list = shell.run({"tasks", "list"});
+    EXPECT_EQ(list.out, "T-1 open · aster · design the panel\nT-2 open · no bot · a second task\n");
+    const Json json = Json::parse(shell.run({"tasks", "list", "--json"}).out);
+    ASSERT_EQ(json.size(), 2U);
+    EXPECT_EQ(json[0]["id"], "T-1");
+    EXPECT_EQ(json[0]["directory"], (std::filesystem::canonical(shell.path) / "work").string());
+    EXPECT_EQ(json[0]["size"], "big");
+    EXPECT_EQ(json[0]["route_step"], "owner");
+    EXPECT_TRUE(json[0]["verify"]);
+    EXPECT_EQ(json[1]["route_step"], "");
+
+    // After the first word of a request, all is the request: an option there is text.
+    EXPECT_EQ(shell.run({"tasks", "add", "fix", "the", "--json", "output", "--bot", "x"}).out,
+              "T-3 open · no bot · fix the --json output --bot x\n");
+    shell.run({"tasks", "cancel", "T-3"});
+    shell.clock += 1;
+    EXPECT_EQ(shell.run({"tasks", "route", "T-1", "small"}).out, "T-1 open · no bot · design the panel\n");
+    EXPECT_EQ(shell.run({"tasks", "give", "T-1", "phee"}).out, "T-1 open · phee · design the panel\n");
+    EXPECT_EQ(shell.run({"tasks", "cancel", "1"}).out, "T-1 failed · phee · design the panel [canceled]\n");
+    EXPECT_EQ(shell.run({"tasks", "list"}).out, "T-2 open · no bot · a second task\n");
+    EXPECT_EQ(Json::parse(shell.run({"tasks", "list", "--all", "--json"}).out).size(), 3U);
+    EXPECT_EQ(shell.run({"tasks", "list", "--today"}).out,
+              "T-1 failed · phee · design the panel [canceled]\n"
+              "T-3 failed · no bot · fix the --json output --bot x [canceled]\n");
+    // Tomorrow, nothing ended today.
+    shell.clock += 86400;
+    EXPECT_EQ(shell.run({"tasks", "list", "--today"}).out, "no tasks\n");
+
+    const Outcome shown = shell.run({"tasks", "show", "T-1"});
+    EXPECT_NE(shown.out.find("Request: design the panel"), std::string::npos);
+    EXPECT_NE(shown.out.find("Route: small, decided by owner"), std::string::npos);
+    EXPECT_NE(shown.out.find("canceled"), std::string::npos);
+    EXPECT_EQ(Json::parse(shell.run({"tasks", "show", "T-1", "--json"}).out)["events"].size(), 4U);
+}
+
+TEST(Cli, AnswerAndSet)
+{
+    Shell shell;
+    shell.run({"tasks", "add", "a task"});
+    {
+        TaskList list(shell.file("tasks.db"));
+        list.claim(1, "aster", "agy");
+        list.ask(1, "aster", "Which base?", {"main", "v3.6"});
+    }
+    EXPECT_EQ(shell.run({"tasks", "answer", "T-1", "the", "v3.6", "branch"}).out, "T-1: answered\n");
+    EXPECT_NE(shell.run({"tasks", "show", "T-1"}).out.find("Answer: the v3.6 branch"), std::string::npos);
+    const Outcome again = shell.run({"tasks", "answer", "T-1", "x"});
+    EXPECT_EQ(again.status, 1);
+    EXPECT_EQ(again.err, "nocti tasks: T-1 has no open question\n");
+
+    EXPECT_NE(shell.run({"tasks", "set"}).out.find("usage-stop = 95"), std::string::npos);
+    EXPECT_NE(shell.run({"tasks", "set", "usage-stop", "90"}).out.find("usage-stop = 90"), std::string::npos);
+    EXPECT_EQ(Json::parse(shell.run({"tasks", "set", "slot-ask", "--json"}).out), (Json{{"slot-ask", "on"}}));
+    EXPECT_EQ(shell.run({"tasks", "set", "usage-stop", "200"}).status, 1);
+    EXPECT_EQ(shell.run({"tasks", "set", "color", "red"}).status, 1);
+}
+
+TEST(Cli, WrongCommandLinesSayWhy)
+{
+    Shell shell;
+    for (const auto& args : std::vector<std::vector<std::string>>{{"tasks", "fly"},
+                                                                  {"tasks", "add"},
+                                                                  {"tasks", "show"},
+                                                                  {"tasks", "show", "soon"},
+                                                                  {"tasks", "route", "T-1"},
+                                                                  {"tasks", "give", "T-1", "Not A Bot"},
+                                                                  {"tasks", "add", "--big", "--small", "x"},
+                                                                  {"tasks", "list", "--loud"},
+                                                                  {"check", "/tmp"},
+                                                                  {"check", "/tmp", "gemini"},
+                                                                  {"usage", "record"},
+                                                                  {"usage", "show", "--bot", "phee", "--loud"},
+                                                                  {"usage", "fly", "--bot", "phee"},
+                                                                  {"cooldown"},
+                                                                  {"cooldown", "--bot", "phee", "--seconds", "5"},
+                                                                  {"status", "now"}}) {
+        const Outcome run = shell.run(args);
+        EXPECT_EQ(run.status, 2) << args[0] << " " << (args.size() > 1 ? args[1] : "");
+        EXPECT_TRUE(run.err.starts_with("nocti " + args[0] + ": ")) << run.err;
+        EXPECT_EQ(run.out, "");
+    }
+    // A wrong verb makes no file.
+    Shell fresh;
+    EXPECT_EQ(fresh.run({"tasks", "fly"}).status, 2);
+    EXPECT_FALSE(std::filesystem::exists(fresh.file("tasks.db")));
+    const Outcome missing = shell.run({"tasks", "show", "T-9"});
+    EXPECT_EQ(missing.status, 1);
+    EXPECT_EQ(missing.err, "nocti tasks: T-9 is not in the task list\n");
+}
+
+TEST(Cli, Check)
+{
+    Shell shell;
+    shell.write("pw/workspace/workspace.repos", "");
+    shell.write("pw/workspace/.claude/settings.json", "{}");
+    shell.dir("pw/Afterglow");
+    Outcome run = shell.run({"check", shell.file("pw/workspace"), "claude"});
+    EXPECT_EQ(run.status, 0);
+    EXPECT_TRUE(run.out.starts_with("ok: ")) << run.out;
+    run = shell.run({"check", shell.file("pw/workspace"), "agy"});
+    EXPECT_EQ(run.status, 1);
+    EXPECT_EQ(run.out, "no .agents setup\n");
+    run = shell.run({"check", shell.file("pw/Afterglow"), "claude", "--json"});
+    EXPECT_EQ(run.status, 1);
+    EXPECT_FALSE(Json::parse(run.out)["ok"]);
+    EXPECT_EQ(shell.run({"check", shell.file("pw/workspace"), "claude", "--root", shell.file("elsewhere")}).status, 1);
+}
+
+TEST(Cli, TheAskHookReadsTheCallAndPrintsAskOrNothing)
+{
+    Shell shell;
+    const auto call = [](const std::string& command) {
+        return Json{{"tool_name", "Bash"}, {"tool_input", {{"command", command}}}, {"cwd", "/w"}}.dump();
+    };
+    Outcome run = shell.run({"ask-hook"}, call("gh release create v1.0.0"));
+    EXPECT_EQ(run.status, 0);
+    EXPECT_EQ(Json::parse(run.out)["hookSpecificOutput"]["permissionDecision"], "ask");
+    run = shell.run({"ask-hook"}, call("gh pr merge 70"));
+    EXPECT_EQ(run.status, 0);
+    EXPECT_EQ(run.out, "");
+    EXPECT_EQ(shell.run({"ask-hook"}, "not json").out, "");
+    EXPECT_EQ(shell.run({"ask-hook"}, "").status, 0);
+
+    shell.write("rules.json", R"([{"pattern": "^make deploy", "reason": "a deploy"}])");
+    run = shell.run({"ask-hook", "--rules", shell.file("rules.json")}, call("make deploy"));
+    EXPECT_EQ(Json::parse(run.out)["hookSpecificOutput"]["permissionDecisionReason"], "a deploy");
+    EXPECT_NE(shell.run({"ask-hook", "--rules", shell.file("rules.json")}, call("git tag v1")).out, "");
+    // A rules file that is wrong makes every Bash call ask, and the reason names the file.
+    shell.write("bad.json", "[{");
+    run = shell.run({"ask-hook", "--rules", shell.file("bad.json")}, call("ls"));
+    EXPECT_NE(
+        Json::parse(run.out)["hookSpecificOutput"]["permissionDecisionReason"].get<std::string>().find("bad.json"),
+        std::string::npos);
+    // A value of the wrong type is a wrong file too, not a crash.
+    for (const char* wrong :
+         {R"([{"pattern": "^make", "reason": 7}])", R"([{"pattern": "^make", "reason": "x", "cwd": 5}])",
+          R"([{"pattern": "^make", "reason": "x", "action": null}])", R"({"pattern": "x"})"}) {
+        shell.write("typed.json", wrong);
+        run = shell.run({"ask-hook", "--rules", shell.file("typed.json")}, call("ls"));
+        ASSERT_EQ(run.status, 0) << wrong;
+        EXPECT_EQ(Json::parse(run.out)["hookSpecificOutput"]["permissionDecision"], "ask") << wrong;
+    }
+    // A hook input with values of other types asks nothing and does not fail.
+    EXPECT_EQ(shell.run({"ask-hook"}, R"({"tool_name": 7, "tool_input": {"command": "git tag v1"}})").status, 0);
+    EXPECT_EQ(shell.run({"ask-hook"}, R"({"tool_name": "Bash", "tool_input": "git tag v1", "cwd": 3})").out, "");
+    // A wrong option never gives the exit status 2, which would block every call: the call asks.
+    run = shell.run({"ask-hook", "--rule", "x"}, call("ls"));
+    EXPECT_EQ(run.status, 0);
+    EXPECT_NE(Json::parse(run.out)["hookSpecificOutput"]["permissionDecisionReason"].get<std::string>().find("--rule"),
+              std::string::npos);
+    run = shell.run({"ask-hook", "--rules", shell.file("none.json")}, call("ls"));
+    EXPECT_EQ(Json::parse(run.out)["hookSpecificOutput"]["permissionDecision"], "ask");
+}
+
+TEST(Cli, UsageRecordAndTheCooldown)
+{
+    Shell shell;
+    const std::string line = Json{{"context_window", {{"used_percentage", 40}}},
+                                  {"rate_limits",
+                                   {{"five_hour", {{"used_percentage", 96}, {"resets_at", Now + 1800}}},
+                                    {"seven_day", {{"used_percentage", 50}, {"resets_at", Now + 400000}}}}}}
+                                 .dump();
+    Outcome run = shell.run({"usage", "record", "--bot", "phee"}, line);
+    EXPECT_EQ(run.status, 0);
+    EXPECT_EQ(run.out, ""); // a status line script must stay silent
+    EXPECT_EQ(shell.run({"usage", "record", "--bot", "phee"}, "").status, 0);
+    // The same reading a moment later does not write the file again. After a minute it does, for the age.
+    shell.clock = Now + 30;
+    shell.run({"usage", "record", "--bot", "phee"}, line);
+    Usage kept = readUsage(shell.file("state/phee/usage.json"));
+    ASSERT_TRUE(kept.fiveHour);
+    EXPECT_EQ(kept.fiveHour->at, Now);
+    shell.clock = Now + 70;
+    shell.run({"usage", "record", "--bot", "phee"}, line);
+    kept = readUsage(shell.file("state/phee/usage.json"));
+    ASSERT_TRUE(kept.fiveHour);
+    EXPECT_EQ(kept.fiveHour->at, Now + 70);
+    shell.clock = Now + 70 + 120;
+    EXPECT_EQ(shell.run({"usage", "show", "--bot", "phee"}).out,
+              "phee: 5h 96% (2m old), 7d 50% (2m old), context 40% (2m old)\n");
+    EXPECT_EQ(Json::parse(shell.run({"usage", "show", "--bot", "phee", "--json"}).out)["five_hour"]["used"], 96);
+    EXPECT_EQ(shell.run({"usage", "show", "--bot", "nobody"}).out, "nobody: 5h unknown, 7d unknown, context unknown\n");
+    EXPECT_EQ(shell.run({"usage", "record", "--bot", "Bad Id"}, line).status, 2);
+
+    // The StopFailure hook: the cooldown lasts until the full window resets.
+    shell.started.clear();
+    run = shell.run({"cooldown", "--bot", "phee"}, R"({"hook_event_name": "StopFailure"})");
+    EXPECT_EQ(run.status, 0) << run.err;
+    {
+        TaskList list(shell.file("tasks.db"));
+        EXPECT_EQ(list.bot("phee")->cooldownUntil, Now + 1800);
+        EXPECT_EQ(list.notices().size(), 1U);
+    }
+    EXPECT_EQ(shell.started.size(), 1U);
+    // A bot with no reading cools down for the fallback.
+    shell.run({"cooldown", "--bot", "nocti", "--seconds", "600"});
+    EXPECT_EQ(shell.run({"cooldown", "--bot", "phee", "--clear"}).out, "phee: no cooldown\n");
+    TaskList list(shell.file("tasks.db"));
+    EXPECT_EQ(list.bot("phee")->cooldownUntil, 0);
+    EXPECT_EQ(list.bot("nocti")->cooldownUntil, shell.clock + 600);
+}
+
+TEST(Cli, TheRefreshCanBeTurnedOff)
+{
+    Shell shell;
+    shell.refresh = false;
+    shell.run({"tasks", "add", "a task"});
+    shell.run({"cooldown", "--bot", "phee"});
+    EXPECT_TRUE(shell.started.empty());
+    shell.refresh = true;
+    shell.run({"tasks", "cancel", "T-1"});
+    EXPECT_EQ(shell.started.size(), 1U);
+}
+
+TEST(Cli, StatusPrintsTextOrJson)
+{
+    Shell shell;
+    shell.run({"tasks", "add", "a task"});
+    shell.started.clear();
+    Outcome run = shell.run({"status", "--root", "/pw"});
+    EXPECT_EQ(run.status, 0);
+    EXPECT_NE(run.out.find("Tasks (1 open, 1 active, 0 done today)"), std::string::npos);
+    ASSERT_EQ(shell.started.size(), 3U);
+    EXPECT_EQ(shell.started[0][0], "/pw/workspace/tools/run-slot");
+    // The root of the list's settings, when no option names one.
+    shell.run({"tasks", "set", "work-root", "/elsewhere"});
+    shell.started.clear();
+    run = shell.run({"status", "--json"});
+    EXPECT_EQ(Json::parse(run.out)["counts"]["open"], 1);
+    ASSERT_EQ(shell.started.size(), 3U);
+    EXPECT_EQ(shell.started[0][0], "/elsewhere/workspace/tools/run-slot");
+}

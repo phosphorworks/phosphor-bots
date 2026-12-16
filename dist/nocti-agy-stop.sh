@@ -13,6 +13,13 @@ case "$bot" in
         exit 0
         ;;
 esac
+# Records the usage of the bot's account for the task list (docs/NOCTI.md),
+# beside the hook and with no wait for it.
+nocti="${NOCTI_BIN:-$(dirname "$0")/nocti}"
+[ -x "$nocti" ] || nocti=$(command -v nocti 2>/dev/null)
+if [ -n "$nocti" ] && command -v agy >/dev/null 2>&1; then
+    (timeout 20 agy usage --json 2>/dev/null | "$nocti" usage record --bot "$bot" --agy) </dev/null >/dev/null 2>&1 &
+fi
 line="${XDG_STATE_HOME:-$HOME/.local/state}/$bot/line"
 if [ -z "$(find "$line" -mmin -10 2>/dev/null)" ]; then
     printf '{}\n'

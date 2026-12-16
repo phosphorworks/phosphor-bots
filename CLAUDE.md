@@ -32,7 +32,7 @@ stdio, and one program runs more bots (`--bot ID`), each with its own persona.
 | `common/` | `bots_common`, namespace `Bots`: HTTP through libcurl, Discord's REST API and gateway, GitHub's REST API with ETags and as a GitHub App, Cloudflare Access JWTs, a small HTTP server, logging, the brand colors (`Brand.h`). Also what more bots need: settings from the environment (`Settings`), the state file (`JsonFile`), the service bot's thread (`EventLoop`) and `main()` (`serviceMain()` in `Service.h`), repository names and aliases (`RepoNames`), the clock (`Time`), `idOf()` and the user agents (`Discord.h`) |
 | `wisp/` | `wisp`, namespace `Wisp`: links the issues and pull requests a message names, keeps a card for each open pull request and issue, and posts pushes to a default branch and releases |
 | `glim/` | `glim`: files a help forum post as a GitHub issue when someone mentions it, adds what is new on the next mention, says in the post when the issue closes, and serves the staff API |
-| `nocti/` | `nocti`: a Claude Code or Antigravity session on Discord as a bot, an MCP server on stdio with MCP Tasks. `Persona` holds a bot's voice and fixed lines, `Config` its settings and folders, and `Bot` the gateway, the tools and the drafts |
+| `nocti/` | `nocti`: a Claude Code or Antigravity session on Discord as a bot, an MCP server on stdio with MCP Tasks. `Persona` holds a bot's voice and fixed lines, `Config` its settings and folders, and `Bot` the gateway, the tools and the drafts. `Tasks` is the shared task list in SQLite, and `TaskTools` has its MCP tools. `Cli` has the command modes with no bot (`nocti tasks`, `status`, `check`, `ask-hook`, `usage`, `cooldown`). `DirCheck` checks the directory of a task. `Usage` holds the usage file and the cooldown end. `AskRules` holds the rule table of the ask hook. `Status` gathers the facts of `nocti status`. `Fleet` makes the calls to Agent Fleet of Afterglow |
 | `dist/` | `nocti.env.sample`, `nocti-statusline.sh`, `nocti-agy-stop.sh`, and the example personas `nocti.persona.md`, `phee.persona.md`, `aster.persona.md`, `tavi.persona.md` and `cande.persona.md` |
 | `dist/freebsd/` | `build.sh`; `bot.rc.in` and `bot.post-install.in`, which `build.sh` fills in for each bot; and for each bot its package description and env sample |
 | `docs/` | `WISP.md`, `GLIM.md` and `NOCTI.md`: behavior, settings tables, install and security |
@@ -52,7 +52,8 @@ cmake --workflow --preset dev            # configure into build/, build, test
 ctest --test-dir build -R <name>         # one test
 ```
 
-- Needs a C++20 compiler, CMake 3.25, Ninja, libcurl 7.86 or later with WebSocket support, OpenSSL 3 and GoogleTest.
+- Needs a C++20 compiler, CMake 3.25, Ninja, libcurl 7.86 or later with WebSocket support, OpenSSL 3, SQLite 3.24 or
+  later and GoogleTest.
 - nlohmann/json comes from the system. If the system has none, `cmake/BotsDependencies.cmake` downloads the archive
   it pins (version, URL and SHA-256, changed together).
 - The root `CMakeLists.txt` sets `-Wall -Wextra -Wpedantic -Wshadow -Wconversion`. A change builds with no warnings
@@ -76,6 +77,12 @@ clang and libc++, the tests and the packages. CI does not build with Clang on Li
 - `docs/*.md`, the package descriptions and `dist/*.persona.md` are user-facing text.
 - Nocti names itself with `m_config.name`, its command with `m_config.command` and its files with `m_config.bot`,
   never with a literal "Nocti". Its fixed lines come from the `Persona`.
+- A test of Nocti starts no program of the user (`aglow`, `afterglow`, the tools of the workspace) and reaches no
+  file of the user. Code that starts a command takes a `CommandRunner`, and a test gives its own. A test opens its
+  task list in a temporary folder.
+- Only `Tasks.cpp` reads and writes the task list. Every change there is one transaction. A change of a task's
+  state, bot or route writes its line of the event log in that transaction.
+- A change of the task list says what the row must be, so that a repeated call changes nothing.
 
 ### License
 

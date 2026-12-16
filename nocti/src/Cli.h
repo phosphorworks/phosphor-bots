@@ -1,0 +1,44 @@
+// SPDX-FileCopyrightText: 2026 Phosphor Works Team
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#pragma once
+
+#include "Fleet.h"
+
+#include <cstdint>
+#include <functional>
+#include <iosfwd>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace Nocti {
+
+/// What the command modes read besides their arguments. The tests give their own.
+struct CliEnv
+{
+    CommandRunner run; ///< starts run-slot, pr-wait, afterglow and aglow; none: runCommand
+    std::function<std::int64_t()> now; ///< none: the clock
+    std::string cwd; ///< empty: the process's
+    /// Whether a write tells Agent Fleet to read the list again. None: yes, unless the process variable
+    /// NOCTI_FLEET_REFRESH is 0.
+    std::optional<bool> fleetRefresh;
+};
+
+/// The modes of `nocti` that are commands, not a bot: `tasks`, `status`, `check`, `ask-hook`, `usage` and
+/// `cooldown`. They read no env file and need no bot. Returns the exit status, or nothing when @p args (without
+/// the program's name) name none of them.
+///
+///   nocti tasks [list [--all|--active|--today] | show T-N | add [--dir DIR] [--bot BOT] [--big|--small]
+///               [--verify] REQUEST... | route T-N big|small | give T-N BOT | cancel T-N | answer T-N TEXT... |
+///               set [KEY [VALUE]]] [--json] [--db FILE]
+///   nocti status [--json] [--root DIR] [--db FILE]
+///   nocti check DIR AGENT [--root DIR] [--json]
+///   nocti ask-hook [--rules FILE]                  a PreToolUse hook: the call on standard input
+///   nocti usage record --bot ID [--agy] [--state DIR]   the status line JSON on standard input
+///   nocti usage show --bot ID [--state DIR] [--json]
+///   nocti cooldown --bot ID [--clear] [--seconds N] [--state DIR] [--db FILE]   a StopFailure hook
+std::optional<int> runCli(const std::vector<std::string>& args, std::istream& in, std::ostream& out, std::ostream& err,
+                          const CliEnv& env = {});
+
+} // namespace Nocti

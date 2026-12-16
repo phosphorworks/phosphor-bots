@@ -59,6 +59,7 @@ Before a message reaches the session, the pre-harness checks it:
 | `discord_allowed()` | who the owner trusts and allowed, and until when, and the agents (`trust=agent`) with their weight |
 | `discord_freeze(channel, message, kind)` | ices the author of a message that tried what the session refuses (below) |
 | `discord_cancel(mark)` | takes back a post queued for its turn or held until the owner is home, before it goes; one that left already is an error saying how |
+| `task_open`, `task_claim`, `task_update`, `task_finish`, `task_report` | the shared task list (see [The task list](#the-task-list)) |
 
 Only the owner's reaction on a draft counts. A draft Nocti cannot see answered through the gateway (a reconnect) is
 asked of Discord every 15 s while a tool waits on it.
@@ -248,6 +249,13 @@ fresh (10 minutes); in Claude Code's `~/.claude/settings.json`:
 or call it from the status line script you have. Another bot's line starts with its ID, in
 `~/.local/state/ID/line`: give the ID to the script, as `nocti-statusline.sh phee`.
 
+The script also records the usage of the bot's account from the JSON on its standard input (see
+[The usage file](#the-usage-file)). It reads its standard input to the end, for 2 seconds at most. A status line
+script of your own must therefore read the JSON first and give it to this script:
+
+    input=$(cat)
+    printf '%s' "$input" | ~/.local/bin/nocti-statusline.sh phee
+
 ## Permission prompts
 
 With `NOCTI_RELAY=1`, Nocti declares Claude Code's permission relay: when the session asks to use a tool (Bash, Write,
@@ -256,6 +264,9 @@ His ✅ or ❌ on it, or a reply `yes abcde` or `no abcde` with its id, in his D
 open, and the first answer counts. No one else's answer counts, the approver's neither, and an answer never reaches the
 session. Discord keeps the owner's DMs, so a call that hits a secret rule of the outbound filter (a token, a key, a
 secret value, an env line) is withheld from the card: answer it in the terminal. Off by default.
+
+After Nocti hands the owner's answer to Claude Code, it tells Agent Fleet of Afterglow the new state of its pane. It
+runs `aglow run agent-fleet report working`, or `report idle` for a deny. It does so only in a pane of Afterglow.
 
 ## Events
 
@@ -293,13 +304,253 @@ subcommands.
 | `/nocti approver on user [time]`, `approver off` | the owner | someone whose DMs get each draft too (above) |
 | `/nocti tone [channel] [tone]` | the owner | a channel's tone, playful or serious (above); alone, every channel's |
 
+## The task list
+
+Every `nocti` process of the user opens one task list, the SQLite file `~/.local/state/nocti-shared/tasks.db`
+(`XDG_STATE_HOME`, folder 700, file 600, WAL mode). No other process is needed. `NOCTI_TASKS_DB` names another
+file. Set it in the env file of every bot. Set it also in the environment of the command modes and hooks, because
+a command mode reads no env file. A bot and a command with different values use different lists.
+
+A task has an id (`T-41`), the request, the directory, the bot, the account, a state and its pull requests.
+
+| State | Meaning |
+| --- | --- |
+| `open` | No bot has it. It can be for one bot only, and it can have a reason why it stays open |
+| `claimed` | A bot took it |
+| `working` | The bot works on it |
+| `review` | Its pull requests wait for their checks or for a review |
+| `done`, `failed` | It ended. A failed task has its reason |
+
+- A claim is one change that only an open task takes, so of two bots that claim one task, one gets it.
+- Every other change of a tool says what the task must be. A repeated call changes nothing and reports no error.
+- Each change is one transaction, with its line of the event log when the state, the bot or the route changes. A
+  crash leaves the task as it was before the change.
+- `nocti tasks answer` answers one question with each call. A repeat answers the next open question, or reports
+  that none is open.
+- Only `nocti` writes the file, by convention. Any process of the user can write it, as for every file of the user.
+- The file holds the requests and the reports. `nocti` logs what ran or failed, never what was said.
+
+A session uses the list through these tools. They are the same for Claude Code and Antigravity.
+
+| Tool | What it does |
+| --- | --- |
+| `task_open(request, directory, origin, prs)` | opens a task for a request that came to the bot directly (a mention, a reply, a prompt typed in its pane) and claims it |
+| `task_claim(task, directory)` | claims an open task for the bot |
+| `task_update(task, state, progress, prs, directory)` | sets the state (`working` or `review`), a short progress line, the pull requests or the directory of a task that the bot has |
+| `task_finish(task, result, reason)` | ends a task that the bot has as `done` or `failed` |
+| `task_report(task, text)` | keeps the report of a task that the bot has, 16000 bytes at most. A task has one report |
+
+After a write, `nocti` runs `aglow run agent-fleet refresh`, so that Agent Fleet of Afterglow reads the list again.
+It ignores a failure. A bot does not wait for the command. A command mode waits for it, for 5 seconds at most.
+`NOCTI_FLEET_REFRESH=0` turns the call off, in the env file for a bot and in the environment for a command mode.
+
+### The directory of a task
+
+Every task names its directory. Before a bot claims a task, the directory must pass this check:
+
+1. It is inside the folder that holds the repositories. That is `NOCTI_WORK_ROOT`, else the `work-root` setting of
+   the list, else the nearest folder above the directory that holds `workspace/workspace.repos`. The folder of a
+   change set (`.worktrees/SET`) is never that folder.
+2. It is a worktree of a change set (`.worktrees/SET/REPO`), for work in one repository, or the `workspace`
+   checkout, for work across repositories or on the tooling. The main checkout of another repository fails, because
+   every session shares it.
+3. Its checkout has `.claude/settings.json` for Claude Code, or `.agents/` for Antigravity.
+
+A task that fails the check stays open, and its reason says why (`no .claude setup`). `nocti check DIR AGENT` runs
+the same check from a shell, with `claude` or `agy` as `AGENT`. Its exit status is 0 when the directory passes, and 1
+with the reason when it does not.
+
+### `nocti tasks`
+
+`nocti tasks` reads and changes the list from a shell. It reads no env file and needs no bot.
+
+| Command | What it does |
+| --- | --- |
+| `nocti tasks list [--all\|--active\|--today]` | lists the tasks, one to a line: the active ones (the default), all, or those that ended today |
+| `nocti tasks show T-N` | shows one task with its goals, questions, report and events |
+| `nocti tasks add [--dir DIR] [--bot BOT] [--big\|--small] [--verify] REQUEST...` | opens a task. The options stand before the request: after its first word, every word is text |
+| `nocti tasks route T-N big\|small` | sets the size. An open task loses its bot, so that its route is decided again |
+| `nocti tasks give T-N BOT` | gives the task to a bot. It is open again, for that bot only |
+| `nocti tasks cancel T-N` | ends the task as failed, with the reason `canceled` |
+| `nocti tasks answer T-N TEXT...` | answers the oldest open question of the task |
+| `nocti tasks set [KEY [VALUE]]` | shows or sets a setting of the list |
+
+`--json` prints JSON in place of text, and `--db FILE` names another list. Give both before the text of `add` and
+`answer`.
+
+| Setting | Default | Value |
+| --- | --- | --- |
+| `usage-stop` | `95` | 0 to 100: a bot at this percentage of a usage window gets no new task |
+| `slot-ask` | `on` | `on` or `off`: a build slot held over 15 minutes asks the owner |
+| `work-root` | found at a bot's first session | the folder that holds the repositories, for `nocti status` and for the directory check of a claim when `NOCTI_WORK_ROOT` is not set |
+
+### `nocti status`
+
+`nocti status` prints the state of the bots as text. `--json` prints the same as JSON. It works over ssh:
+`ssh desk nocti status`. It has these parts:
+
+- each bot with its account, session, usage windows, cooldown and task
+- the active tasks
+- the build slots and their waiters
+- the runs of `pr-wait`
+- the mux sessions of Afterglow with their windows
+- the notices
+
+| Part | Source |
+| --- | --- |
+| Bots, tasks, notices | the task list |
+| Whether a session runs a bot | the lock `~/.local/state/ID/ID.lock`, read from `/proc/locks`. The command takes no lock. Only Linux has that file: on another system every bot shows `no session` |
+| Usage windows | each bot's `usage.json` (below) |
+| Slots and waiters | `workspace/tools/run-slot --status --json` |
+| PR waits | `workspace/tools/pr-wait --status --json` |
+| Sessions and windows | `afterglow mux ls --json` |
+
+The two tools of the workspace repository are under the `work-root` setting, or under `--root DIR`. A source that
+gives no answer in 5 seconds shows as `unknown`.
+
+## Usage, cooldowns and accounts
+
+Each bot has one AI account. `NOCTI_ACCOUNT` in its env file names the account, and the bot gives that name to the
+task list with each claim. `NOCTI_TASK_ROLES` names the roles that the bot takes (`lead`, `worker`, `reviewer`,
+`verifier`), and `NOCTI_MODELS` the model of each role, as `role=model`.
+
+### The usage file
+
+`~/.local/state/ID/usage.json` holds the last reading of each usage window of the bot's account, and of the context
+window of its last session. `nocti usage record --bot ID` reads the status line JSON of Claude Code on its standard
+input and writes the file. `dist/nocti-statusline.sh` calls it with the JSON that the script gets (see
+[The status line](#the-status-line)). It writes the file for a new value, and each minute for the age of the reading.
+
+- Claude Code gives `rate_limits.five_hour` and `rate_limits.seven_day` only to a running session of a subscription
+  account, after its first answer. Each window can be absent. A window that the JSON lacks keeps its last reading
+  with the time of that reading.
+- A reading is `unknown` when its window reset since, or when it is too old: 5 hours for the five-hour window, 24
+  hours for the seven-day window, 10 minutes for the context.
+- `nocti usage show --bot ID` prints the windows with their age.
+- For Antigravity, `agy usage --json | nocti usage record --bot ID --agy` writes the file, and
+  `dist/nocti-agy-stop.sh` runs it at the end of a turn. Antigravity does not document the fields of that JSON.
+  The reader takes the form of Claude Code's `rate_limits`. It also takes a list `quotas`, `limits` or `windows`.
+  An entry of the list has a name, `used_percentage` or `remaining_fraction`, and `resets_at` or `reset_time`.
+  Another form records nothing.
+
+### Cooldowns
+
+A rate-limit error of a session starts a cooldown for its bot. `nocti cooldown --bot ID` is the command of a
+`StopFailure` hook with the matcher `rate_limit`. The cooldown ends when the full window of the usage file resets (a
+window at 90% or more, the later one of two). Without such a window it ends at the next reset that the file knows,
+or else after `--seconds N` (3600 by default, 60 to 604800). The task list keeps the end of the cooldown and one
+notice. `nocti cooldown --bot ID --clear` ends the cooldown.
+
+### One configuration directory for each Claude bot
+
+By default, every Claude Code session of the user reads `~/.claude.json`, so every session loads every bot and uses
+one login. To tie a bot to its account, give each Claude bot a configuration directory of its own. Do these steps
+for each bot, here Phee:
+
+1. Make the directory:
+
+       install -d -m 700 ~/.claude-phee
+
+2. Log in with the bot's account:
+
+       CLAUDE_CONFIG_DIR=~/.claude-phee claude auth login
+
+3. Write `~/.claude-phee/mcp.json` with only the bot's own MCP server:
+
+       {"mcpServers": {"phee": {"command": "/home/USER/.local/bin/nocti", "args": ["--bot", "phee"]}}}
+
+   Write the full path of `nocti` in place of `/home/USER/.local/bin/nocti`.
+   The connectors of the account on claude.ai follow the login into every directory. Step 7 starts the session
+   with `--strict-mcp-config`, so that it loads this file and nothing else.
+
+4. Write `~/.claude-phee/settings.json`. It names the bot for the build slots and the shared memory directory, and
+   it sets the status line and the two hooks:
+
+       {
+         "env": {"RUN_SLOT_HOLDER": "phee"},
+         "autoMemoryDirectory": "~/.claude/projects/PROJECT/memory",
+         "statusLine": {"type": "command", "command": "~/.local/bin/nocti-statusline.sh phee"},
+         "hooks": {
+           "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "~/.local/bin/nocti ask-hook"}]}],
+           "StopFailure": [{"matcher": "rate_limit", "hooks": [{"type": "command", "command": "~/.local/bin/nocti cooldown --bot phee"}]}]
+         }
+       }
+
+   In place of `PROJECT`, write the folder of the project under `~/.claude/projects/` whose memory the bots share.
+
+5. Install the plugins of the repositories in the directory:
+
+       CLAUDE_CONFIG_DIR=~/.claude-phee ~/Projects/phosphor-works/workspace/tools/setup
+
+6. In `~/.config/phee/phee.env`, set `NOCTI_ACCOUNT` to the name of the account, such as `claude-2`.
+7. Start the bot's sessions with the directory and only its own server:
+
+       CLAUDE_CONFIG_DIR=~/.claude-phee claude --strict-mcp-config --mcp-config ~/.claude-phee/mcp.json \
+           --dangerously-load-development-channels server:phee
+
+   A new directory starts its sessions in auto mode. Set the permission mode that you want in its `settings.json`.
+
+What a bot's directory holds of its own, and what it shares with the other directories:
+
+| Item | Own or shared |
+| --- | --- |
+| The login (`.credentials.json`, and the account in `.claude.json`) | Own |
+| `.claude.json` (the trust of each project, the MCP state of each project) | Own |
+| `settings.json` with its hooks, status line and `env` | Own |
+| The plugins and their marketplaces, `skills/` | Own: `tools/setup` installs the plugins in each directory |
+| Transcripts, history, sessions and the usage limits | Own |
+| The connectors of the account on claude.ai | They follow the login, not the directory. `--strict-mcp-config` keeps them out of a session |
+| The `.claude/settings.json` and the `.mcp.json` of a project | Shared: they are files of the project. `--strict-mcp-config` keeps the servers of `.mcp.json` out of a bot's session |
+| The memory | Own by default (under `projects/`). Shared only through `autoMemoryDirectory` |
+
+## The ask rules
+
+A rule can make a bot ask the owner before a call. `nocti ask-hook` is the command of a `PreToolUse` hook on `Bash`
+(step 4 above). It reads the call on its standard input. For a call that a rule matches, it answers `ask` with the
+reason of the rule. Claude Code then shows its permission prompt with that reason, in the terminal and, with
+`NOCTI_RELAY=1`, on the relay card. For every other call it prints nothing, and the settings of Claude Code decide.
+A rule never allows a call.
+
+| Default rule | Asks for | Does not ask for |
+| --- | --- | --- |
+| A tag | `git tag NAME` with any option that makes or deletes a tag, `git push` of a tag (`--tags`, `refs/tags/`, `vX.Y.Z`) | `git tag` with no name, `-l`, `--list`, `--contains` and the other options that only list |
+| A release | `gh release create`, `edit`, `delete`, `upload` | `gh release view`, `list` |
+| A packaging dispatch | `gh workflow run` that names `packaging` or runs in a `packaging` checkout, `gh api` on the `dispatches` of `packaging` | a workflow of another repository |
+| A forced push without a lease | `git push --force`, `-f`, `+BRANCH` | `git push --force-with-lease` |
+
+A merge does not ask: `gh pr merge` and `tools/pr-wait --merge` match no rule.
+
+- The hook reads each command of the line by itself. It splits the line at `;`, `&`, `|`, parentheses and a new
+  line outside quotes. It skips a comment, and what stands before a command: a keyword of the shell (`do`, `then`),
+  a wrapper (`env`, `time`, `sudo`) and variable assignments.
+- The hook does not read a here-document as one. Each line of it counts as a command, so a line there that looks
+  like a tag or a forced push asks.
+- The rules are a guardrail for the plain commands that a session types. They are not a security boundary.
+- `nocti ask-hook --rules FILE` reads more rules from a JSON file, before the defaults:
+
+      [
+        {"pattern": "^make deploy", "reason": "a deploy"},
+        {"pattern": "^git tag test-", "action": "pass"}
+      ]
+
+  | Key | Value |
+  | --- | --- |
+  | `pattern` | an ECMAScript regular expression, searched in one command. Start it with `^` to match from the first word |
+  | `reason` | what the prompt says. An `ask` rule needs it |
+  | `action` | `ask` (the default), or `pass`: the rules after it do not see the command |
+  | `cwd` | optional: a regular expression that the directory of the call must match |
+
+  With a rules file that is missing or wrong, every Bash call asks, and the reason says what is wrong. A wrong
+  option of the hook has the same effect.
+
 ## What it keeps
 
 `~/.local/state/nocti/` (`XDG_STATE_HOME`, folder 700; another bot's is `~/.local/state/ID/`): `people.json` (who is trusted, untrusted, allowed and until
 when, and each agent with its weight, by id), `direct.json` (when each direct post of the last day went, by the message it answered), `greetings.json` (each
 stranger greeted within `NOCTI_GREET_HOURS`: their id and when), `admins.json` (each server's admin role), `tones.json` (each channel's tone the owner set), `line` (the status line, while Nocti runs), `away.json` (the mode and until when, the approver and until when, each
-queued and held post with its text, and how each one of the last day left), and
-`nocti.lock`. `people.json` also holds each ice: its end and its strikes of the last 7 days. Drafts, and the last 500 messages that reached the session, are kept in memory only. It
+queued and held post with its text, and how each one of the last day left), `usage.json` (the last reading of each
+usage window of the bot's account), and
+`nocti.lock`. The task list is one file for all bots, `~/.local/state/nocti-shared/tasks.db`. `people.json` also holds each ice: its end and its strikes of the last 7 days. Drafts, and the last 500 messages that reached the session, are kept in memory only. It
 logs to stderr what ran or failed, never what was said.
 
 One session drives Nocti at a time: the first to start takes the lock, and the tools of another one say so. The other
@@ -372,6 +623,12 @@ portal shows no default install settings to save.
    | `NOCTI_COMMAND` | the ID | 1 to 32 lowercase letters, digits, dashes and underscores: the slash command |
    | `NOCTI_PERSONA` | none: Nocti's lines | the persona file (above) |
    | `NOCTI_CARD` | none | a local copy of the bot's agent card, Markdown; a relative path is in the env file's folder. Its introduction must pass the outbound rules |
+   | `NOCTI_ACCOUNT` | none | the name of the AI account that the bot's sessions use, such as `claude-2`: 1 to 100 letters, digits, dashes, underscores and dots. The task list shows it |
+   | `NOCTI_TASK_ROLES` | none | the roles that the bot takes, separated by commas: `lead`, `worker`, `reviewer`, `verifier` |
+   | `NOCTI_MODELS` | none | the model of each role, as `role=model` separated by commas |
+   | `NOCTI_TASKS_DB` | `~/.local/state/nocti-shared/tasks.db` | the file of the shared task list, as an absolute path |
+   | `NOCTI_WORK_ROOT` | found from a task's directory | the folder that holds the repositories, as an absolute path |
+   | `NOCTI_FLEET_REFRESH` | `1` | `0`: the bot does not run `aglow run agent-fleet refresh` after a write to the task list |
 
    A key it does not know, a key set twice, an id that is no id, and a file that other users may read stop it, naming
    what is wrong.
