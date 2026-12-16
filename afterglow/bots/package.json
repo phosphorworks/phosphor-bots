@@ -1,7 +1,7 @@
 {
   "id": "bots",
   "name": "Bots",
-  "description": "Shows the bots of nocti beside Agent Fleet, with a bottom panel, the request line of a pane, the task list and the spawn steps",
+  "description": "Shows the bots of nocti beside Agent Fleet, with a bottom panel, the request block of a pane, the task list, the configuration of a bot and the spawn steps",
   "version": "0.1.0",
   "api_version": 1,
   "entry": "main",
@@ -35,17 +35,17 @@
     "tasks": {
       "summary": "Choose an active task of the task list, then an action for it",
       "usage": "[print]",
-      "palette": "Active tasks…"
+      "palette": "Tasks: active"
     },
     "tasks-all": {
       "summary": "Choose a task from all tasks of the task list, then an action for it",
       "usage": "[print]",
-      "palette": "All tasks…"
+      "palette": "Tasks: all"
     },
     "tasks-today": {
       "summary": "Choose a task that ended today, then an action for it",
       "usage": "[print]",
-      "palette": "Tasks done today…"
+      "palette": "Tasks: done today"
     },
     "task": {
       "summary": "Open the menu of a task, or run one action on it",
@@ -58,6 +58,11 @@
     },
     "refresh": {
       "summary": "Read the state of the bots again, and tell Agent Fleet to read its sections again"
+    },
+    "bot-config": {
+      "summary": "Show the configuration of a bot in a pager: its account, roles, reviewer, verifier and ask rules",
+      "usage": "[BOT]",
+      "palette": "Show the configuration of a bot…"
     }
   }
 }

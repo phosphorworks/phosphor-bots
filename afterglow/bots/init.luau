@@ -1,7 +1,7 @@
 -- SPDX-FileCopyrightText: 2026 Phosphor Works Team
 -- SPDX-License-Identifier: GPL-3.0-or-later
 
--- The entry module of bots: the bottom panel, the request line of a pane,
+-- The entry module of bots: the bottom panel, the request block of a pane,
 -- the task list, the commands of the palette and the spawn steps. It reads
 -- the state of the bots from `nocti fleet ...`, and it changes a task only
 -- through `nocti tasks ...`. `view.luau` holds what it shows, as values.
@@ -28,7 +28,7 @@ local activeTab = "slots"
 -- By tab: the first data row that shows, from 0.
 local scrolls: { [string]: number } = {}
 local shown = true
--- By pane: the task of its `agent_x_task` variable, the request line that it shows, and whether it ever got one.
+-- By pane: the task of its `agent_x_task` variable, the request block that it shows, and whether it ever got one.
 local taskPanes: { [number]: string } = {}
 local lined: { [number]: string } = {}
 local hadLine: { [number]: boolean } = {}
@@ -152,7 +152,7 @@ end
 local MaxDraw = 40
 
 -- The effects that make every window and pane show the state: the bottom
--- panel, the request lines and the commands of the palette. An area or a
+-- panel, the request blocks and the commands of the palette. An area or a
 -- list of commands that did not change is not sent again. With @p resend,
 -- all of it goes out again: Afterglow can refuse an effect (a limit of
 -- effects in a second, a pane that closed), and tells a draw nothing of it.
@@ -163,14 +163,15 @@ local function redraw(terminal: any, resend: boolean?): { any }
     if type(terminal) ~= "table" then
         return out
     end
-    local lines = view.panelLines(panel, activeTab, scrolls[activeTab] or 0, problem)
-    local key = json.encode(lines)
     local liveWindows: { [number]: boolean } = {}
     for _, window in ipairs(terminal.windows) do
         liveWindows[window.id] = true
     end
     for _, window in ipairs(terminal.windows) do
         local pane = windowPane(terminal, window)
+        -- The columns of the tab fit the width of each window.
+        local lines = view.panelLines(panel, activeTab, scrolls[activeTab] or 0, problem, window.cols)
+        local key = json.encode(lines)
         if #out >= MaxDraw then
             break
         elseif pane and shown and (resend or docked[window.id] ~= key) then
@@ -203,7 +204,7 @@ local function redraw(terminal: any, resend: boolean?): { any }
             livePanes[pane.id] = true
             local task = taskPanes[pane.id]
             local request = if config.request_lines and task then view.request(panel, task) else nil
-            local wanted = if request then task .. "\1" .. request.line .. "\1" .. request.text else nil
+            local wanted = if request then task .. "\1" .. request.line .. "\1" .. request.text .. "\1" .. request.state else nil
             local due = if pass == 1 then wanted ~= lined[pane.id] else resend and wanted == lined[pane.id] and (request ~= nil or hadLine[pane.id] == true)
             if due and not drawn[pane.id] and #out < MaxDraw then
                 drawn[pane.id] = true
@@ -211,7 +212,7 @@ local function redraw(terminal: any, resend: boolean?): { any }
                     resendFrom = index
                 end
                 if request then
-                    add(out, afterglow.dock(pane, { id = RequestDock, edge = "top", scope = "pane", lines = { view.requestLine(task, request) } }))
+                    add(out, afterglow.dock(pane, { id = RequestDock, edge = "top", scope = "pane", size = 2, lines = view.requestLines(task, request) }))
                     hadLine[pane.id] = true
                 else
                     add(out, afterglow.undock(pane, RequestDock, "pane"))
@@ -374,7 +375,7 @@ local function taskAction(ev: any, task: any, action: string, argument: string?)
         add(out, afterglow.focus(target))
         return out, nil
     elseif action == "messages" then
-        local data, why = run("show", nocti({ "tasks", "show", task.id }, true, false), { timeout_ms = NoctiMs, max_bytes = 262144 })
+        local data, why = run("show", nocti({ "tasks", "show", task.id }, true, true), { timeout_ms = NoctiMs, max_bytes = 262144 })
         if not data then
             return out, why
         end
@@ -385,7 +386,7 @@ local function taskAction(ev: any, task: any, action: string, argument: string?)
         local _, err = afterglow.await(afterglow.overlay(pane, { "less" }, {
             stdin = data.stdout,
             capture = "none",
-            title = task.id .. " · messages",
+            title = "nocti tasks show " .. task.id,
             width = "90%",
             height = "90%",
             -- The options of the user's LESS can end the pager at once for a short text.
@@ -518,8 +519,10 @@ local function chooseTask(ev: any, filter: string): ({ any }, string?)
     if not items then
         return { afterglow.notify("Tasks", "The task list has no task for this filter.", pane) }, nil
     end
-    local titles = { all = "Tasks · all", active = "Tasks · active", today = "Tasks · done today" }
-    local chosen, closed = ask(afterglow.select(pane, titles[filter], items))
+    local titles = { all = "Tasks: all", active = "Tasks: active", today = "Tasks: done today" }
+    local chosen, closed = ask(afterglow.select(pane, titles[filter], items, {
+        note = "Enter opens the actions of a task. The palette has Tasks: all, Tasks: active and Tasks: done today.",
+    }))
     if not chosen then
         return {}, closed
     end
@@ -550,7 +553,9 @@ end
 -- Stops the run that holds a build slot, with `run-slot --free`. @p known
 -- is the command of the palette: its `slot`, and the `holder` that its title
 -- named. The package reads the slots again first, and stops nothing when
--- the slot has another holder now. A run with no client asks first.
+-- the slot has another holder or another run now. `--pid` gives run-slot the
+-- pid of that run, so a run that takes the slot later keeps running. A run
+-- with no client asks first.
 local function freeSlot(ev: any, known: any, sure: boolean): ({ any }, string?)
     settled()
     local out, read = refresh(ev.terminal)
@@ -567,6 +572,10 @@ local function freeSlot(ev: any, known: any, sure: boolean): ({ any }, string?)
         return out, string.format("slot %d has no run that this command can stop now", known.slot)
     elseif now.holder ~= known.holder then
         return out, string.format("slot %d has another holder now (%s): nothing stops", known.slot, if now.holder ~= "" then now.holder else "no name")
+    elseif known.pid ~= nil and now.pid ~= known.pid then
+        return out, string.format("slot %d has another run now: nothing stops", known.slot)
+    elseif now.pid == nil then
+        return out, string.format("slot %d names no pid: nothing stops", known.slot)
     end
     local holder = if known.holder ~= "" then known.holder else "no name"
     if not sure then
@@ -582,7 +591,7 @@ local function freeSlot(ev: any, known: any, sure: boolean): ({ any }, string?)
             return out, why
         end
     end
-    local data, why, terminal = run("free", { tool, "--free", tostring(known.slot) }, { timeout_ms = 30000 })
+    local data, why, terminal = run("free", { tool, "--free", tostring(known.slot), "--pid", tostring(now.pid) }, { timeout_ms = 30000 })
     for _, effect in ipairs(changed(terminal or ev.terminal)) do
         add(out, effect)
     end
@@ -597,10 +606,76 @@ local function freeSlot(ev: any, known: any, sure: boolean): ({ any }, string?)
     return out, nil
 end
 
+-- The configuration of a bot in a pager over the pane: `nocti config BOT`,
+-- with the ask rules of its preset. With no bot in @p args, a dialog asks
+-- for one.
+local function botConfig(ev: any): ({ any }, string?)
+    local out: { any } = {}
+    local pane = dialogPane(ev)
+    local botId = view.botId(ev.args[1])
+    if ev.args[1] and not botId then
+        return out, "the argument is the id of a bot"
+    end
+    if not botId then
+        if not pane then
+            return out, "name a bot: no pane to ask on"
+        end
+        local data, why = fleet({ "spawn" })
+        if not data then
+            return out, why
+        end
+        local items = {}
+        if type(data.bots) == "table" then
+            for _, bot in ipairs(data.bots) do
+                local id = type(bot) == "table" and view.botId(bot.id) or nil
+                if id and #items < 32 then
+                    table.insert(items, { id = id, title = view.displayName(id) })
+                end
+            end
+        end
+        if #items == 0 then
+            return out, "the task list knows no bot yet"
+        end
+        local chosen, closed = ask(afterglow.select(pane, "Configuration of a bot", items, {
+            note = "From the task list and the ask rules of the bot. The spawn steps do not change it.",
+        }))
+        if not chosen then
+            return out, closed
+        end
+        botId = chosen.id
+    end
+    local words = { "config", botId :: string }
+    local preset = view.preset(config.bots, botId :: string)
+    if preset and preset.ask_rules then
+        table.insert(words, "--rules")
+        table.insert(words, preset.ask_rules)
+    end
+    local data, why = run("config", nocti(words, true, false), { timeout_ms = NoctiMs, max_bytes = 65536 })
+    if not data then
+        return out, why
+    end
+    if hasClient(ev) or not pane then
+        say(out, ev, data.stdout)
+        return out, nil
+    end
+    local _, err = afterglow.await(afterglow.overlay(pane, { "less" }, {
+        stdin = data.stdout,
+        capture = "none",
+        title = view.displayName(botId :: string) .. "'s configuration",
+        width = "70%",
+        height = "60%",
+        env = { LESS = false },
+    }))
+    if err and err.code ~= "cancelled" then
+        return out, "the pager did not open: " .. view.clean(err.message, 200)
+    end
+    return out, nil
+end
+
 -- The directory of a new bot: the worktree of a new change set, an existing
 -- worktree or the workspace checkout. Nil with no reason when the owner
 -- closed a dialog.
-local function chooseDirectory(pane: any, data: any): (string?, string?)
+local function chooseDirectory(pane: any, data: any, step: string): (string?, string?)
     local worktrees = {}
     if type(data.worktrees) == "table" then
         for _, worktree in ipairs(data.worktrees) do
@@ -622,7 +697,9 @@ local function chooseDirectory(pane: any, data: any): (string?, string?)
     if #items == 0 then
         return nil, "the folder of the repositories is not known: set the work_root option, or `nocti tasks set work-root DIR`"
     end
-    local kind, closed = ask(afterglow.select(pane, "Spawn a bot · Directory", items))
+    local kind, closed = ask(afterglow.select(pane, step, items, {
+        note = "A new change set runs tools/change start before the bot starts.",
+    }))
     if not kind then
         return nil, closed
     end
@@ -633,21 +710,20 @@ local function chooseDirectory(pane: any, data: any): (string?, string?)
         local worktree = picked and worktrees[tonumber(picked.id) or 0] or nil
         return if worktree then worktree.path else nil, why
     end
-    local named, unnamed = ask(afterglow.prompt(pane, "Name of the change set"))
+    local named, unnamed = ask(afterglow.prompt(pane, "4 · Change set name and repositories", "", {
+        note = "The name, then the repositories, with spaces between: fix-x PlasmaZones. It runs tools/change start NAME REPO... before the start.",
+    }))
     if not named then
         return nil, unnamed
     end
-    local set = view.setName(named.text)
+    local first, rest = string.match(named.text, "^[%s,]*([^%s,]*)(.*)$")
+    local set = view.setName(first)
     if not set then
         return nil, "the name of a change set has letters, digits, ., _ and -, with a letter or a digit first"
     end
-    local listed, unlisted = ask(afterglow.prompt(pane, "Repositories of " .. set .. " (names with spaces between)"))
-    if not listed then
-        return nil, unlisted
-    end
-    local repos = view.repoNames(listed.text)
+    local repos = view.repoNames(rest)
     if not repos then
-        return nil, "give 1 to 16 names of repositories, with spaces between them"
+        return nil, "give the name of the change set, then 1 to 16 names of repositories, with spaces between them"
     end
     local argv = { data.change, "start", set }
     for _, repo in ipairs(repos) do
@@ -693,7 +769,8 @@ local function spawn(ev: any): ({ any }, string?)
             if id and not byId[id] and #botItems < 32 then
                 byId[id] = bot
                 local _, missing = view.preset(config.bots, id)
-                table.insert(botItems, { id = id, title = text(view.clean(bot.title, 300), id) .. (if missing then " · no preset" else "") })
+                local tone = if missing then "muted" else view.selectTone(bot.tone)
+                table.insert(botItems, { id = id, title = text(view.clean(bot.title, 300), id) .. (if missing then " · no preset" else ""), tone = tone })
             end
         end
     end
@@ -707,7 +784,11 @@ local function spawn(ev: any): ({ any }, string?)
         return {}, "the first argument is the id of a bot"
     end
     if not botId then
-        local chosen, closed = ask(afterglow.select(pane, "Spawn a bot · Bot", botItems))
+        local stop = if type(data.usage_stop) == "number" then math.floor(data.usage_stop) else 95
+        local router = if type(data.router) == "string" then view.clean(data.router, 32) else "The router"
+        local chosen, closed = ask(afterglow.select(pane, "1 · Bot preset · usage read now", botItems, {
+            note = string.format("Each window shows its age. %s gives no new task to a bot at %d%% of either window.", router, stop),
+        }))
         if not chosen then
             return {}, closed
         end
@@ -737,7 +818,8 @@ local function spawn(ev: any): ({ any }, string?)
             end
         end
     else
-        local taskItems = { { id = "none", title = "No task" } }
+        local router = if type(data.router) == "string" then view.clean(data.router, 32) else "the router"
+        local taskItems = {}
         if type(data.tasks) == "table" then
             for _, open in ipairs(data.tasks) do
                 local id = type(open) == "table" and view.taskId(open.id) or nil
@@ -746,7 +828,8 @@ local function spawn(ev: any): ({ any }, string?)
                 end
             end
         end
-        local chosen, closed = ask(afterglow.select(pane, "Spawn a bot · Task", taskItems))
+        table.insert(taskItems, { id = "none", title = "none: wait for a hand-off from " .. router, tone = "muted" })
+        local chosen, closed = ask(afterglow.select(pane, "2 · Task for " .. view.displayName(botId :: string), taskItems))
         if not chosen then
             return {}, closed
         end
@@ -761,18 +844,20 @@ local function spawn(ev: any): ({ any }, string?)
         end
     else
         local wrong
-        directory, wrong = chooseDirectory(pane, data)
+        directory, wrong = chooseDirectory(pane, data, "3 · Directory for " .. (task or view.displayName(botId :: string)))
         if not directory then
             return {}, wrong
         end
     end
 
-    -- 4. The check of the directory. A check that fails starts nothing.
-    local check = nocti({ "check", directory :: string, agent }, false, true)
+    -- 4. The check of the directory and of the bot, with the environment of the preset. A check that fails
+    -- starts nothing. Its lines show in a notice either way.
+    local check = nocti({ "check", directory :: string, agent, "--bot", botId :: string }, true, true)
     local passed, failed = run("check", check, { timeout_ms = 10000, env = preset.env })
     if not passed then
-        return {}, "the directory does not pass the check: " .. (failed or "no result")
+        return {}, "the check failed: " .. (failed or "no result")
     end
+    local checked = view.checkLines(passed.stdout)
 
     -- 5. The task is for this bot, which claims it at its start.
     local prompt: string? = nil
@@ -791,6 +876,22 @@ local function spawn(ev: any): ({ any }, string?)
     local options = { cwd = directory, env = env }
     -- Afterglow applies 20 effects of a script in a second, and 3 new panes in 10 seconds. A start past a
     -- limit waits and goes again, because the task is given to the bot already.
+    if preset.open == "detached" then
+        -- A mux session that no window shows: `afterglow mux attach NAME` shows it. A new session takes the
+        -- environment of `afterglow mux new`, so the variables of the preset go there, never on a command line.
+        local command = { "afterglow", "mux", "new", "--name", botId :: string, "--detach", "--agent", "--cwd", directory :: string, "--" }
+        for _, word in ipairs(argv) do
+            table.insert(command, word)
+        end
+        local made, why, after = run("detach", command, { timeout_ms = 15000, env = env })
+        local out = changed(after or ev.terminal)
+        if not made then
+            return out, "the bot did not start: " .. (why or "no result") .. (if task then string.format(". %s is given to %s already", task, botId :: string) else "")
+        end
+        add(out, afterglow.notify("Spawn a bot", checked .. string.format("Opens %s in a detached mux session. afterglow mux attach %s shows it.", view.displayName(botId :: string), botId :: string), pane))
+        add(out, afterglow.output(ev, string.format("session=%s bot=%s directory=%s\n", botId :: string, botId :: string, directory :: string)))
+        return out, nil
+    end
     local created, err, event
     for attempt = 1, 5 do
         local effect = if preset.open == "split" then afterglow.split(pane, "right", argv, options) else afterglow.new_tab(pane, directory, argv, options)
@@ -804,6 +905,7 @@ local function spawn(ev: any): ({ any }, string?)
     if not created then
         return out, "the bot did not start: " .. view.clean(err and err.message or "no result", 200) .. (if task then string.format(". %s is given to %s already", task, botId :: string) else "")
     end
+    add(out, afterglow.notify("Spawn a bot", checked .. string.format("Opens %s in a %s.", view.displayName(botId :: string), if preset.open == "split" then "split" else "new tab"), pane))
     add(out, afterglow.output(ev, string.format("pane=%s bot=%s directory=%s\n", tostring(created.pane_id), botId :: string, directory :: string)))
     return out, nil
 end
@@ -885,6 +987,8 @@ function script.run_command(command: string, ev: any): any
             return fail(ev, "no pane to open the menu on: give an action")
         end
         return finish(ev, taskMenu(ev, pane, task, bots, "cursor"))
+    elseif command == "bot-config" then
+        return finish(ev, botConfig(ev))
     elseif command == "spawn" then
         return finish(ev, spawn(ev))
     elseif command == "slot-holders" then
@@ -940,6 +1044,7 @@ function script.on_dock_click(ev: any): any
     end
     local tab = string.match(ev.item, "^tab:(.+)$")
     local row = string.match(ev.item, "^row:(%d+)$")
+    local button = string.match(ev.item, "^button:(%d+)$")
     -- A tab and a button take the left button. A row opens its menu with each button.
     if not row and ev.button ~= "left" then
         return nil
@@ -953,9 +1058,22 @@ function script.on_dock_click(ev: any): any
         local out = changed(ev.terminal)
         return out
     end
-    local index = tonumber(row or "")
+    local index = tonumber(row or button or "")
     local data = index and view.tab(panel, activeTab).rows[index] or nil
     if not data or not ev.pane then
+        return nil
+    end
+    -- The button of a row does its action at once: Free slot stops the run of an idle slot, Show PR opens it.
+    if button then
+        if type(data.slot) == "number" then
+            local free = commands["free-slot-" .. tostring(data.slot)]
+            if free then
+                return clicked(ev.pane, freeSlot(ev, free, false))
+            end
+            return clicked(ev.pane, {}, string.format("slot %d cannot be freed now", data.slot))
+        elseif type(data.url) == "string" and string.match(data.url, "^https://github%.com/[%w._-]+/[%w._-]+/pull/%d+$") then
+            return afterglow.open_url(data.url)
+        end
         return nil
     end
     local task = view.taskId(data.task)
@@ -1067,7 +1185,7 @@ function script.on_load(ev: any): any
     activeTab = config.panel_tab
     local out: { any } = { afterglow.timer(RefreshTimer, 1000, config.refresh_seconds * 1000) }
     -- The task variables that the panes have already. Afterglow gives their values only with
-    -- Control.allowReadText: without it, a pane shows its request line after the next claim of its bot.
+    -- Control.allowReadText: without it, a pane shows its request block after the next claim of its bot.
     local listed, _, after = run("panes", { "afterglow", "ctl", "ls", "--json" }, { timeout_ms = 3000, max_bytes = 262144 })
     local panes = listed and json.decode(listed.stdout) or nil
     -- `afterglow ctl` finds the main Afterglow of the display. In another Afterglow (one with its own

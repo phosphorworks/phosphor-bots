@@ -2,7 +2,7 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 
 -- What the package shows, as values: the lines of the bottom panel, the
--- request line of a pane, the rows of the dialogs, the menu of a task and
+-- request block of a pane, the rows of the dialogs, the menu of a task and
 -- the commands of the palette. No function here has an effect, so each one
 -- gives the same answer for the same input. `init.luau` applies the values.
 local M = {}
@@ -20,6 +20,10 @@ M.MaxRuntimeCommands = 24
 -- foreground of the theme.
 local StateColors: { [string]: number } = { working = 4, blocked = 3, done = 2, error = 1 }
 local Dim = 8
+-- The palette colors of the tones of `nocti fleet panel`. `strong` is bold.
+local ToneColors: { [string]: number } = {
+    muted = Dim, accent = 6, working = 4, blocked = 3, done = 2, error = 1, idle = Dim, violet = 5,
+}
 
 -- @p value as one line of text with no control character, cut to @p limit
 -- bytes at a character. Another value than a string is an empty text.
@@ -57,7 +61,119 @@ function M.tab(panel: any, name: string): any
             end
         end
     end
-    return { label = M.clean(tab.label, 40), header = M.clean(tab.header, 240), rows = rows }
+    local columns = {}
+    if type(tab.columns) == "table" then
+        for _, column in ipairs(tab.columns) do
+            if type(column) == "table" and #columns < 8 then
+                local width = if type(column.width) == "number" and column.width >= 0 and column.width <= 80 then math.floor(column.width) else 0
+                table.insert(columns, { title = M.clean(column.title, 24), width = width })
+            end
+        end
+    end
+    return {
+        label = M.clean(tab.label, 40),
+        name = M.clean(tab.name, 24),
+        count = M.clean(tab.count, 12),
+        count_tone = if type(tab.count_tone) == "string" then tab.count_tone else nil,
+        hint = M.clean(tab.hint, 120),
+        header = M.clean(tab.header, 240),
+        columns = columns,
+        rows = rows,
+    }
+end
+
+-- The cells of the character @p code in a terminal: 0 for a combining mark,
+-- a variation selector or a zero-width character, 2 for a wide East Asian
+-- character or an emoji, else 1.
+local function codeCells(code: number): number
+    if (code >= 0x0300 and code <= 0x036F) or (code >= 0x200B and code <= 0x200F) or (code >= 0xFE00 and code <= 0xFE0F) or code == 0x00AD or code == 0x2060 then
+        return 0
+    end
+    if (code >= 0x1100 and code <= 0x115F) or (code >= 0x2E80 and code <= 0xA4CF) or (code >= 0xAC00 and code <= 0xD7A3) or (code >= 0xF900 and code <= 0xFAFF) or (code >= 0xFE30 and code <= 0xFE4F) or (code >= 0xFF00 and code <= 0xFF60) or (code >= 0xFFE0 and code <= 0xFFE6) or (code >= 0x1F300 and code <= 0x1FAFF) or (code >= 0x20000 and code <= 0x3FFFD) then
+        return 2
+    end
+    return 1
+end
+
+-- The cells of one character of a text. A byte that is no valid UTF-8 takes one cell.
+local function charCells(character: string): number
+    local ok, code = pcall(utf8.codepoint, character)
+    return if ok and type(code) == "number" then codeCells(code) else 1
+end
+
+-- The number of cells of @p text in a terminal. A byte that utf8.charpattern
+-- skips (a stray continuation byte, or 0xF5 to 0xFF) takes one cell too.
+local function cells(text: string): number
+    local count, matched = 0, 0
+    for character in string.gmatch(text, utf8.charpattern) do
+        count += charCells(character)
+        matched += #character
+    end
+    return count + (#text - matched)
+end
+M.cells = cells
+
+-- @p text cut to @p width cells, with "…" at the end when it was longer.
+function M.fit(text: string, width: number): string
+    if width <= 0 then
+        return ""
+    end
+    if cells(text) <= width then
+        return text
+    end
+    local out, count = {}, 0
+    for character in string.gmatch(text, utf8.charpattern) do
+        local size = charCells(character)
+        if count + size > width - 1 then
+            break
+        end
+        table.insert(out, character)
+        count += size
+    end
+    return table.concat(out) .. "…"
+end
+
+-- The widths of @p columns in @p cols cells: the columns of width 0 share
+-- what the fixed columns and @p reserve cells (for a button at the end of a
+-- row) leave, 8 cells each at least.
+function M.columnWidths(columns: { any }, cols: number, reserve: number?): { number }
+    local fixed, shared = 0, 0
+    for _, column in ipairs(columns) do
+        if column.width > 0 then
+            fixed += column.width + 1
+        else
+            shared += 1
+        end
+    end
+    local room = math.max(0, cols - 2 - fixed - shared - (reserve or 0))
+    local each = if shared > 0 then math.max(8, math.floor(room / shared)) else 0
+    local widths = {}
+    for _, column in ipairs(columns) do
+        table.insert(widths, if column.width > 0 then column.width else each)
+    end
+    return widths
+end
+
+-- The runs of one cell: its spans with their tones, cut and padded to @p width.
+local function cellRuns(cell: any, width: number, rowColor: number?, item: string?): { any }
+    local runs = {}
+    local used = 0
+    if type(cell) == "table" then
+        for _, span in ipairs(cell) do
+            if type(span) == "table" and used < width then
+                local text = M.fit(M.clean(span.text, 200), width - used)
+                if text ~= "" then
+                    used += cells(text)
+                    local tone = if type(span.tone) == "string" then span.tone else nil
+                    table.insert(runs, { text = text, fg = (tone and ToneColors[tone]) or rowColor, bold = if tone == "strong" then true else nil, item = item })
+                end
+            end
+        end
+    end
+    if used < width then
+        table.insert(runs, { text = string.rep(" ", width - used), item = item })
+    end
+    return runs
 end
 
 local DefaultLabels: { [string]: string } = { slots = "Slots", board = "Board", pr_waits = "PR waits", notices = "Notices" }
@@ -68,19 +184,25 @@ function M.clampScroll(scroll: number, count: number): number
     return math.max(0, math.min(scroll, count - M.DataRows))
 end
 
--- The lines of the bottom panel: the row of tabs, the header of the active
--- tab and 6 data rows from @p scroll. @p problem is why nocti gave no state,
--- or nil. Each tab is an item "tab:NAME", each data row an item "row:N" with
--- its place in the tab from 1, and the buttons are "refresh" and "hide".
-function M.panelLines(panel: any, active: string, scroll: number, problem: string?): { { any } }
+-- The lines of the bottom panel: the row of tabs with the hint of the active
+-- tab, the column titles of the active tab and 6 data rows from @p scroll, in
+-- @p cols cells. @p problem is why nocti gave no state, or nil. Each tab is an
+-- item "tab:NAME", each data row an item "row:N" with its place in the tab
+-- from 1, the button of a row "button:N", and the buttons of the panel are
+-- "refresh" and "hide".
+function M.panelLines(panel: any, active: string, scroll: number, problem: string?, cols: number?): { { any } }
+    local width = if type(cols) == "number" and cols >= 40 then math.floor(cols) else 160
     local tabsLine: { any } = {}
     for _, name in ipairs(M.Tabs) do
         local tab = M.tab(panel, name)
-        local label = if tab.label ~= "" then tab.label else DefaultLabels[name]
+        local label = if tab.name ~= "" then tab.name elseif tab.label ~= "" then tab.label else DefaultLabels[name]
+        local countColor = (tab.count_tone and ToneColors[tab.count_tone]) or Dim
         if name == active then
-            table.insert(tabsLine, { text = " " .. label .. " ", fg = 0, bg = 4, bold = true, item = "tab:" .. name })
+            table.insert(tabsLine, { text = " " .. label, fg = 0, bg = 4, bold = true, item = "tab:" .. name })
+            table.insert(tabsLine, { text = if tab.count ~= "" then " " .. tab.count .. " " else " ", fg = 0, bg = 4, item = "tab:" .. name })
         else
-            table.insert(tabsLine, { text = " " .. label .. " ", item = "tab:" .. name })
+            table.insert(tabsLine, { text = " " .. label, item = "tab:" .. name })
+            table.insert(tabsLine, { text = if tab.count ~= "" then " " .. tab.count .. " " else " ", fg = countColor, item = "tab:" .. name })
         end
         table.insert(tabsLine, { text = "│", fg = Dim })
     end
@@ -88,18 +210,52 @@ function M.panelLines(panel: any, active: string, scroll: number, problem: strin
     local count = #tab.rows
     local first = M.clampScroll(scroll, count)
     table.insert(tabsLine, { spacer = true })
+    local tail: { any } = {}
     if count > M.DataRows then
-        table.insert(tabsLine, {
+        table.insert(tail, {
             text = string.format(" %d-%d of %d ", first + 1, math.min(first + M.DataRows, count), count),
             fg = Dim,
         })
     end
-    table.insert(tabsLine, { text = " ↻ ", item = "refresh" })
-    table.insert(tabsLine, { text = " × ", item = "hide" })
+    table.insert(tail, { text = " ↻ ", item = "refresh" })
+    table.insert(tail, { text = " × ", item = "hide" })
+    -- The hint takes what the tabs and the buttons leave, so the buttons always show. A hint with fewer
+    -- than 10 cells left does not show.
+    if tab.hint ~= "" then
+        local used = 0
+        for _, run in ipairs(tabsLine) do
+            used += if run.text then cells(run.text) else 0
+        end
+        for _, run in ipairs(tail) do
+            used += cells(run.text)
+        end
+        local room = width - used - 2
+        if room >= 10 then
+            table.insert(tabsLine, { text = M.fit(tab.hint, room) .. "  ", fg = Dim, italic = true })
+        end
+    end
+    for _, run in ipairs(tail) do
+        table.insert(tabsLine, run)
+    end
 
+    -- The widest button of the rows, with its padding, is kept free at the end of each row.
+    local reserve = 0
+    for _, row in ipairs(tab.rows) do
+        local button = M.clean(row.button, 24)
+        if button ~= "" then
+            reserve = math.max(reserve, cells(button) + 3)
+        end
+    end
+    local widths = M.columnWidths(tab.columns, width, reserve)
     local lines: { { any } } = { tabsLine }
     if problem then
         table.insert(lines, { { text = " " .. M.clean(problem, 240), fg = StateColors.error } })
+    elseif #tab.columns > 0 then
+        local header: { any } = { { text = " " } }
+        for index, column in ipairs(tab.columns) do
+            table.insert(header, { text = M.fit(column.title, widths[index]) .. string.rep(" ", math.max(0, widths[index] - cells(M.fit(column.title, widths[index]))) + 1), fg = Dim, bold = true })
+        end
+        table.insert(lines, header)
     else
         table.insert(lines, { { text = " " .. tab.header, fg = Dim, bold = true } })
     end
@@ -107,9 +263,28 @@ function M.panelLines(panel: any, active: string, scroll: number, problem: strin
         local index = first + offset
         local row = tab.rows[index]
         if row then
-            table.insert(lines, {
-                { text = " " .. M.clean(row.text, 240), fg = StateColors[row.state], item = "row:" .. tostring(index) },
-            })
+            local item = "row:" .. tostring(index)
+            local rowColor = (type(row.tone) == "string" and ToneColors[row.tone]) or nil
+            if type(row.cells) == "table" and #tab.columns > 0 then
+                local runs: { any } = { { text = " ", item = item } }
+                for column = 1, #tab.columns do
+                    for _, run in ipairs(cellRuns(row.cells[column], widths[column], rowColor, item)) do
+                        table.insert(runs, run)
+                    end
+                    table.insert(runs, { text = " ", item = item })
+                end
+                table.insert(runs, { spacer = true })
+                local button = M.clean(row.button, 24)
+                if button ~= "" then
+                    table.insert(runs, { text = " " .. button .. " ", fg = 4, bold = true, underline = true, item = "button:" .. tostring(index) })
+                    table.insert(runs, { text = " " })
+                end
+                table.insert(lines, runs)
+            else
+                table.insert(lines, {
+                    { text = " " .. M.clean(row.text, 240), fg = StateColors[row.state], item = item },
+                })
+            end
         elseif offset == 1 and count == 0 and not problem then
             table.insert(lines, { { text = " nothing here", fg = Dim } })
         else
@@ -122,7 +297,11 @@ end
 -- The tab @p name of @p panel as text, one row to a line, for a shell.
 function M.tabText(panel: any, name: string): string
     local tab = M.tab(panel, name)
-    local out = { if tab.label ~= "" then tab.label else DefaultLabels[name], tab.header }
+    local out = { if tab.label ~= "" then tab.label else DefaultLabels[name] }
+    if tab.hint ~= "" then
+        table.insert(out, tab.hint)
+    end
+    table.insert(out, tab.header)
     for _, row in ipairs(tab.rows) do
         table.insert(out, M.clean(row.text, 240))
     end
@@ -130,24 +309,44 @@ function M.tabText(panel: any, name: string): string
 end
 
 -- The request of the task @p task in @p panel: its `line` and `text`, or nil
--- for a task that has no request line (an open task, a task that ended).
+-- for a task that has no request block (an open task, a task that ended).
 function M.request(panel: any, task: string): any
     local requests = type(panel) == "table" and type(panel.requests) == "table" and panel.requests or {}
     local request = requests[task]
     if type(request) ~= "table" then
         return nil
     end
-    return { line = M.clean(request.line, 160), text = M.clean(request.text, 400) }
+    return { line = M.clean(request.line, 160), text = M.clean(request.text, 400), state = M.clean(request.state, 24) }
 end
 
--- The request line of a pane, as the runs of one line: who gave the task to
--- whom, then the request. The line is the item "task".
-function M.requestLine(task: string, request: any): { any }
+-- The palette color of the state words of a request ("needs you", "asks", "working").
+local function requestColor(state: string): number
+    if state == "needs you" or state == "asks" then
+        return StateColors.blocked
+    elseif state == "review" or state == "done" then
+        return StateColors.done
+    elseif state == "failed" then
+        return StateColors.error
+    end
+    return StateColors.working
+end
+
+-- The request block of a pane, as two lines: a stripe in the color of the
+-- state of the task, who gave the task to whom, its size and id, then the
+-- request itself. Each line is the item "task".
+function M.requestLines(task: string, request: any): { { any } }
+    local color = requestColor(request.state)
     return {
-        { text = " " .. task .. " ", fg = 0, bg = 4, bold = true, item = "task" },
-        { text = " " .. request.line .. " ", fg = Dim, item = "task" },
-        { text = "│ ", fg = Dim },
-        { text = request.text, item = "task" },
+        {
+            { text = "▌", fg = color, item = "task" },
+            { text = " " .. request.line .. " ", fg = Dim, item = "task" },
+            { spacer = true },
+            { text = if request.state ~= "" then " " .. request.state .. " " else "", fg = color, bold = true, item = "task" },
+        },
+        {
+            { text = "▌", fg = color, item = "task" },
+            { text = " " .. request.text, item = "task" },
+        },
     }
 end
 
@@ -167,6 +366,14 @@ function M.botId(text: any): string?
         return text
     end
     return nil
+end
+
+-- The tones that a row of a select dialog of Afterglow takes.
+local SelectTones: { [string]: boolean } = { muted = true, accent = true, blocked = true, error = true, done = true }
+
+-- @p tone when a dialog of Afterglow takes it, else nil.
+function M.selectTone(tone: any): string?
+    return if type(tone) == "string" and SelectTones[tone] then tone else nil
 end
 
 -- The tasks of `nocti fleet tasks`: a list of { id, title, state, active,
@@ -194,6 +401,7 @@ function M.tasks(data: any): { any }
                 active = task.active == true,
                 bot = M.clean(task.bot, 64),
                 directory = if type(task.directory) == "string" then task.directory else "",
+                tone = M.selectTone(task.tone),
                 prs = prs,
                 -- The number of the oldest question of the task that has no answer, and its text.
                 question = if type(task.question) == "table" and type(task.question.number) == "number" then task.question.number else nil,
@@ -223,7 +431,7 @@ end
 function M.taskItems(tasks: { any }): { any }?
     local items = {}
     for _, task in ipairs(tasks) do
-        table.insert(items, { id = task.id, title = task.title })
+        table.insert(items, { id = task.id, title = task.title, tone = task.tone })
     end
     return if #items > 0 then items else nil
 end
@@ -251,17 +459,15 @@ end
 function M.taskMenu(task: any, bots: { string }, hasPane: boolean, forge: any): { any }
     local items: { any } = {
         { id = "pane", title = "Open pane", enabled = hasPane },
-        { id = "messages", title = "Messages" },
         { id = "answer", title = "Answer the question…", enabled = task.question ~= nil },
-        { separator = true },
-        { title = "Route", enabled = task.active, items = {
+        { title = "Big or small", enabled = task.active, items = {
             { id = "big", title = "Big" },
             { id = "small", title = "Small" },
         } },
     }
     local give = {}
     for _, bot in ipairs(bots) do
-        table.insert(give, { id = "give:" .. bot, title = bot, checked = if bot == task.bot then true else nil })
+        table.insert(give, { id = "give:" .. bot, title = M.displayName(bot), checked = if bot == task.bot then true else nil })
     end
     if #give > 0 then
         table.insert(items, { title = "Give to bot", enabled = task.active, items = give })
@@ -269,10 +475,11 @@ function M.taskMenu(task: any, bots: { string }, hasPane: boolean, forge: any): 
     table.insert(items, { separator = true })
     for index, pr in ipairs(task.prs) do
         if M.pullUrl(forge, pr) then
-            table.insert(items, { id = "pr:" .. tostring(index), title = "Open the pull request " .. pr })
+            table.insert(items, { id = "pr:" .. tostring(index), title = "Open PR " .. pr })
         end
     end
-    table.insert(items, { id = "directory", title = "Open the directory in a tab", enabled = string.sub(task.directory, 1, 1) == "/" })
+    table.insert(items, { id = "directory", title = "Worktree in a tab", enabled = string.sub(task.directory, 1, 1) == "/" })
+    table.insert(items, { id = "messages", title = "Messages (nocti tasks show)" })
     table.insert(items, { separator = true })
     table.insert(items, { id = "cancel", title = "Cancel the task", enabled = task.active })
     return items
@@ -280,8 +487,13 @@ end
 
 -- The titles of the settings of the task list that the palette changes.
 local SettingTitles: { [string]: string } = {
-    ["slot-ask"] = "Ask me before a build slot is held over 15 minutes",
+    ["slot-ask"] = "Ask me before a slot over 15 min",
 }
+
+-- "Aster" for the id "aster".
+function M.displayName(id: string): string
+    return string.upper(string.sub(id, 1, 1)) .. string.sub(id, 2)
+end
 
 -- The commands that the package sets at runtime, by name, each with its
 -- `summary` and `palette` title and with what it does: `slot` for
@@ -304,9 +516,10 @@ function M.runtimeCommands(panel: any): { [string]: any }
             end
         end
     end
+    local waiting = if type(panel.waiting) == "number" and panel.waiting >= 0 then math.floor(panel.waiting) else 0
     commands["slot-holders"] = {
         summary = "Show the Slots tab of the bottom panel, or print it",
-        palette = string.format("Show who holds the build slots (%d/%d held)", held, total),
+        palette = string.format("Show who holds the slots · %d/%d held%s", held, total, if waiting > 0 then string.format(" · %d %s", waiting, if waiting == 1 then "waits" else "wait") else ""),
     }
     count += 1
     local keys = {}
@@ -324,7 +537,7 @@ function M.runtimeCommands(panel: any): { [string]: any }
             local turned = if now == "on" then "off" else "on"
             commands["set-" .. key] = {
                 summary = string.format("Turn the setting %s of the task list %s", key, turned),
-                palette = string.format("%s: %s (turn %s)", SettingTitles[key] or ("Setting " .. key), now, turned),
+                palette = string.format("%s: %s", SettingTitles[key] or ("Setting " .. key), now),
                 setting = key,
                 value = turned,
             }
@@ -334,11 +547,13 @@ function M.runtimeCommands(panel: any): { [string]: any }
     for _, slot in ipairs(slots) do
         if type(slot) == "table" and slot.free == true and type(slot.slot) == "number" and slot.slot == math.floor(slot.slot) and slot.slot >= 1 and slot.slot <= 64 and count < M.MaxRuntimeCommands then
             local holder = M.clean(slot.holder, 40)
+            local idle = if type(slot.idle_minutes) == "number" and slot.idle_minutes >= 6 then string.format(" · idle %dm", math.floor(slot.idle_minutes)) else ""
             commands["free-slot-" .. tostring(slot.slot)] = {
-                summary = string.format("Stop the run that holds build slot %d", slot.slot),
-                palette = string.format("Free slot %d (%s)", slot.slot, if holder ~= "" then holder else "no name"),
+                summary = string.format("Stop the run that holds build slot %d. It stops only the scope of the slot, after its lock, unit and pid match, and refuses an --exclusive run", slot.slot),
+                palette = string.format("Free slot %d · %s%s", slot.slot, if holder ~= "" then M.displayName(holder) else "no name", idle),
                 slot = slot.slot,
                 holder = holder,
+                pid = if type(slot.pid) == "number" and slot.pid >= 1 and slot.pid == math.floor(slot.pid) then slot.pid else nil,
             }
             count += 1
         end
@@ -402,13 +617,16 @@ function M.preset(option: any, bot: string): (any, string?)
         end
     end
     local open = if entry.open == nil then "tab" else entry.open
-    if open ~= "tab" and open ~= "split" then
-        return nil, string.format('"open" of the bot %s is not "tab" or "split"', bot)
+    if open ~= "tab" and open ~= "split" and open ~= "detached" then
+        return nil, string.format('"open" of the bot %s is not "tab", "split" or "detached"', bot)
     end
     if entry.prompt_flag ~= nil and type(entry.prompt_flag) ~= "string" then
         return nil, string.format('"prompt_flag" of the bot %s is no text', bot)
     end
-    return { argv = argv, env = env, prompt_flag = entry.prompt_flag, open = open }, nil
+    if entry.ask_rules ~= nil and (type(entry.ask_rules) ~= "string" or string.sub(entry.ask_rules, 1, 1) ~= "/" or #entry.ask_rules > 4096) then
+        return nil, string.format('"ask_rules" of the bot %s is no absolute path', bot)
+    end
+    return { argv = argv, env = env, prompt_flag = entry.prompt_flag, open = open, ask_rules = entry.ask_rules }, nil
 end
 
 -- The command of a bot with its first prompt: @p prompt after the option of
@@ -423,6 +641,22 @@ function M.startArgv(preset: any, prompt: string?): { string }
         table.insert(argv, prompt)
     end
     return argv
+end
+
+-- The lines of `nocti check` that a notice shows: the ✓, ✕ and ▲ lines,
+-- each on its own line, 8 at most. An empty text for none.
+function M.checkLines(stdout: any): string
+    if type(stdout) ~= "string" then
+        return ""
+    end
+    local lines = {}
+    for line in string.gmatch(stdout, "[^\n]+") do
+        local first = string.sub(line, 1, 3)
+        if (first == "✓" or first == "✕" or first == "▲") and #lines < 8 then
+            table.insert(lines, M.clean(line, 160))
+        end
+    end
+    return if #lines > 0 then table.concat(lines, "\n") .. "\n" else ""
 end
 
 -- The name of a change set, or nil: letters, digits, ".", "_" and "-", with a

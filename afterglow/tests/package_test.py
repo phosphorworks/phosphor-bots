@@ -124,7 +124,9 @@ script(tools / "change", '#!/bin/sh\necho "$*" >> "$(dirname "$0")/change.log"\n
 # The programs of Afterglow that nocti and the package start, as stubs first on PATH. The test itself calls the
 # real aglow and afterglow by their paths.
 script(stubs / "aglow", '#!/bin/sh\necho "$*" >> "$(dirname "$0")/aglow.log"\necho refreshed\n')
-script(stubs / "afterglow", '#!/bin/sh\necho "$*" >> "$(dirname "$0")/afterglow.log"\necho "[]"\n')
+script(stubs / "afterglow", '#!/bin/sh\necho "$*" >> "$(dirname "$0")/afterglow.log"\n'
+       'if [ "$1 $2" = "mux new" ]; then env | grep -E "^(RUN_SLOT_HOLDER|AFTERGLOW_AGENT_NAME)=" '
+       '>> "$(dirname "$0")/afterglow.env"; fi\necho "[]"\n')
 
 # What the test starts itself gets the stubs first on PATH too, and tells Agent Fleet nothing.
 tool_env = dict(os.environ, PATH=f"{stubs}:{os.environ['PATH']}", NOCTI_FLEET_REFRESH="0")
@@ -149,7 +151,9 @@ bot_command = ["/bin/sh", "-c", 'echo "$RUN_SLOT_HOLDER|$PWD|$*" >> "$0"; exec s
         "nocti": nocti, "tasks_db": str(tasks_db), "work_root": str(pw), "refresh_seconds": 5,
         "bots": {"nocti": {"argv": bot_command, "prompt_flag": "", "env": {"RUN_SLOT_HOLDER": "nocti"}},
                  "phee": {"argv": bot_command, "prompt_flag": "", "env": {"RUN_SLOT_HOLDER": "phee"},
-                          "open": "split"}}}}}}))
+                          "open": "split"},
+                 "aster": {"argv": bot_command, "prompt_flag": "", "env": {"RUN_SLOT_HOLDER": "aster"},
+                           "open": "detached"}}}}}}))
 
 
 def nocti_json(*args):
@@ -185,10 +189,12 @@ with HeadlessDesktop(root) as desktop:
 
         # The panel reads the state through `nocti fleet panel`, and shows 8 rows at the bottom of the window.
         text = s.run("bots", "panel", "print", "slots").stdout
-        check("Slots 1/2" in text and "nocti" in text and "ctest -j12" in text and "waits" in text, text)
+        check("Slots 1/2" in text and "Nocti" in text and "ctest -j12" in text and "waits" in text, text)
+        check("tools/run-slot · 20G cap each" in text and "SLOT  HELD BY" in text, text)
         text = s.run("bots", "panel", "print", "board").stdout
-        check("Board 3" in text and "T-1    working  nocti      check the OBS rebuild of 3.6.2" in text, text)
-        check("asks: which branch is the base?" in text, text)
+        check("Board 1" in text and "TASK" in text and "QUESTION" in text, text)
+        check("T-1" in text and "? asks" in text and "check the OBS rebuild of 3.6.2" in text, text)
+        check("which branch is the base?" in text, text)
         text = s.run("bots", "panel", "print", "pr_waits").stdout
         check("PR waits 1" in text and "workspace#70" in text and "5/7" in text, text)
         text = s.run("bots", "panel", "print", "notices").stdout
@@ -203,7 +209,7 @@ with HeadlessDesktop(root) as desktop:
         # The task list, and the actions of a task. Each one changes the list through `nocti tasks` only, and
         # tells Agent Fleet to read its sections again.
         titles = s.run("bots", "tasks", "print").stdout.splitlines()
-        check(titles == ["T-1 working · nocti · check the OBS rebuild of 3.6.2 [waits for you]",
+        check(titles == ["T-1 asks · Nocti · small · check the OBS rebuild of 3.6.2 · packaging#70",
                          "T-2 open · no bot · a second task", "T-3 open · no bot · a third task"], titles)
         before = refreshes()
         s.run("bots", "task", "T-2", "big")
@@ -217,7 +223,7 @@ with HeadlessDesktop(root) as desktop:
         check("T-2 failed" in s.run("bots", "tasks-all", "print").stdout, "all tasks")
         check("T-2 failed" in s.run("bots", "tasks-today", "print").stdout, "the tasks of today")
         shown = s.run("bots", "task", "T-1", "messages").stdout
-        check("Request: check the OBS rebuild of 3.6.2" in shown and "Events:" in shown, shown)
+        check("request    check the OBS rebuild of 3.6.2" in shown and "\nevents\n" in shown, shown)
         refused = s.run("bots", "task", "T-9", "big", check_status=False)
         check(refused.returncode == 1 and "T-9 is not in the task list" in refused.stderr, refused.stderr)
         refused = s.run("bots", "task", "T-1", "give", "Bad Bot", check_status=False)
@@ -309,7 +315,8 @@ with HeadlessDesktop(root) as desktop:
         before = refreshes()
         freed = s.run("bots", "free-slot-1", "yes").stdout
         check("freed slot 1" in freed, freed)
-        check("--free 1" in log_lines(tools / "run-slot.log"), log_lines(tools / "run-slot.log"))
+        # The pid of the run that the command saw goes with it, so a run that took the slot since keeps running.
+        check("--free 1 --pid 4242" in log_lines(tools / "run-slot.log"), log_lines(tools / "run-slot.log"))
         check(refreshes() == before + 1, log_lines(stubs / "aglow.log"))
         # A slot that became free loses its command at the next read.
         (tools / "slots.json").write_text(json.dumps({"slots": [{"slot": 1, "state": "free"},
@@ -319,15 +326,15 @@ with HeadlessDesktop(root) as desktop:
         gone = s.run("bots", "free-slot-1", "yes", check_status=False)
         check(gone.returncode != 0, "a command that is gone")
 
-        # The request line: a pane whose agent_x_task names a claimed task gets one row at its top.
+        # The request block: a pane whose agent_x_task names a claimed task gets two rows at its top.
         rows = pane(first)["rows"]
         s.ctl("set-user-var", "--pane", first, "agent_x_task=T-1")
-        s.wait(lambda: pane(first)["rows"] == rows - 1)
-        # A task with no bot has no request line.
+        s.wait(lambda: pane(first)["rows"] == rows - 2)
+        # A task with no bot has no request block.
         s.ctl("set-user-var", "--pane", first, "agent_x_task=T-3")
         s.wait(lambda: pane(first)["rows"] == rows)
         s.ctl("set-user-var", "--pane", first, "agent_x_task=T-1")
-        s.wait(lambda: pane(first)["rows"] == rows - 1)
+        s.wait(lambda: pane(first)["rows"] == rows - 2)
 
         # "Open pane" focuses the pane of the task. Nothing else moves the focus.
         second = int(s.ctl("new-tab", "--pane", first))
@@ -367,17 +374,37 @@ with HeadlessDesktop(root) as desktop:
         # A directory that fails the check starts nothing: the main checkout of a repository.
         count = len(s.panes())
         failed = s.run("--pane", first, "bots", "spawn", "nocti", "none", pw / "Afterglow", check_status=False)
-        check(failed.returncode == 1 and "does not pass the check" in failed.stderr, failed.stderr)
+        check(failed.returncode == 1 and "the check failed" in failed.stderr, failed.stderr)
         check(len(s.panes()) == count and len(log_lines(started)) == 2, "a failed check started a bot")
         # A bot with no preset, and a bot that the list does not know.
         failed = s.run("--pane", first, "bots", "spawn", "tavi", "none", worktree, check_status=False)
         check(failed.returncode == 1, failed.stderr)
-        failed = s.run("--pane", first, "bots", "spawn", "aster", "none", worktree, check_status=False)
-        check(failed.returncode == 1 and "aster is no bot of the task list" in failed.stderr, failed.stderr)
+        failed = s.run("--pane", first, "bots", "spawn", "wisp", "none", worktree, check_status=False)
+        check(failed.returncode == 1 and "wisp is no bot of the task list" in failed.stderr, failed.stderr)
+        # A preset with the place "detached" starts the bot in a mux session that no window shows, with the
+        # variables of the preset given by env.
+        (worktree / ".agents").mkdir(exist_ok=True)
+        count = len(s.panes())
+        out = s.run("--pane", first, "bots", "spawn", "aster", "none", worktree).stdout
+        check(f"session=aster bot=aster directory={worktree}" in out, out)
+        check(len(s.panes()) == count, "a detached start opened a pane")
+        detached = [line for line in log_lines(stubs / "afterglow.log") if line.startswith("mux new")]
+        check(detached == [f"mux new --name aster --detach --agent --cwd {worktree} -- /bin/sh -c {bot_command[2]} "
+                           f"{started}"], detached)
+        # The variables of the preset reach the session through the environment of `afterglow mux new`.
+        given = (stubs / "afterglow.env").read_text() if (stubs / "afterglow.env").exists() else ""
+        check("RUN_SLOT_HOLDER=aster" in given and "AFTERGLOW_AGENT_NAME=aster" in given, given)
+
+        # The configuration of a bot, from the list and the ask rules.
+        shown = s.run("bots", "bot-config", "phee").stdout
+        check("bot         phee · claude-2 · claude" in shown and "ask before  a tag" in shown, shown)
+        refused = s.run("bots", "bot-config", "Bad Bot", check_status=False)
+        check(refused.returncode == 1 and "id of a bot" in refused.stderr, refused.stderr)
 
         # No call of the package reached the Afterglow programs for anything but the refresh and the list of panes.
         check(set(log_lines(stubs / "aglow.log")) == {"run agent-fleet refresh"}, log_lines(stubs / "aglow.log"))
-        check(set(log_lines(stubs / "afterglow.log")) <= {"ctl ls --json"}, log_lines(stubs / "afterglow.log"))
+        check({line for line in log_lines(stubs / "afterglow.log") if not line.startswith("mux new --name aster ")}
+              <= {"ctl ls --json"}, log_lines(stubs / "afterglow.log"))
         check((s.script("bots") or {}).get("status") == "active", s.script("bots"))
         print("The bots package passed.")
     except BaseException:
