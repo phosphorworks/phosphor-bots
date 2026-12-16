@@ -12,6 +12,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -511,8 +512,24 @@ TEST(Cli, ShowPutsTheGoalsBesideTheFieldsInAWideTerminal)
     shell.run({"tasks", "goal", "T-1", "the job fails when the rebuild fails"});
     shell.run({"tasks", "goal", "T-1", "a green rebuild still passes"});
     const std::string narrow = shell.run({"tasks", "show", "T-1"}).out;
-    // Below 88 cells, the text is the one of no width.
-    EXPECT_EQ(shell.run({"tasks", "show", "T-1", "--width", "80"}).out, narrow);
+    // Below 88 cells, the text is one column, as with no width, with each line wrapped to the width.
+    const std::string column = shell.run({"tasks", "show", "T-1", "--width", "80"}).out;
+    EXPECT_NE(column.find("request    check the rebuild of the example package, and fail the job when the\n"
+                          "           rebuild fails on any of its targets\n"),
+              std::string::npos)
+        << column;
+    EXPECT_NE(narrow.find("and fail the job when the rebuild fails on any of its targets\n"), std::string::npos)
+        << narrow;
+    const std::string thin = shell.run({"tasks", "show", "T-1", "--width", "24"}).out;
+    EXPECT_NE(thin.find("\ngoals      verifier: on\n"), std::string::npos) << thin;
+    std::size_t from = 0;
+    for (std::size_t end = thin.find('\n'); end != std::string::npos; from = end + 1, end = thin.find('\n', from))
+        EXPECT_LE(std::count_if(thin.begin() + std::ptrdiff_t(from), thin.begin() + std::ptrdiff_t(end),
+                                [](char c) {
+                                    return (static_cast<unsigned char>(c) & 0xC0) != 0x80;
+                                }),
+                  24)
+            << thin.substr(from, end - from);
     EXPECT_NE(narrow.find("\ngoals      verifier: on for this task\n"), std::string::npos) << narrow;
 
     const std::string wide = shell.run({"tasks", "show", "T-1", "--width", "100"}).out;
@@ -599,9 +616,9 @@ TEST(Cli, WideShowKeepsEachColumnInsideItsCells)
     EXPECT_NE(wide.find("café"), std::string::npos) << wide;
     EXPECT_EQ(wide.find('\xff'), std::string::npos) << wide;
 
-    // Under 88 cells, --color colors the text of one column.
+    // Under 88 cells, --color colors the text of one column, and a wrapped line keeps its color.
     const std::string narrow = shell.run({"tasks", "show", "T-1", "--width", "80", "--color"}).out;
-    EXPECT_EQ(narrow, shell.run({"tasks", "show", "T-1", "--color"}).out);
+    EXPECT_NE(narrow.find("\n           \x1b[90mof the bot of the task yet"), std::string::npos) << narrow;
     EXPECT_NE(narrow.find("\x1b[1mT-1\x1b[0m"), std::string::npos) << narrow;
     // --json takes neither option.
     EXPECT_EQ(shell.run({"tasks", "show", "T-1", "--json", "--width", "100"}).status, 2);
@@ -667,6 +684,27 @@ TEST(Cli, ConfigPrintsTheRolesTheVerifierAndTheAskRulesOfABot)
                              "no ask      a list of tags · a merge · "
                              "git push --force-with-lease\n"})
         EXPECT_NE(run.out.find(line), std::string::npos) << line << "\n" << run.out;
+    // --width wraps a long value under the column of the values, and keeps each line within the width.
+    const Outcome narrow = shell.run({"config", "phee", "--rules", shell.file("rules.json"), "--width", "40"});
+    EXPECT_EQ(narrow.status, 0) << narrow.err;
+    EXPECT_NE(narrow.out.find("verifier    opt-in for each task ·\n            Claude in print mode on\n"),
+              std::string::npos)
+        << narrow.out;
+    std::size_t start = 0;
+    for (std::size_t end = narrow.out.find('\n'); end != std::string::npos;
+         start = end + 1, end = narrow.out.find('\n', start))
+        // The text has no wide character: a cell is a code point, which no continuation byte starts.
+        EXPECT_LE(std::count_if(narrow.out.begin() + std::ptrdiff_t(start), narrow.out.begin() + std::ptrdiff_t(end),
+                                [](char c) {
+                                    return (static_cast<unsigned char>(c) & 0xC0) != 0x80;
+                                }),
+                  40)
+            << narrow.out.substr(start, end - start);
+    // Wide enough, the text of these rules is as without the option.
+    EXPECT_EQ(shell.run({"config", "phee", "--width", "1000"}).out, shell.run({"config", "phee"}).out);
+    const std::string coloredNarrow = shell.run({"config", "phee", "--width", "40", "--color"}).out;
+    EXPECT_NE(coloredNarrow.find("\x1b[90mroles       \x1b[0mworker\n"), std::string::npos) << coloredNarrow;
+    EXPECT_EQ(shell.run({"config", "phee", "--width", "19"}).status, 2);
     EXPECT_EQ(shell.run({"config", "aster"}).status, 1);
     EXPECT_EQ(shell.run({"config"}).status, 2);
     EXPECT_EQ(shell.run({"config", "phee", "--rules", shell.file("none.json")}).status, 1);

@@ -271,7 +271,7 @@ action that cannot run is gray.
 | Give to bot…, then a bot | `give BOT` | Runs `nocti tasks give T-N BOT`. From the panel, a dialog asks for the bot |
 | Open PR REPO#N | `pr [N]` | Opens the pull request in your browser. The panel shows `REPO#N` beside **Open PR** |
 | Worktree (in a tab) | `directory` | Opens a tab in the directory of the task |
-| Messages (nocti tasks show) | `messages` | Shows `nocti tasks show T-N --color` in `less -R -c -~` in a popup over the pane, with the title `nocti tasks show T-N \| less` and the keys `q close · ↑ ↓ scroll` in its bottom edge. The popup takes 90% of the pane. With room, the fields are at the left and the goals at the right (`--width`). From a shell, it prints the text |
+| Messages (nocti tasks show) | `messages` | Shows `nocti tasks show T-N --color` in `less -R -c -~` in a popup over the pane, with the title `nocti tasks show T-N \| less` and the keys `q close · ↑ ↓ scroll` in its bottom edge. The popup takes the size of the text, up to 90% of the pane. With room, the fields are at the left and the goals at the right (`--width`). From a shell, it prints the text |
 | Cancel the task | `cancel` | Runs `nocti tasks cancel T-N`. A dialog asks first |
 
 The package changes a task only through `nocti tasks`. After each action it runs `aglow run agent-fleet refresh`
@@ -296,7 +296,7 @@ The manifest adds `panel`, `refresh`, `bot-config` and `spawn`:
 | `aglow run bots panel tab TAB` | Shows the tab `slots`, `board`, `pr_waits` or `notices` |
 | `aglow run bots panel print [TAB]` | Prints the rows of a tab |
 | `aglow run bots refresh` | Reads the state again, and tells Agent Fleet to read its sections again |
-| `aglow run bots bot-config [BOT]` | Shows `nocti config BOT --color` in `less -R -c -~` in a popup over the pane. The popup title is `Name's configuration · env file and ask rules`. The text has the `ask_rules` of the entry of the bot. Without a bot, a dialog asks for one. From a shell, it prints the text. The palette title is "Show the configuration of a bot…" |
+| `aglow run bots bot-config [BOT]` | Shows `nocti config BOT --color` in `less -R -c -~` in a popup over the pane. The popup takes the size of the text, up to 90% of the pane. A long value wraps within the popup (`--width`). The popup title is `Name's configuration · env file and ask rules`. The text has the `ask_rules` of the entry of the bot. Without a bot, a dialog asks for one. From a shell, it prints the text. The palette title is "Show the configuration of a bot…" |
 
 ## Spawn a bot
 
