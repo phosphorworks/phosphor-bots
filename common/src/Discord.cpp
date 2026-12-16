@@ -142,6 +142,7 @@ std::string Discord::routeKey(const std::string& method, const std::string& path
     std::string key = method + " ";
     std::string_view rest = path;
     std::string_view previous;
+    std::string_view beforePrevious;
     while (!rest.empty()) {
         if (rest.front() == '/')
             rest.remove_prefix(1);
@@ -151,10 +152,14 @@ std::string Discord::routeKey(const std::string& method, const std::string& path
         const auto query = part.find('?');
         const std::string_view segment = part.substr(0, query);
         key += '/';
-        if (allDigits(segment) && previous != "channels" && previous != "guilds" && previous != "webhooks")
+        // The token of an interaction or of a webhook is a secret: the key goes into log lines.
+        if (allDigits(previous) && (beforePrevious == "interactions" || beforePrevious == "webhooks"))
+            key += "{token}";
+        else if (allDigits(segment) && previous != "channels" && previous != "guilds" && previous != "webhooks")
             key += "{id}";
         else
             key += segment;
+        beforePrevious = previous;
         previous = segment;
     }
     // A message's deletion has its own limit.
