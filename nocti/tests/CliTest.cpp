@@ -302,7 +302,10 @@ TEST(Cli, UsageRecordAndTheCooldown)
     run = shell.run({"cooldown", "--bot", "phee"}, R"({"hook_event_name": "StopFailure"})");
     EXPECT_EQ(run.status, 0) << run.err;
     {
-        TaskList list(shell.file("tasks.db"));
+        // With the clock of the run: the notice of a cooldown goes when the cooldown ends.
+        TaskList list(shell.file("tasks.db"), [&shell] {
+            return shell.clock;
+        });
         EXPECT_EQ(list.bot("phee")->cooldownUntil, Now + 1800);
         EXPECT_EQ(list.notices().size(), 1U);
     }
