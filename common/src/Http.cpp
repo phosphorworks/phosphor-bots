@@ -3,6 +3,8 @@
 
 #include "Http.h"
 
+#include "TestGuard.h"
+
 #include <algorithm>
 #include <cctype>
 #include <stdexcept>
@@ -63,8 +65,29 @@ CurlTransport::~CurlTransport()
     curl_easy_cleanup(static_cast<CURL*>(m_curl));
 }
 
+bool loopbackUrl(const std::string& url)
+{
+    for (const std::string_view host : {"http://127.0.0.1", "http://localhost", "http://[::1]"}) {
+        if (!url.starts_with(host))
+            continue;
+        const std::string_view rest = std::string_view(url).substr(host.size());
+        if (!(rest.empty() || rest.front() == ':' || rest.front() == '/'))
+            continue;
+        // "http://127.0.0.1:80@other.example/" names another host: no user part before the path.
+        const std::string_view authority = rest.substr(0, rest.find_first_of("/?#"));
+        return authority.find('@') == std::string_view::npos;
+    }
+    return false;
+}
+
 HttpResponse CurlTransport::operator()(const HttpRequest& request)
 {
+    if (!urlAllowedUnderTest(request.url)) {
+        // The scheme and the host only: a path can hold a token.
+        const auto path =
+            request.url.find('/', request.url.find("://") == std::string::npos ? 0 : request.url.find("://") + 3);
+        refuseUnderTest("the HTTP request " + request.method + " " + request.url.substr(0, path));
+    }
     CURL* curl = static_cast<CURL*>(m_curl);
     curl_easy_reset(curl);
     HttpResponse response;
@@ -74,7 +97,12 @@ HttpResponse CurlTransport::operator()(const HttpRequest& request)
     char error[CURL_ERROR_SIZE] = {};
 
     curl_easy_setopt(curl, CURLOPT_URL, request.url.c_str());
-    curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
+    // Plain HTTP only to this computer (a local model server). Every other host needs TLS.
+    const bool loopback = loopbackUrl(request.url);
+    curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, loopback ? "http,https" : "https");
+    // A request to this computer never goes through a proxy of the environment.
+    if (loopback)
+        curl_easy_setopt(curl, CURLOPT_NOPROXY, "*");
     curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, request.method.c_str());
     if (request.method == "HEAD")
         curl_easy_setopt(curl, CURLOPT_NOBODY, 1L);

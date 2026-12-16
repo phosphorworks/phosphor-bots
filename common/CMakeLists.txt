@@ -18,6 +18,7 @@ add_library(bots_common STATIC
     src/RepoNames.cpp
     src/Service.cpp
     src/Settings.cpp
+    src/TestGuard.cpp
     src/Time.cpp
 )
 target_include_directories(bots_common PUBLIC src)
@@ -37,5 +38,6 @@ if(BUILD_TESTING)
         tests/SettingsTest.cpp
     )
     target_link_libraries(bots_common_tests PRIVATE bots_common GTest::gtest_main)
+    bots_test_sandbox(bots_common_tests)
     gtest_discover_tests(bots_common_tests)
 endif()

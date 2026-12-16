@@ -26,5 +26,6 @@ if(BUILD_TESTING)
         tests/StateTest.cpp
     )
     target_link_libraries(glim_tests PRIVATE glim_core GTest::gtest_main)
+    bots_test_sandbox(glim_tests)
     gtest_discover_tests(glim_tests)
 endif()

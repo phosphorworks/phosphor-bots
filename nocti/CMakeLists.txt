@@ -54,5 +54,6 @@ if(BUILD_TESTING)
     target_link_libraries(nocti_tests PRIVATE nocti_core GTest::gtest_main)
     # The example persona of dist/ is checked as the bot reads it.
     target_compile_definitions(nocti_tests PRIVATE NOCTI_DIST_DIR="${PROJECT_SOURCE_DIR}/dist")
+    bots_test_sandbox(nocti_tests)
     gtest_discover_tests(nocti_tests)
 endif()
