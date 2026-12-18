@@ -235,7 +235,7 @@ TEST(Rows, TheBotsSectionHasTheRouterTheBotsAndTheTasks)
     // The BOTS section: one card for each bot that is no router, and the usage stop.
     const Json rows = rowsJson(botRows(facts), botsHead(facts));
     ASSERT_EQ(rows["rows"].size(), 2U) << rows.dump(2);
-    EXPECT_EQ(rows["subtitle"], "2 · no new task at 95%");
+    EXPECT_EQ(rows["subtitle"], "stop at 95%");
 
     // A bot with a task: its roles, place and goals, its step, its directory, its usage windows with their
     // age, and the slot that it holds.
@@ -253,17 +253,16 @@ TEST(Rows, TheBotsSectionHasTheRouterTheBotsAndTheTasks)
     EXPECT_EQ(nocti["pane_var"], (Json{{"name", "agent_x_account"}, {"value", "claude-1"}}));
     EXPECT_TRUE(nocti["pane_details"]);
 
-    // A bot with no session, in a cooldown, that waits for a slot.
+    // A bot with no session, in a cooldown, that waits for a slot. Unknown quotas are omitted.
     const Json& phee = rows["rows"][1];
     EXPECT_EQ(plain(phee["title"]), "Phee claude-2");
     EXPECT_EQ(phee["state"], "error");
     EXPECT_FALSE(phee.contains("badge"));
     EXPECT_EQ(phee["lines"][0], "no role · no session");
-    EXPECT_EQ(plain(phee["lines"][1]), "5h unknown · 7d unknown");
-    EXPECT_TRUE(plain(phee["lines"][2]).starts_with("cooldown until "));
-    EXPECT_TRUE(plain(phee["lines"][2]).ends_with("(a rate limit)"));
-    EXPECT_EQ(phee["lines"][2][0]["tone"], "error");
-    EXPECT_EQ(plain(phee["lines"][3]), "! waits for a build slot · 1m");
+    EXPECT_TRUE(plain(phee["lines"][1]).starts_with("cooldown until "));
+    EXPECT_TRUE(plain(phee["lines"][1]).ends_with("(a rate limit)"));
+    EXPECT_EQ(phee["lines"][1][0]["tone"], "error");
+    EXPECT_EQ(plain(phee["lines"][2]), "! waits for a build slot · 1m");
 
     // The context of the last session is the meter, and a window at 80% or more has a color.
     Usage usage;
@@ -719,7 +718,7 @@ TEST(Rows, ThePanelHasTheFourTabsTheRequestLinesTheSlotsAndTheSettings)
             {{"slot", 1}, {"state", "held"}, {"holder", "nocti"}, {"pid", 4242}, {"idle_minutes", 6}, {"free", true}},
             {{"slot", 2}, {"state", "held"}, {"holder", "bench"}, {"pid", 0}, {"idle_minutes", 0}, {"free", false}}}));
     EXPECT_EQ(panel["waiting"], 1);
-    EXPECT_EQ(panel["settings"], (Json{{"slot-ask", "on"}}));
+    EXPECT_EQ(panel["settings"], (Json{{"auto-spawn", "on"}, {"slot-ask", "on"}}));
     EXPECT_EQ(panel["tools"],
               (Json{{"run_slot", "/pw/workspace/tools/run-slot"}, {"change", "/pw/workspace/tools/change"}}));
 }
@@ -953,7 +952,7 @@ TEST(Rows, TheSpawnStepsGetTheBotsTheOpenTasksAndTheWorktrees)
     EXPECT_EQ(spawn["bots"][0]["title"], "Nocti · claude-1 · lock held · 5h 62% 4m ago · 7d 40% 2h 0m ago");
     EXPECT_EQ(spawn["bots"][0]["tone"], "muted");
     EXPECT_FALSE(spawn["bots"][1]["locked"]);
-    EXPECT_TRUE(spawn["bots"][1]["title"].get<std::string>().starts_with("Phee · claude-2 · free · 5h unknown"));
+    EXPECT_TRUE(spawn["bots"][1]["title"].get<std::string>().starts_with("Phee · claude-2 · free · cooldown until"));
     EXPECT_NE(spawn["bots"][1]["title"].get<std::string>().find("cooldown until"), std::string::npos);
     EXPECT_EQ(spawn["bots"][1]["tone"], "error");
     EXPECT_EQ(spawn["tasks"],
@@ -1004,4 +1003,153 @@ TEST(Rows, ACutSpanEndsTheTitleAndATitleOfSpacesIsBlank)
     tight.title.spans = {Span{std::string(RowLimits::Title - 2, 'a'), ""}, Span{"xyz", "muted"}, Span{"ab", "muted"}};
     const Json title = rowsJson({tight})["rows"][0]["title"];
     ASSERT_EQ(title.size(), 1U) << title.dump();
+}
+
+TEST(Rows, BotCardOmitsUnknownQuotaWindowsAndShowsMultipleActiveTasks)
+{
+    World world;
+    // Give nocti a second active task so it holds T-1 and T-3 simultaneously.
+    NewTask second;
+    second.request = "implement proposal A mission control";
+    second.directory = "/pw/workspace";
+    second.source = "cli";
+    const Task t3 = world.list.add(second);
+    world.list.claim(t3.id, "nocti", "claude-1");
+    // Only seven_day is known for phee (five_hour stays unknown).
+    Usage partial;
+    partial.sevenDay = UsageWindow{85, Now + 90000, Now - 120};
+    writeUsage(usagePath(world.file("state/phee")), partial);
+
+    const Json rows = rowsJson(botRows(world.facts()))["rows"];
+    ASSERT_EQ(rows.size(), 2U);
+    EXPECT_EQ(rows[0]["badge"], "2 tasks");
+    EXPECT_NE(rows[0]["lines"].dump().find("T-1 "), std::string::npos);
+    EXPECT_NE(rows[0]["lines"].dump().find("T-3 "), std::string::npos);
+    // Phee shows only 7d (never "5h unknown").
+    const std::string pheeDump = rows[1]["lines"].dump();
+    EXPECT_EQ(pheeDump.find("unknown"), std::string::npos) << pheeDump;
+    EXPECT_NE(pheeDump.find("7d "), std::string::npos) << pheeDump;
+}
+
+TEST(Rows, DispatchReadyLeasesOpenTasksRespectingQuotaSlotsAndUmbrella)
+{
+    const TestDir dir("dispatch");
+    dir.write("root/.claude/settings.json", "{}");
+    dir.dir("root/.agents");
+    dir.write("root/example-org/.nocti-umbrella.json",
+              R"({"name":"example-org","work_policy":"git-repo","forge":"https://github.com/example-org"})");
+    dir.dir("root/example-org/example-app/.git");
+
+    TaskList list(dir.file("tasks.db"), [] {
+        return Now;
+    });
+    list.registerBot({"aster", "agy-1", "agy", "worker,reviewer", "", dir.dir("state/aster"), 0, {}, 0, {}});
+    list.registerBot({"nocti", "claude-1", "claude", "worker", "", dir.dir("state/nocti"), 0, {}, 0, {}});
+    // Nocti is at 100% 7d quota -> must not be picked.
+    Usage full;
+    full.sevenDay = UsageWindow{100, Now + 3600, Now - 60};
+    writeUsage(usagePath(dir.file("state/nocti")), full);
+
+    NewTask t;
+    t.request = "fix example-app shader hot-reload";
+    t.directory = dir.file("root/example-org/example-app");
+    t.source = "cli";
+    const Task opened = list.add(t);
+
+    StatusSources sources;
+    sources.now = Now;
+    sources.root = dir.file("root/phosphor-works");
+    sources.run = [](const std::vector<std::string>& argv) -> std::optional<std::string> {
+        if (argv[0].ends_with("/run-slot"))
+            return R"({"slots":[{"slot":1,"state":"free"},{"slot":2,"state":"free"}],"waiters":[]})";
+        return std::nullopt;
+    };
+    const FleetFacts facts = gatherFleet(list, sources);
+    const Json first = dispatchReadyJson(list, facts);
+    ASSERT_EQ(first["spawn"].size(), 1U) << first.dump(2);
+    EXPECT_EQ(first["spawn"][0]["task"], opened.name());
+    EXPECT_EQ(first["spawn"][0]["bot"], "aster");
+    EXPECT_EQ(first["spawn"][0]["umbrella"], "example-org");
+    EXPECT_EQ(list.get(opened.id)->spawnState, "spawning");
+
+    // Second call while lease is fresh must NOT double-spawn!
+    const Json second = dispatchReadyJson(list, gatherFleet(list, sources));
+    EXPECT_TRUE(second["spawn"].empty()) << second.dump(2);
+
+    // Full build slots block open tasks with blocked_slots.
+    NewTask t2;
+    t2.request = "another example-app task";
+    t2.directory = dir.file("root/example-org/example-app");
+    t2.source = "cli";
+    const Task opened2 = list.add(t2);
+    sources.run = [](const std::vector<std::string>& argv) -> std::optional<std::string> {
+        if (argv[0].ends_with("/run-slot"))
+            return R"({"slots":[{"slot":1,"state":"held","holder":"a"},{"slot":2,"state":"held","holder":"b"}],"waiters":[]})";
+        return std::nullopt;
+    };
+    const Json busy = dispatchReadyJson(list, gatherFleet(list, sources));
+    EXPECT_TRUE(busy["slots_busy"]);
+    EXPECT_TRUE(busy["spawn"].empty());
+    EXPECT_EQ(list.get(opened2.id)->spawnState, "blocked_slots");
+    // Already-spawning task T-1 must NOT be clobbered to blocked_slots.
+    EXPECT_EQ(list.get(opened.id)->spawnState, "spawning");
+}
+
+TEST(Rows, BotCardSecondTaskQuestionDoesNotCrashAndAggregatesNeedsOwner)
+{
+    World world;
+    // Task 1 (T-1) is already claimed by nocti with no question. Add T-3 and ask a question on T-3 ONLY.
+    NewTask second;
+    second.request = "second task with question";
+    second.directory = "/pw/workspace";
+    second.source = "cli";
+    const Task t3 = world.list.add(second);
+    world.list.claim(t3.id, "nocti", "claude-1");
+    world.list.ask(t3.id, "nocti", "Which preset?", {"dev", "release"});
+
+    // Must not throw std::out_of_range from questionCounts.at(T-1).
+    const Json rows = rowsJson(botRows(world.facts()))["rows"];
+    ASSERT_EQ(rows.size(), 2U);
+    EXPECT_EQ(rows[0]["state"], "blocked");
+    EXPECT_NE(rows[0]["lines"].dump().find("1 question"), std::string::npos) << rows[0].dump(2);
+}
+
+TEST(Rows, DispatchReadyFailsOverAcrossAgentsAndIgnoresExitedWorkers)
+{
+    const TestDir dir("dispatch-failover");
+    // Only .claude exists (no .agents), so agy candidate fails checkDirectory and claude candidate succeeds.
+    dir.write("root/.claude/settings.json", "{}");
+    dir.write("root/example-org/.nocti-umbrella.json", R"({"name":"example-org","work_policy":"git-repo"})");
+    dir.dir("root/example-org/app/.git");
+
+    TaskList list(dir.file("tasks.db"), [] {
+        return Now;
+    });
+    list.setSetting("max-workers", "1");
+    list.registerBot({"aster", "agy-1", "agy", "worker", "", dir.dir("state/aster"), 0, {}, 0, {}});
+    list.registerBot({"nocti", "claude-1", "claude", "worker", "", dir.dir("state/nocti"), 0, {}, 0, {}});
+
+    // An exited worker task with an old pane must not consume the max-workers slot.
+    NewTask prev;
+    prev.request = "previous exited task";
+    prev.directory = dir.file("root/example-org/app");
+    prev.source = "cli";
+    const Task oldTask = list.add(prev);
+    list.recordWorker(oldTask.id, 77, "", "running");
+    list.recordWorker(oldTask.id, 0, "", "exited");
+    EXPECT_EQ(list.get(oldTask.id)->workerPane, 0);
+
+    NewTask next;
+    next.request = "new task needs failover to claude";
+    next.directory = dir.file("root/example-org/app");
+    next.source = "cli";
+    const Task t = list.add(next);
+
+    StatusSources sources;
+    sources.now = Now;
+    const Json resp = dispatchReadyJson(list, gatherFleet(list, sources));
+    ASSERT_EQ(resp["spawn"].size(), 1U) << resp.dump(2);
+    EXPECT_EQ(resp["spawn"][0]["task"], t.name());
+    EXPECT_EQ(resp["spawn"][0]["bot"], "nocti");
+    EXPECT_EQ(resp["spawn"][0]["agent"], "claude");
 }

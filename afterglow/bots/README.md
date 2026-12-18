@@ -3,10 +3,10 @@
 
 # bots
 
-bots is a package for [Afterglow](https://github.com/phosphorworks/Afterglow) that shows the bots of `nocti` beside
-Agent Fleet. It draws a bottom panel with the build slots, the tasks, the PR waits and the notices, and the request
-line of the pane of a bot. It adds the task list, the spawn steps and commands for the build slots to the command
-palette.
+bots is a standalone package for [Afterglow](https://github.com/phosphorworks/Afterglow) that shows the bots of
+`nocti`. Use it when you do not use [Agent Fleet](https://github.com/phosphorworks/afterglow-agent-fleet)'s unified
+bottom bar and Fleet Deck. It draws a bottom panel with build slots, tasks, PR waits and notices, and shows each bot
+pane's request line. It adds the task list, spawn steps and build slot commands to the command palette.
 
 ## Contents
 
@@ -15,8 +15,8 @@ palette.
 | `package.json` | The manifest: the ID `bots`, the permissions, the options and the commands |
 | `init.luau` | The entry module: the events, the commands and every effect |
 | `view.luau` | What the package shows, as values with no effect: the lines of the panel, the menu of a task, the commands of the palette, the checks of the options |
-| `json.luau` | The JSON reader, from the Agent Fleet package of Afterglow |
-| `theme.luau` | The colors of a window from the roles that Afterglow derives from its theme (`Window.theme.roles`), a copy of the module of the Agent Fleet package of Afterglow |
+| `json.luau` | The JSON reader, from the standalone Agent Fleet package |
+| `theme.luau` | The colors of a window from `Window.theme.roles`, from the standalone Agent Fleet package |
 
 ## Use
 

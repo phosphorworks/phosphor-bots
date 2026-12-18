@@ -547,6 +547,7 @@ end
 -- The titles of the settings of the task list that the palette changes.
 local SettingTitles: { [string]: string } = {
     ["slot-ask"] = "Ask me before a slot over 15 min",
+    ["auto-spawn"] = "Auto-spawn workers for open tasks",
 }
 
 -- "Aster" for the id "aster".

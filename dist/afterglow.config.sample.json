@@ -50,19 +50,22 @@
             "place": "bottom"
           }
         ],
-        "topbar_items": [
-          {
-            "id": "bots",
-            "command": [
-              "/home/USER/.local/bin/nocti",
-              "fleet",
-              "topbar",
-              "--root",
-              "/home/USER/Projects/phosphor-works"
-            ],
-            "refresh_seconds": 30
-          }
+        "panel_command": [
+          "/home/USER/.local/bin/nocti",
+          "fleet",
+          "panel",
+          "--root",
+          "/home/USER/Projects/phosphor-works"
         ],
+        "panel_refresh_seconds": 15,
+        "dispatch_command": [
+          "/home/USER/.local/bin/nocti",
+          "fleet",
+          "dispatch-ready",
+          "--root",
+          "/home/USER/Projects/phosphor-works"
+        ],
+        "dispatch_refresh_seconds": 15,
         "needs_command": [
           "/home/USER/.local/bin/nocti",
           "fleet",

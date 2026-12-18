@@ -872,7 +872,7 @@ TEST(Tasks, AListOfTheFormat2GetsTheVerifierColumnsAndKeepsItsRows)
         EXPECT_EQ(list.bot("phee")->configDir, "/home/owner/.claude-phee");
     }
     const int current = formatOf(path);
-    EXPECT_EQ(current, 4);
+    EXPECT_EQ(current, 5);
     // The step is safe to repeat: with the old number, the columns that are there stay, with their values.
     runSql(path, "PRAGMA user_version = 2");
     {
@@ -933,7 +933,7 @@ TEST(Tasks, AListOfTheFormat3GetsTheAgentOfACallAndKeepsItsRows)
         EXPECT_EQ(list.asks()[0].agent, "agent-a");
     }
     const int current = formatOf(path);
-    EXPECT_EQ(current, 4);
+    EXPECT_EQ(current, 5);
     // The step is safe to repeat.
     runSql(path, "PRAGMA user_version = 3");
     {
@@ -1206,4 +1206,173 @@ TEST(Tasks, AFileOfAnotherFormatIsRefused)
     EXPECT_EQ(sqlite3_step(read), SQLITE_ROW);
     sqlite3_finalize(read);
     sqlite3_close(db);
+}
+
+TEST(Tasks, SchemaV5DispatchLeaseAndSettingsWorkAtomically)
+{
+    const TestDir dir("tasks-v5");
+    std::int64_t clock = 5000;
+    TaskList list(dir.file("tasks.db"), [&clock] {
+        return clock;
+    });
+
+    EXPECT_TRUE(list.autoSpawn());
+    EXPECT_EQ(list.maxWorkers(), 2);
+    list.setSetting("auto-spawn", "off");
+    EXPECT_FALSE(list.autoSpawn());
+    list.setSetting("max-workers", "4");
+    EXPECT_EQ(list.maxWorkers(), 4);
+    EXPECT_THROW(list.setSetting("max-workers", "0"), TaskError);
+    EXPECT_THROW(list.setSetting("max-workers", "9"), TaskError);
+    EXPECT_THROW(list.setSetting("auto-spawn", "maybe"), TaskError);
+
+    NewTask nt;
+    nt.request = "build example-app";
+    nt.directory = "/tmp/example-org/example-app";
+    nt.umbrella = "example-org";
+    nt.source = "cli";
+    const Task t = list.add(nt);
+    EXPECT_EQ(t.umbrella, "example-org");
+    EXPECT_EQ(t.spawnState, "");
+    EXPECT_EQ(t.workerPane, 0);
+
+    // First lease succeeds; immediate second lease fails until lease expires.
+    EXPECT_TRUE(list.leaseForDispatch(t.id, "aster", "example-org", nt.directory, 60));
+    EXPECT_FALSE(list.leaseForDispatch(t.id, "nocti", "example-org", nt.directory, 60));
+    const Task leased = *list.get(t.id);
+    EXPECT_EQ(leased.spawnState, "spawning");
+    EXPECT_EQ(leased.spawnAttempts, 1);
+
+    // Recording worker pane transitions to running.
+    const Task running = list.recordWorker(t.id, 42, "sess-1", "running");
+    EXPECT_EQ(running.workerPane, 42);
+    EXPECT_EQ(running.workerSession, "sess-1");
+    EXPECT_EQ(running.spawnState, "running");
+
+    // Stale spawning lease on another task can be re-leased after leaseSeconds (even by another bot when non-owner).
+    const Task t2 = list.add(nt);
+    EXPECT_TRUE(list.leaseForDispatch(t2.id, "aster", "example-org", nt.directory, 60));
+    clock += 61;
+    EXPECT_TRUE(list.leaseForDispatch(t2.id, "nocti", "example-org", nt.directory, 60));
+    EXPECT_EQ(list.get(t2.id)->spawnAttempts, 2);
+    EXPECT_EQ(list.get(t2.id)->bot, "nocti");
+
+    // recordWorker validates spawnState, clears pane on exited, and is idempotent.
+    EXPECT_THROW(list.recordWorker(t2.id, 50, "", "bogus"), TaskError);
+    const std::size_t beforeEvents = list.events(t2.id).size();
+    list.recordWorker(t2.id, 50, "s2", "running");
+    EXPECT_EQ(list.events(t2.id).size(), beforeEvents + 1);
+    list.recordWorker(t2.id, 50, "s2", "running");
+    EXPECT_EQ(list.events(t2.id).size(), beforeEvents + 1);
+    const Task exited = list.recordWorker(t2.id, 0, "", "exited");
+    EXPECT_EQ(exited.workerPane, 0);
+    EXPECT_TRUE(exited.workerSession.empty());
+
+    // give() resets stale worker/spawn state.
+    const Task given = list.give(t.id, "phee");
+    EXPECT_EQ(given.spawnState, "");
+    EXPECT_EQ(given.workerPane, 0);
+    EXPECT_EQ(given.spawnAttempts, 0);
+
+    // Finished tasks refuse recordWorker.
+    list.cancel(t2.id);
+    EXPECT_THROW(list.recordWorker(t2.id, 99, "", "running"), TaskError);
+}
+
+TEST(Tasks, LeaseForDispatchEnforcesMaxWorkersAtomicallyAcrossConnections)
+{
+    const TestDir dir("tasks-max-workers-race");
+    const std::string db = dir.file("tasks.db");
+    std::int64_t clock = 7000;
+    TaskList a(db, [&clock] {
+        return clock;
+    });
+    TaskList b(db, [&clock] {
+        return clock;
+    });
+    a.setSetting("max-workers", "1");
+    const Task t1 = a.add({"task 1", "/tmp/d", "", "", "", {}, "cli", "", false});
+    const Task t2 = a.add({"task 2", "/tmp/d", "", "", "", {}, "cli", "", false});
+
+    EXPECT_TRUE(a.leaseForDispatch(t1.id, "nocti", "pw", "/tmp/d", 60));
+    // Second connection sees the active lease inside BEGIN IMMEDIATE and enforces max-workers=1.
+    EXPECT_FALSE(b.leaseForDispatch(t2.id, "aster", "pw", "/tmp/d", 60));
+}
+
+TEST(Tasks, MigratesSchemaV4ToV5PreservingRows)
+{
+    const TestDir dir("tasks-v4-migrate");
+    const std::string path = dir.file("tasks.db");
+    // Create a minimal v4 schema database directly with sqlite3.
+    sqlite3* db = nullptr;
+    ASSERT_EQ(sqlite3_open(path.c_str(), &db), SQLITE_OK);
+    const char* v4Sql = R"sql(
+        PRAGMA user_version = 4;
+        CREATE TABLE tasks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            request TEXT NOT NULL,
+            directory TEXT NOT NULL DEFAULT '',
+            size TEXT NOT NULL DEFAULT '',
+            route_step TEXT NOT NULL DEFAULT '',
+            route_probability REAL,
+            state TEXT NOT NULL DEFAULT 'open',
+            bot TEXT NOT NULL DEFAULT '',
+            account TEXT NOT NULL DEFAULT '',
+            progress TEXT NOT NULL DEFAULT '',
+            reason TEXT NOT NULL DEFAULT '',
+            prs TEXT NOT NULL DEFAULT '[]',
+            source TEXT NOT NULL DEFAULT '',
+            origin TEXT NOT NULL DEFAULT '',
+            needs_owner INTEGER NOT NULL DEFAULT 0,
+            verify INTEGER NOT NULL DEFAULT 0,
+            not_met_streak INTEGER NOT NULL DEFAULT 0,
+            verify_run TEXT NOT NULL DEFAULT '',
+            verify_state TEXT NOT NULL DEFAULT '',
+            verify_reason TEXT NOT NULL DEFAULT '',
+            verify_bot TEXT NOT NULL DEFAULT '',
+            verify_at INTEGER NOT NULL DEFAULT 0,
+            verify_told INTEGER NOT NULL DEFAULT 1,
+            verify_report INTEGER NOT NULL DEFAULT 0,
+            created INTEGER NOT NULL,
+            claimed INTEGER NOT NULL DEFAULT 0,
+            updated INTEGER NOT NULL,
+            finished INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE bots (bot TEXT PRIMARY KEY, account TEXT NOT NULL DEFAULT '', agent TEXT NOT NULL DEFAULT '',
+            roles TEXT NOT NULL DEFAULT '', models TEXT NOT NULL DEFAULT '', state_dir TEXT NOT NULL DEFAULT '',
+            pid INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT 0, cooldown_until INTEGER NOT NULL DEFAULT 0,
+            cooldown_reason TEXT NOT NULL DEFAULT '');
+        CREATE TABLE questions (id INTEGER PRIMARY KEY AUTOINCREMENT, task INTEGER NOT NULL, bot TEXT NOT NULL,
+            question TEXT NOT NULL, options TEXT NOT NULL DEFAULT '[]', answer TEXT, created INTEGER NOT NULL,
+            answered INTEGER NOT NULL DEFAULT 0, delivered INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE goals (id INTEGER PRIMARY KEY AUTOINCREMENT, task INTEGER NOT NULL, position INTEGER NOT NULL,
+            text TEXT NOT NULL, verdict TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '');
+        CREATE TABLE reports (task INTEGER PRIMARY KEY, bot TEXT NOT NULL, text TEXT NOT NULL, created INTEGER NOT NULL);
+        CREATE TABLE notices (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, text TEXT NOT NULL,
+            task INTEGER NOT NULL DEFAULT 0, bot TEXT NOT NULL DEFAULT '', key TEXT NOT NULL DEFAULT '',
+            closed INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL);
+        CREATE TABLE asks (id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL, session TEXT NOT NULL,
+            directory TEXT NOT NULL DEFAULT '', command TEXT NOT NULL, reason TEXT NOT NULL,
+            call_id TEXT NOT NULL DEFAULT '', agent_id TEXT NOT NULL DEFAULT '',
+            closed INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL);
+        CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL,
+            task INTEGER NOT NULL DEFAULT 0, bot TEXT NOT NULL DEFAULT '',
+            kind TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '');
+        CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        INSERT INTO tasks (request, directory, created, updated) VALUES ('legacy v4 task', '/pw/workspace', 1000, 1000);
+    )sql";
+    char* errMsg = nullptr;
+    ASSERT_EQ(sqlite3_exec(db, v4Sql, nullptr, nullptr, &errMsg), SQLITE_OK) << (errMsg ? errMsg : "");
+    sqlite3_close(db);
+
+    TaskList upgraded(path, [] {
+        return std::int64_t(2000);
+    });
+    const auto loaded = upgraded.get(1);
+    ASSERT_TRUE(loaded.has_value());
+    EXPECT_EQ(loaded->request, "legacy v4 task");
+    EXPECT_EQ(loaded->umbrella, "");
+    EXPECT_EQ(loaded->spawnState, "");
+    EXPECT_EQ(loaded->workerPane, 0);
+    EXPECT_TRUE(upgraded.leaseForDispatch(1, "nocti", "phosphor-works", "/pw/workspace", 60));
 }

@@ -163,13 +163,16 @@ Json gatherStatus(TaskList& tasks, const StatusSources& sources)
                                             : toJson(readUsage(usagePath(bot.stateDir)), sources.now);
         row["cooling_down"] = bot.cooldownUntil > sources.now;
         row["task"] = nullptr;
+        row["tasks"] = Json::array();
         // A router: the tasks that it opened today.
         if (bot.agent == "router")
             row["routed_today"] = tasks.countOpenedBy(bot.bot, sources.dayStart);
         for (const auto& task : active)
             if (task.bot == bot.bot && task.state != "open") {
-                row["task"] = taskCard(tasks, task);
-                break;
+                Json card = taskCard(tasks, task);
+                if (row["task"].is_null())
+                    row["task"] = card;
+                row["tasks"].push_back(std::move(card));
             }
         status["bots"].push_back(std::move(row));
     }
@@ -231,13 +234,26 @@ std::string statusText(const Json& status, std::int64_t now)
             continue;
         }
         const Json& task = bot["task"];
-        const std::string taskId = task.is_object() ? text(task, "id") : std::string("-");
+        const Json& btasks = bot.contains("tasks") && bot["tasks"].is_array() ? bot["tasks"] : Json::array();
+        const std::size_t extraTasks = btasks.size() > 1 ? btasks.size() - 1 : 0;
+        const std::string primaryId = task.is_object() ? text(task, "id") : std::string("-");
+        const std::string taskId = extraTasks > 0 ? std::format("{}+{}", primaryId, extraTasks) : primaryId;
         bool asks = false;
-        for (const auto& item : needs)
-            asks = asks || (text(item, "task") == taskId && text(item, "kind") == "question");
+        bool anyNeedsOwner = task.is_object() && flag(task, "needs_owner");
+        if (!btasks.empty()) {
+            for (const auto& t : btasks) {
+                const std::string tid = text(t, "id");
+                anyNeedsOwner = anyNeedsOwner || flag(t, "needs_owner");
+                for (const auto& item : needs)
+                    asks = asks || (text(item, "task") == tid && text(item, "kind") == "question");
+            }
+        } else {
+            for (const auto& item : needs)
+                asks = asks || (text(item, "task") == primaryId && text(item, "kind") == "question");
+        }
         std::string state = !flag(bot, "session") ? "no session"
             : !task.is_object()                   ? "idle"
-            : flag(task, "needs_owner") || asks   ? "needs you"
+            : anyNeedsOwner || asks               ? "needs you"
                                                   : text(task, "state");
         const std::string mark = flag(bot, "cooling_down") ? "✕"
             : state == "needs you"                         ? "▲"
