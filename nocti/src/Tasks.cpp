@@ -134,6 +134,8 @@ CREATE TABLE IF NOT EXISTS asks (
     // 4: the agent of a call that the ask hook stopped (a subagent of the session, or the main agent). A column
     // again.
     "",
+    // 5: umbrella, worker auto-spawn state, worker pane/session and attempt counter on tasks.
+    "",
 };
 constexpr int SchemaVersion = 1 + int(std::size(Migrations));
 
@@ -154,12 +156,18 @@ constexpr NewColumn NewColumns[] = {
     {3, "tasks", "verify_report", "INTEGER NOT NULL DEFAULT 0"},
     {3, "bots", "config_dir", "TEXT NOT NULL DEFAULT ''"},
     {4, "asks", "agent", "TEXT NOT NULL DEFAULT ''"},
+    {5, "tasks", "umbrella", "TEXT NOT NULL DEFAULT ''"},
+    {5, "tasks", "spawn_state", "TEXT NOT NULL DEFAULT ''"},
+    {5, "tasks", "worker_pane", "INTEGER NOT NULL DEFAULT 0"},
+    {5, "tasks", "worker_session", "TEXT NOT NULL DEFAULT ''"},
+    {5, "tasks", "spawn_attempts", "INTEGER NOT NULL DEFAULT 0"},
 };
 
 constexpr const char* TaskColumns =
     "id, request, directory, state, bot, account, size, route_step, route_probability, source, origin, prs, "
     "progress, reason, verify, not_met_streak, needs_owner, created, updated, claimed, finished, verify_run, "
-    "verify_state, verify_reason, verify_bot, verify_at";
+    "verify_state, verify_reason, verify_bot, verify_at, umbrella, spawn_state, worker_pane, worker_session, "
+    "spawn_attempts";
 
 std::vector<std::string> stringList(const std::string& text)
 {
@@ -216,6 +224,8 @@ const std::vector<ListSetting>& listSettings()
         {"slot-ask", "on", "on or off: the router reports a build slot that one run holds over 15 minutes"},
         {"work-root", "",
          "the folder that holds the repositories, for `nocti status` and the directory check of a claim"},
+        {"auto-spawn", "on", "on or off: spawn a fresh worker tab when a task opens and slots and quota allow"},
+        {"max-workers", "2", "1 to 8: the most auto-spawned workers that run at once"},
     };
     return settings;
 }
@@ -360,6 +370,11 @@ Task readTask(const auto& row)
     task.verifyReason = row.text(23);
     task.verifyBot = row.text(24);
     task.verifyAt = row.number(25);
+    task.umbrella = row.text(26);
+    task.spawnState = row.text(27);
+    task.workerPane = row.number(28);
+    task.workerSession = row.text(29);
+    task.spawnAttempts = int(row.number(30));
     return task;
 }
 
@@ -505,10 +520,11 @@ Task TaskList::add(const NewTask& task)
             return require(same.number(0));
     }
     Statement(*this,
-              "INSERT INTO tasks (request, directory, bot, size, route_step, route_probability, source, origin, "
-              "verify, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+              "INSERT INTO tasks (request, directory, umbrella, bot, size, route_step, route_probability, source, "
+              "origin, verify, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
         .bind(task.request)
         .bind(task.directory)
+        .bind(task.umbrella)
         .bind(task.bot)
         .bind(task.size)
         .bind(task.routeStep)
@@ -699,7 +715,8 @@ bool TaskList::takeBack(std::int64_t id, const std::string& bot, const std::stri
 {
     Transaction transaction(*this);
     const int changed = Statement(*this,
-                                  "UPDATE tasks SET bot = '', reason = ?, updated = ? WHERE id = ? AND "
+                                  "UPDATE tasks SET bot = '', reason = ?, spawn_state = '', worker_pane = 0, "
+                                  "worker_session = '', spawn_attempts = 0, updated = ? WHERE id = ? AND "
                                   "state = 'open' AND bot = ? AND bot <> ''")
                             .bind(reason)
                             .bind(now())
@@ -741,7 +758,12 @@ Task TaskList::route(std::int64_t id, const std::string& size)
         return before;
     Statement(*this,
               "UPDATE tasks SET size = ?, route_step = 'owner', route_probability = NULL, "
-              "bot = CASE WHEN state = 'open' THEN '' ELSE bot END, updated = ? WHERE id = ?")
+              "bot = CASE WHEN state = 'open' THEN '' ELSE bot END, "
+              "spawn_state = CASE WHEN state = 'open' THEN '' ELSE spawn_state END, "
+              "worker_pane = CASE WHEN state = 'open' THEN 0 ELSE worker_pane END, "
+              "worker_session = CASE WHEN state = 'open' THEN '' ELSE worker_session END, "
+              "spawn_attempts = CASE WHEN state = 'open' THEN 0 ELSE spawn_attempts END, "
+              "updated = ? WHERE id = ?")
         .bind(size)
         .bind(now())
         .bind(id)
@@ -769,7 +791,8 @@ Task TaskList::give(std::int64_t id, const std::string& bot)
               "UPDATE tasks SET state = 'open', bot = ?1, account = '', reason = '', route_step = 'owner', "
               "route_probability = NULL, claimed = 0, updated = ?2, not_met_streak = 0, verify_run = '', "
               "verify_state = '', verify_reason = '', verify_bot = '', verify_at = 0, verify_told = 1, "
-              "verify_report = 0, needs_owner = EXISTS (SELECT 1 FROM questions WHERE task = ?3 AND answer IS NULL) "
+              "verify_report = 0, spawn_state = '', worker_pane = 0, worker_session = '', spawn_attempts = 0, "
+              "needs_owner = EXISTS (SELECT 1 FROM questions WHERE task = ?3 AND answer IS NULL) "
               "WHERE id = ?3")
         .bind(bot)
         .bind(now())
@@ -1432,7 +1455,124 @@ std::optional<int> usageStopOf(const std::string& value)
     return number;
 }
 
+/// @p value as max-workers: a whole number from 1 to 8.
+std::optional<int> maxWorkersOf(const std::string& value)
+{
+    int number = -1;
+    const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), number);
+    if (error != std::errc() || end != value.data() + value.size() || number < 1 || number > 8)
+        return std::nullopt;
+    return number;
+}
+
+bool validSpawnState(const std::string& state)
+{
+    return state.empty() || state == "pending" || state == "spawning" || state == "running" || state == "blocked_quota"
+        || state == "blocked_slots" || state == "failed" || state == "exited";
+}
+
 } // namespace
+
+bool TaskList::leaseForDispatch(std::int64_t id, const std::string& bot, const std::string& umbrella,
+                                const std::string& directory, std::int64_t leaseSeconds, int maxWorkersCap)
+{
+    if (bot.empty())
+        throw TaskError("a dispatch lease needs a bot");
+    const int cap = maxWorkersCap > 0 ? maxWorkersCap : maxWorkers();
+    Transaction transaction(*this);
+    const std::int64_t stamp = now();
+    const std::int64_t staleBefore = stamp - std::max<std::int64_t>(1, leaseSeconds);
+    // Enforce max-workers atomically inside the BEGIN IMMEDIATE transaction.
+    std::int64_t runningNow = 0;
+    {
+        Statement countStmt(*this,
+                            "SELECT COUNT(*) FROM tasks WHERE state IN ('open', 'claimed', 'working', 'review') AND "
+                            "(spawn_state = 'running' OR (spawn_state = 'spawning' AND updated > ?1) OR "
+                            "(worker_pane > 0 AND spawn_state NOT IN ('failed', 'exited')))");
+        countStmt.bind(staleBefore);
+        runningNow = countStmt.step() ? countStmt.number(0) : 0;
+    }
+    if (runningNow >= cap) {
+        transaction.commit();
+        return false;
+    }
+    const int changed =
+        Statement(
+            *this,
+            "UPDATE tasks SET bot = ?1, umbrella = CASE WHEN ?2 <> '' THEN ?2 ELSE umbrella END, "
+            "directory = CASE WHEN ?3 <> '' THEN ?3 ELSE directory END, spawn_state = 'spawning', "
+            "spawn_attempts = spawn_attempts + 1, reason = '', updated = ?4 "
+            "WHERE id = ?5 AND state = 'open' AND "
+            "(bot = '' OR bot = ?1 OR (spawn_state = 'spawning' AND updated <= ?6 AND route_step <> 'owner')) AND "
+            "(spawn_state IN ('', 'pending', 'blocked_quota', 'blocked_slots') OR "
+            "(spawn_state = 'spawning' AND updated <= ?6))")
+            .bind(bot)
+            .bind(umbrella)
+            .bind(directory)
+            .bind(stamp)
+            .bind(id)
+            .bind(staleBefore)
+            .run();
+    if (changed == 1)
+        log(id, bot, "dispatch_lease", directory);
+    transaction.commit();
+    return changed == 1;
+}
+
+Task TaskList::recordWorker(std::int64_t id, std::int64_t pane, const std::string& session,
+                            const std::string& spawnState, const std::string& reason)
+{
+    if (!validSpawnState(spawnState))
+        throw TaskError(std::format("\"{}\" is not a valid worker state", spawnState));
+    Transaction transaction(*this);
+    const Task before = require(id);
+    if (!before.active())
+        throw TaskError(std::format("{} is {}", before.name(), before.state));
+    const std::string nextState = spawnState.empty() ? before.spawnState : spawnState;
+    const bool clearing = nextState == "exited" || nextState == "failed";
+    const std::int64_t nextPane = clearing ? 0 : (pane > 0 ? pane : before.workerPane);
+    const std::string nextSession = clearing ? std::string() : (!session.empty() ? session : before.workerSession);
+    const std::string nextReason = !reason.empty() ? reason : before.reason;
+    if (nextPane == before.workerPane && nextSession == before.workerSession && nextState == before.spawnState
+        && nextReason == before.reason) {
+        transaction.commit();
+        return before;
+    }
+    Statement(*this,
+              "UPDATE tasks SET worker_pane = ?1, worker_session = ?2, spawn_state = ?3, reason = ?4, updated = ?5 "
+              "WHERE id = ?6")
+        .bind(nextPane)
+        .bind(nextSession)
+        .bind(nextState)
+        .bind(nextReason)
+        .bind(now())
+        .bind(id)
+        .run();
+    log(id, "", "worker", nextState.empty() ? std::to_string(nextPane) : nextState);
+    transaction.commit();
+    return require(id);
+}
+
+void TaskList::markSpawnBlocked(std::int64_t id, const std::string& spawnState, const std::string& reason)
+{
+    if (!validSpawnState(spawnState))
+        throw TaskError(std::format("\"{}\" is not a valid worker state", spawnState));
+    Transaction transaction(*this);
+    const std::int64_t stamp = now();
+    const std::int64_t freshLeaseAfter = stamp - 60;
+    Statement(*this,
+              "UPDATE tasks SET spawn_state = ?1, reason = CASE WHEN ?2 <> '' THEN ?2 ELSE reason END, "
+              "updated = ?3 WHERE id = ?4 AND state = 'open' AND spawn_state <> 'running' AND "
+              "NOT (spawn_state = 'spawning' AND updated > ?5) AND "
+              "(spawn_state <> ?1 OR (?2 <> '' AND reason <> ?2))")
+        .bind(spawnState)
+        .bind(reason)
+        .bind(stamp)
+        .bind(id)
+        .bind(freshLeaseAfter)
+        .run();
+    transaction.commit();
+}
 
 int TaskList::usageStop()
 {
@@ -1444,14 +1584,32 @@ int TaskList::usageStop()
     return 100;
 }
 
+bool TaskList::autoSpawn()
+{
+    return setting("auto-spawn") != "off";
+}
+
+int TaskList::maxWorkers()
+{
+    if (const auto stored = maxWorkersOf(setting("max-workers")))
+        return *stored;
+    for (const auto& known : listSettings())
+        if (known.key == "max-workers")
+            return maxWorkersOf(known.fallback).value_or(2);
+    return 2;
+}
+
 void TaskList::setSetting(const std::string& key, const std::string& value)
 {
     setting(key); // refuses a key it does not know
     if (key == "usage-stop") {
         if (!usageStopOf(value))
             throw TaskError("usage-stop is a whole number from 0 to 100");
-    } else if (key == "slot-ask" && value != "on" && value != "off") {
-        throw TaskError("slot-ask is on or off");
+    } else if ((key == "slot-ask" || key == "auto-spawn") && value != "on" && value != "off") {
+        throw TaskError(std::format("{} is on or off", key));
+    } else if (key == "max-workers") {
+        if (!maxWorkersOf(value))
+            throw TaskError("max-workers is a whole number from 1 to 8");
     }
     Transaction transaction(*this);
     const int changed = Statement(*this,
@@ -1503,7 +1661,12 @@ Json toJson(const Task& task)
                 {"verify_state", task.verifyState},
                 {"verify_reason", task.verifyReason},
                 {"verify_bot", task.verifyBot},
-                {"verify_at", task.verifyAt}};
+                {"verify_at", task.verifyAt},
+                {"umbrella", task.umbrella},
+                {"spawn_state", task.spawnState},
+                {"worker_pane", task.workerPane},
+                {"worker_session", task.workerSession},
+                {"spawn_attempts", task.spawnAttempts}};
     out["route_probability"] = task.routeProbability ? Json(*task.routeProbability) : Json(nullptr);
     return out;
 }

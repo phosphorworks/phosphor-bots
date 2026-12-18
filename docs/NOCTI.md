@@ -398,10 +398,12 @@ Every task names its directory. Before a bot claims a task, the directory must p
    every session shares it.
 3. Its checkout has `.claude/settings.json` for Claude Code, or `.agents/` for Antigravity.
 
-A task that fails the check stays open, and its reason says why (`no .claude setup`). `nocti check DIR AGENT` runs
-the same check from a shell, with `claude` or `agy` as `AGENT`. Its exit status is 0 when the directory passes, and 1
-with the reason when it does not. It prints a line with `✓` for each part that passes, then the last line:
-`ok: CHECKOUT (KIND)`, or the reason of the part that fails.
+A task that fails the check stays open, and its reason says why (`no .claude setup`). Any umbrella directory
+containing repositories can hold a `.nocti-umbrella.json` manifest (outside any Git checkout or `.worktrees` subtree)
+with `work_policy` (`worktree-only`, `git-repo`, or `any-dir`), `worktree_dir`, `allowed_top_checkouts`, and an optional
+`check_hook` executable. `nocti check DIR AGENT` runs the same check from a shell, with `claude` or `agy` as `AGENT`.
+Its exit status is 0 when the directory passes, and 1 with the reason when it does not. It prints a line with `✓` for
+each part that passes, then the last line: `ok: CHECKOUT (KIND)`, or the reason of the part that fails.
 
 `--bot ID` also checks the bot `ID` of the list. The check fails when the list does not know the bot. For a Claude
 bot, it also fails when `CLAUDE_CONFIG_DIR` of the command is not the configuration directory that the list
@@ -426,7 +428,8 @@ stays the same.
 | `nocti tasks show T-N [--width N] [--color]` | shows one task with its request, goals, verdicts, questions, report and events (see below) |
 | `nocti tasks goal T-N TEXT...` | adds one goal of 500 bytes at most to the task, which has 10 goals at most. A longer goal or an eleventh goal is an error. The options stand before the text. New goals have no verdict, so the verdicts of the other goals go too |
 | `nocti tasks verify T-N [on\|off]` | `on` opts the task in to the verifier, and `off` takes it out. With no word, it runs the verifier now and waits for it (see [The verifier](#the-verifier)) |
-| `nocti tasks add [--dir DIR] [--bot BOT] [--big\|--small] [--verify] REQUEST...` | opens a task. The options stand before the request: after its first word, every word is text |
+| `nocti tasks add [--dir DIR] [--umbrella NAME] [--bot BOT] [--big\|--small] [--verify] REQUEST...` | opens a task. The options stand before the request: after its first word, every word is text |
+| `nocti tasks worker T-N [--pane ID] [--session NAME] [--state STATE] [--reason TEXT]` | records the worker pane, mux session, spawn state or reason for an active task |
 | `nocti tasks route T-N big\|small` | sets the size. An open task loses its bot, so that its route is decided again |
 | `nocti tasks give T-N BOT` | gives the task to a bot. It is open again, for that bot only |
 | `nocti tasks cancel T-N` | ends the task as failed, with the reason `canceled` |
@@ -454,6 +457,8 @@ With `--json`, `nocti tasks answer` prints `task`, `result`, `reason` and `quest
 | `usage-stop` | `95` | 0 to 100: a bot at this percentage of a usage window gets no new task |
 | `slot-ask` | `on` | `on` or `off`: the router reports a build slot that one run holds over 15 minutes (see [The slot watcher](#the-slot-watcher)) |
 | `work-root` | found at a bot's first session | the folder that holds the repositories, for `nocti status` and for the directory check of a claim when `NOCTI_WORK_ROOT` is not set |
+| `auto-spawn` | `on` | `on` or `off`: let `nocti fleet dispatch-ready` lease open tasks for fresh worker tabs |
+| `max-workers` | `2` | 1 to 8: the most auto-spawned workers that run at once |
 
 ### What waits for the owner
 

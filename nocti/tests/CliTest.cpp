@@ -1047,7 +1047,7 @@ TEST(Cli, FleetPrintsTheRowsOfAgentFleetAsOneLineOfJson)
     EXPECT_EQ(bots.status, 0) << bots.err;
     EXPECT_EQ(bots.out.find('\n'), bots.out.size() - 1);
     EXPECT_TRUE(Json::parse(bots.out)["rows"].empty());
-    EXPECT_EQ(Json::parse(bots.out)["subtitle"], "0 · no new task at 95%");
+    EXPECT_EQ(Json::parse(bots.out)["subtitle"], "stop at 95%");
     EXPECT_EQ(toolsOf(shell), (std::vector<std::string>{"run-slot"}));
     EXPECT_EQ(shell.started[0], (std::vector<std::string>{"/pw/workspace/tools/run-slot", "--status", "--json"}));
 
@@ -1081,7 +1081,8 @@ TEST(Cli, FleetPrintsTheRowsOfAgentFleetAsOneLineOfJson)
     const Json panel = Json::parse(shell.run({"fleet", "panel", "--root", "/pw"}).out);
     EXPECT_EQ(panel["tabs"]["slots"]["label"], "Slots 1/2");
     EXPECT_EQ(panel["tabs"]["board"]["label"], "Board 0");
-    EXPECT_EQ(toolsOf(shell), (std::vector<std::string>{"run-slot", "pr-wait"}));
+    EXPECT_EQ(toolsOf(shell), (std::vector<std::string>{"run-slot", "pr-wait", "afterglow"}));
+    EXPECT_EQ(panel["bot_session_age"], "1h 0m");
 
     shell.started.clear();
     const Json tasks = Json::parse(shell.run({"fleet", "tasks", "--all"}).out);
@@ -1142,7 +1143,8 @@ TEST(Cli, FleetRefusesAWrongCommandLine)
     EXPECT_EQ(shell.run({"fleet", "bots", "needs"}).status, 2);
     EXPECT_EQ(shell.run({"fleet", "bots", "--today"}).status, 2);
     EXPECT_EQ(shell.run({"fleet", "bots", "--json"}).status, 2);
-    EXPECT_NE(shell.run({"fleet", "rows"}).err.find("lead, bots, open-tasks, topbar, needs, panel, tasks and spawn"),
+    EXPECT_NE(shell.run({"fleet", "rows"})
+                  .err.find("lead, bots, open-tasks, topbar, needs, panel, tasks, spawn and dispatch-ready"),
               std::string::npos);
 }
 
@@ -1310,4 +1312,26 @@ TEST(Cli, TheCommandLineOfTheBot)
         EXPECT_EQ(out, "");
         EXPECT_TRUE(err.starts_with(said)) << err;
     }
+}
+
+TEST(Cli, TasksWorkerUmbrellaFlagsAndDispatchReady)
+{
+    Shell shell;
+    // Option gating: --umbrella only on add, --pane/--state only on worker.
+    EXPECT_EQ(shell.run({"tasks", "list", "--umbrella", "example-org"}).status, 2);
+    EXPECT_EQ(shell.run({"tasks", "add", "--pane", "5", "nope"}).status, 2);
+    EXPECT_EQ(shell.run({"tasks", "worker", "T-1"}).status, 2);
+
+    const Json added = Json::parse(shell.run({"tasks", "add", "--umbrella", "example-org", "--json", "fix login"}).out);
+    EXPECT_EQ(added["umbrella"], "example-org");
+    const std::string tid = added["id"];
+
+    const Json updated =
+        Json::parse(shell.run({"tasks", "worker", tid, "--pane", "19", "--state", "running", "--json"}).out);
+    EXPECT_EQ(updated["worker_pane"], 19);
+    EXPECT_EQ(updated["spawn_state"], "running");
+
+    const Json dispatched = Json::parse(shell.run({"fleet", "dispatch-ready"}).out);
+    EXPECT_TRUE(dispatched.contains("spawn"));
+    EXPECT_TRUE(dispatched["spawn"].is_array());
 }

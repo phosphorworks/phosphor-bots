@@ -54,7 +54,8 @@ const std::map<std::string, std::string>& modeUsages()
         {"tasks",
          "usage: nocti tasks [list [--all|--active|--today]]\n"
          "       nocti tasks show T-N [--width N] [--color]\n"
-         "       nocti tasks add [--dir DIR] [--bot BOT] [--big|--small] [--verify] REQUEST...\n"
+         "       nocti tasks add [--dir DIR] [--umbrella NAME] [--bot BOT] [--big|--small] [--verify] REQUEST...\n"
+         "       nocti tasks worker T-N [--pane ID] [--session NAME] [--state STATE] [--reason TEXT]\n"
          "       nocti tasks route T-N big|small\n"
          "       nocti tasks give T-N BOT\n"
          "       nocti tasks cancel T-N\n"
@@ -68,7 +69,7 @@ const std::map<std::string, std::string>& modeUsages()
         {"status", "usage: nocti status [--json] [--root DIR] [--db FILE]\n"},
         {"fleet",
          "usage: nocti fleet lead|bots|open-tasks|topbar|needs [--root DIR] [--db FILE]\n"
-         "       nocti fleet panel|spawn [--root DIR] [--db FILE]\n"
+         "       nocti fleet panel|spawn|dispatch-ready [--root DIR] [--db FILE]\n"
          "       nocti fleet tasks [--all|--active|--today|--id T-N] [--root DIR] [--db FILE]\n"
          "Each form prints JSON for Agent Fleet of Afterglow.\n"},
         {"check", "usage: nocti check DIR claude|agy [--root ROOT] [--bot ID [--db FILE]] [--json] [--color]\n"},
@@ -571,18 +572,25 @@ StatusSources sourcesOf(const Arguments& arguments, TaskList& list, const CliEnv
 int tasksMode(const std::vector<std::string>& args, std::ostream& out, const CliEnv& env, std::int64_t now)
 {
     // The options of `add`, `answer` and `goal` stand before the text: after its first word, all is text.
-    const Arguments arguments(
-        args, 1, {"--json", "--all", "--active", "--today", "--big", "--small", "--verify", "--color"},
-        {"--db", "--dir", "--bot", "--question", "--root", "--width"}, {{"add", 2}, {"answer", 3}, {"goal", 3}});
+    const Arguments arguments(args, 1,
+                              {"--json", "--all", "--active", "--today", "--big", "--small", "--verify", "--color"},
+                              {"--db", "--dir", "--umbrella", "--bot", "--question", "--root", "--width", "--pane",
+                               "--session", "--state", "--reason"},
+                              {{"add", 2}, {"answer", 3}, {"goal", 3}});
     const bool json = arguments.has("--json");
     const std::string verb = arguments.words.empty() ? "list" : arguments.words[0];
-    static const std::set<std::string> verbs = {"list",   "show", "add",   "route", "give",  "cancel",
-                                                "answer", "set",  "needs", "goal",  "verify"};
+    static const std::set<std::string> verbs = {"list",   "show",   "add", "worker", "route", "give",
+                                                "cancel", "answer", "set", "needs",  "goal",  "verify"};
     if (!verbs.contains(verb))
         throw UsageError(std::format(
-            "\"{}\" is not list, show, add, route, give, cancel, answer, set, needs, goal or verify", verb));
+            "\"{}\" is not list, show, add, worker, route, give, cancel, answer, set, needs, goal or verify", verb));
     if (arguments.has("--question") && verb != "answer")
         throw UsageError("--question is an option of answer");
+    if (arguments.has("--umbrella") && verb != "add")
+        throw UsageError("--umbrella is an option of add");
+    if ((arguments.has("--pane") || arguments.has("--session") || arguments.has("--state") || arguments.has("--reason"))
+        && verb != "worker")
+        throw UsageError("--pane, --session, --state and --reason are options of worker");
     if ((arguments.has("--width") || arguments.has("--color")) && verb != "show")
         throw UsageError("--width and --color are options of show");
     if ((arguments.has("--width") || arguments.has("--color")) && json)
@@ -664,6 +672,9 @@ int tasksMode(const std::vector<std::string>& args, std::ostream& out, const Cli
             if (!error)
                 task.directory = absolute.string();
         }
+        task.umbrella = arguments.value("--umbrella");
+        if (task.umbrella.empty() && !task.directory.empty())
+            task.umbrella = findUmbrella(task.directory).name;
         task.bot = arguments.value("--bot");
         if (!task.bot.empty() && !validBot(task.bot))
             throw UsageError("--bot is the id of a bot");
@@ -674,6 +685,22 @@ int tasksMode(const std::vector<std::string>& args, std::ostream& out, const Cli
         task.verify = arguments.has("--verify");
         task.source = "cli";
         show(list.add(task));
+    } else if (verb == "worker") {
+        if (arguments.words.size() != 2)
+            throw UsageError("worker needs a task id");
+        if (!arguments.has("--pane") && !arguments.has("--session") && !arguments.has("--state")
+            && !arguments.has("--reason"))
+            throw UsageError("worker needs at least one of --pane, --session, --state or --reason");
+        const std::int64_t id = taskId(arguments, 1);
+        std::int64_t pane = 0;
+        if (arguments.has("--pane")) {
+            const std::string text = arguments.value("--pane");
+            const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), pane);
+            if (ec != std::errc() || end != text.data() + text.size() || pane < 0)
+                throw UsageError("--pane is a non-negative pane id");
+        }
+        show(list.recordWorker(id, pane, arguments.value("--session"), arguments.value("--state"),
+                               arguments.value("--reason")));
     } else if (verb == "route") {
         if (arguments.words.size() != 3)
             throw UsageError("route needs a task, then big or small");
@@ -843,10 +870,11 @@ std::string ownPath()
 int fleetMode(const std::vector<std::string>& args, std::ostream& out, const CliEnv& env, std::int64_t now)
 {
     const Arguments arguments(args, 1, {"--all", "--active", "--today"}, {"--db", "--root", "--id"});
-    static const std::set<std::string> verbs = {"lead",  "bots",  "open-tasks", "topbar",
-                                                "needs", "panel", "tasks",      "spawn"};
+    static const std::set<std::string> verbs = {"lead",  "bots",  "open-tasks", "topbar",        "needs",
+                                                "panel", "tasks", "spawn",      "dispatch-ready"};
     if (arguments.words.size() != 1 || !verbs.contains(arguments.words[0]))
-        throw UsageError("fleet needs one of lead, bots, open-tasks, topbar, needs, panel, tasks and spawn");
+        throw UsageError(
+            "fleet needs one of lead, bots, open-tasks, topbar, needs, panel, tasks, spawn and dispatch-ready");
     const std::string& verb = arguments.words[0];
     const bool filter =
         arguments.has("--all") || arguments.has("--active") || arguments.has("--today") || arguments.has("--id");
@@ -883,9 +911,10 @@ int fleetMode(const std::vector<std::string>& args, std::ostream& out, const Cli
     }
     // Each command starts only the tools that its rows need: Agent Fleet stops a command after 5 seconds.
     StatusSources sources = sourcesOf(arguments, list, env, now);
-    sources.slots = verb == "bots" || verb == "topbar" || verb == "panel" || verb == "needs";
+    sources.slots =
+        verb == "bots" || verb == "topbar" || verb == "panel" || verb == "needs" || verb == "dispatch-ready";
     sources.prWaits = verb == "needs" || verb == "panel";
-    sources.sessions = verb == "topbar";
+    sources.sessions = verb == "topbar" || verb == "panel";
     FleetFacts facts = gatherFleet(list, sources);
     facts.program = env.program.empty() ? ownPath() : env.program;
     if (verb == "lead")
@@ -900,6 +929,8 @@ int fleetMode(const std::vector<std::string>& args, std::ostream& out, const Cli
         out << rowsText(needsRows(facts), needsHead());
     else if (verb == "panel")
         out << jsonLine(panelJson(facts));
+    else if (verb == "dispatch-ready")
+        out << jsonLine(dispatchReadyJson(list, facts, sources.root));
     else
         out << jsonLine(spawnJson(facts));
     return 0;
@@ -964,9 +995,14 @@ int checkMode(const std::vector<std::string>& args, std::ostream& out, const Cli
         }
     }
     if (arguments.has("--json")) {
-        out << Json{{"ok", verdict.ok},         {"reason", verdict.reason},
-                    {"kind", verdict.kind},     {"checkout", verdict.checkout},
-                    {"passed", verdict.passed}, {"warnings", warnings}}
+        out << Json{{"ok", verdict.ok},
+                    {"reason", verdict.reason},
+                    {"kind", verdict.kind},
+                    {"checkout", verdict.checkout},
+                    {"umbrella", verdict.umbrella},
+                    {"policy", verdict.policy},
+                    {"passed", verdict.passed},
+                    {"warnings", warnings}}
                    .dump(2)
             << "\n";
     } else {
@@ -1240,8 +1276,9 @@ std::optional<int> runCli(const std::vector<std::string>& args, std::istream& in
         return runRouteCli(std::vector<std::string>(args.begin() + 1, args.end()), out, err);
     CliEnv env = given;
     if (!env.run) {
-        // The rows of `fleet` are for Agent Fleet, which stops a command after 5 seconds. A mode of `fleet`
-        // starts two tools at most, so each one gets 2 seconds.
+        // The rows of `fleet` are for Agent Fleet, which stops a command after 5 seconds. Most `fleet` modes start
+        // at most two tools (`panel` starts up to three: `run-slot`, `pr-wait`, and `afterglow mux ls`), so each
+        // tool gets 2 seconds.
         const int seconds = args[0] == "fleet" ? 2 : 5;
         env.run = [seconds](const std::vector<std::string>& argv) {
             return runCommand(argv, seconds);

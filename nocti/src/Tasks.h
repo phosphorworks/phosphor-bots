@@ -52,6 +52,11 @@ struct Task
     std::int64_t updated = 0;
     std::int64_t claimed = 0;
     std::int64_t finished = 0;
+    std::string umbrella; ///< target umbrella name (e.g. phosphor-works, example-org)
+    std::string spawnState; ///< '', pending, spawning, running, blocked_quota, blocked_slots, failed, exited
+    std::int64_t workerPane = 0; ///< Afterglow pane ID of the spawned worker, or 0
+    std::string workerSession; ///< mux session name when spawned detached or hidden
+    int spawnAttempts = 0; ///< count of auto-spawn attempts for this task
 
     /// "T-41".
     std::string name() const;
@@ -173,6 +178,7 @@ struct NewTask
     /// One task for this source and origin: when a task has both already, the call opens nothing and gives
     /// that task. For the router, which can get one message a second time after a crash.
     bool once = false;
+    std::string umbrella = {}; ///< optional target umbrella name
 };
 
 /// What task_update changes. An empty field stays as it is.
@@ -241,6 +247,15 @@ public:
     bool takeBack(std::int64_t id, const std::string& bot, const std::string& reason);
     /// Why an open task stays open (the directory check, the usage stop). Empty takes the reason away.
     void setReason(std::int64_t id, const std::string& reason);
+    /// Atomically leases an open task for worker auto-spawn inside BEGIN IMMEDIATE, enforcing @p maxWorkersCap
+    /// (or the max-workers setting when <= 0). Returns true if leased.
+    bool leaseForDispatch(std::int64_t id, const std::string& bot, const std::string& umbrella,
+                          const std::string& directory, std::int64_t leaseSeconds = 60, int maxWorkersCap = 0);
+    /// Records the spawned worker pane/session and spawn_state for a task.
+    Task recordWorker(std::int64_t id, std::int64_t pane, const std::string& session, const std::string& spawnState,
+                      const std::string& reason = {});
+    /// Marks an open task's spawn_state (blocked_quota, blocked_slots, failed) and optional reason.
+    void markSpawnBlocked(std::int64_t id, const std::string& spawnState, const std::string& reason = {});
 
     // The owner's changes (`nocti tasks`).
     /// big or small. An open task loses its bot, so that the route is decided again.
@@ -350,6 +365,10 @@ public:
     std::string setting(const std::string& key);
     /// The setting usage-stop as a number from 0 to 100. A stored value that is none counts as the default.
     int usageStop();
+    /// Whether auto-spawn is turned on.
+    bool autoSpawn();
+    /// The setting max-workers as a number from 1 to 8.
+    int maxWorkers();
     void setSetting(const std::string& key, const std::string& value);
 
     std::vector<TaskEvent> events(std::int64_t id, int limit = 50);

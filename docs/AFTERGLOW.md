@@ -8,15 +8,16 @@ It gives the rows that `nocti fleet` prints for Agent Fleet, the `bots` package,
 
 ## What shows where
 
-Agent Fleet is the package of Afterglow that manages coding agents. It names no bot. It shows the rows of commands
-that its options name, and `nocti` is such a command. The `bots` package of this repository draws the other parts.
+Agent Fleet ([afterglow-agent-fleet](https://github.com/phosphorworks/afterglow-agent-fleet)) is a standalone
+Afterglow package that manages coding agents. It names no bot. It shows the rows and panel data of commands that its
+options name, and `nocti` is such a command. The `bots` package of this repository draws the other parts.
 
 | Place in the window | What it shows | Where it comes from |
 | --- | --- | --- |
 | The LEAD section of the sidebar | The card of the router | `nocti fleet lead`, through the `sections` option of Agent Fleet |
 | The BOTS section of the sidebar | A card for each bot | `nocti fleet bots`, through `sections` |
 | The TASKS section at the bottom of the sidebar | The open tasks, and why each one stays open | `nocti fleet open-tasks`, through `sections` with `"place": "bottom"` |
-| The top bar | The held build slots with the count of the waiters, and the age of the oldest session of a bot | `nocti fleet topbar`, through `topbar_items` |
+| The bottom bar and Fleet Deck | The held build slots, bot uptime, task counts, PR waits and settings | `nocti fleet panel`, through `panel_command` (with `dispatch_command` for `nocti fleet dispatch-ready`) |
 | The "Needs you" tab | The questions of the bots, the calls that an ask rule stopped, the build slots that one run holds too long, the verifier runs, and the tasks that wait for you | `nocti fleet needs`, through `needs_command` |
 | The header of a bot's pane | The account, what decided the route, and the task | The user variables that the bot sets (see [Header fields of a pane](#header-fields-of-a-pane)) |
 | The bottom panel | The tabs Slots, Board, PR waits and Notices | The `bots` package |
@@ -40,12 +41,13 @@ repositories. Without `--root`, the folder is the `work-root` setting of the lis
 | `nocti fleet open-tasks` | The rows of the TASKS section | None |
 | `nocti fleet topbar` | The rows of the top bar items | `run-slot --status --json`, `afterglow mux ls --json` |
 | `nocti fleet needs` | The rows of the "Needs you" tab | `run-slot --status --json`, `pr-wait --status --json` |
-| `nocti fleet panel` | The tabs of the bottom panel, the request blocks, the slots and the settings, for the `bots` package | `run-slot --status --json`, `pr-wait --status --json` |
+| `nocti fleet panel` | The tabs of the bottom panel, the request blocks, the slots, bot/task summaries and settings | `run-slot --status --json`, `pr-wait --status --json`, `afterglow mux ls --json` |
+| `nocti fleet dispatch-ready` | Atomically leases eligible open tasks below quota and worker caps for auto-spawn | `run-slot --status --json` |
 | `nocti fleet tasks [--all\|--active\|--today\|--id T-N]` | The task list with one title for each task, and the bots, for the `bots` package. `--id` gives one task | None |
 | `nocti fleet spawn` | The bots with their usage and their lock, the open tasks and the worktrees, for the `bots` package | None |
 
-The first five commands print rows in the format of Agent Fleet
-([Rows of a command](https://github.com/phosphorworks/Afterglow/blob/main/docs/AGENT-FLEET.md#rows-of-a-command)).
+The first five commands print rows in the format of
+[Agent Fleet](https://github.com/phosphorworks/afterglow-agent-fleet).
 A title or a line is a text, or a list of spans, each with an optional tone. The output has a `subtitle` for the head of its
 section or tab:
 
@@ -163,7 +165,7 @@ into your file, and change each path.
 
 | Entry of the sample | What it does |
 | --- | --- |
-| `agent-fleet.sections`, `topbar_items`, `needs_command` | The commands of `nocti fleet`, each as a list of arguments with the full path of `nocti` and `--root` with the folder that holds the repositories. The sections are LEAD, BOTS and TASKS. TASKS has `"place": "bottom"` |
+| `agent-fleet.sections`, `panel_command`, `dispatch_command`, `needs_command` | The commands of `nocti fleet`, each as a list of arguments with the full path of `nocti` and `--root` with the folder that holds the repositories. The sections are LEAD, BOTS and TASKS. TASKS has `"place": "bottom"` |
 | `agent-fleet.footer_hints`, `footer_note` | The key hints and the note in the footer of Agent Fleet. Each hint names a key that `Keybinds` binds, or the palette |
 | `Keybinds` | The keys of the task list, the spawn steps, `hide-tab` and `focus-need`, after the leader `Ctrl+Space` |
 | `agent-fleet.agents` | One preset for each bot, for the Spawn dialog of Agent Fleet. `env` sets `RUN_SLOT_HOLDER` to the ID of the bot, and `CLAUDE_CONFIG_DIR` for a Claude bot. `check` is `nocti check . AGENT`. `open` is the default place |
@@ -386,7 +388,7 @@ It does not read the notice of an answer from the menu. Check these in your own 
 ## See also
 
 - [Nocti](NOCTI.md): the task list, `nocti tasks`, `nocti status`, the usage file and the accounts.
-- [Agent Fleet](https://github.com/phosphorworks/Afterglow/blob/main/docs/AGENT-FLEET.md): the options `sections`,
-  `topbar_items`, `needs_command` and `agents`, and the format of the rows.
+- [Agent Fleet](https://github.com/phosphorworks/afterglow-agent-fleet): the standalone package, its options
+  (`sections`, `panel_command`, `dispatch_command`, `needs_command`, `agents`) and Fleet Deck overlay.
 - [Luau packages](https://github.com/phosphorworks/Afterglow/blob/main/docs/PACKAGES.md): how Afterglow installs a
   package and what each permission covers.

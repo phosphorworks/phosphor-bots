@@ -87,29 +87,35 @@ TEST(FleetConfig, TheCommandsOfTheSampleAreModesOfNoctiThatPrintRows)
     const TestDir dir("fleet-config");
     const std::regex id("[A-Za-z0-9_-]{1,32}");
     std::vector<Json> commands = {fleet.at("needs_command")};
-    for (const char* list : {"sections", "topbar_items"}) {
-        ASSERT_TRUE(fleet[list].is_array()) << list;
-        // Afterglow shows 4 entries of each kind.
-        EXPECT_LE(fleet[list].size(), 4U) << list;
-        std::set<std::string> ids;
-        for (const auto& entry : fleet[list]) {
-            const std::string name = entry.at("id").get<std::string>();
-            EXPECT_TRUE(std::regex_match(name, id)) << name;
-            EXPECT_TRUE(ids.insert(name).second) << name;
-            const int seconds = entry.at("refresh_seconds").get<int>();
-            EXPECT_GE(seconds, 5);
-            EXPECT_LE(seconds, 300);
-            if (entry.contains("title")) {
-                EXPECT_LE(entry.at("title").get<std::string>().size(), 32U);
-            }
-            if (entry.contains("place")) {
-                EXPECT_TRUE(entry.at("place") == "top" || entry.at("place") == "bottom") << name;
-            }
-            commands.push_back(entry.at("command"));
+    ASSERT_TRUE(fleet["sections"].is_array());
+    // Afterglow shows 4 sections at most.
+    EXPECT_LE(fleet["sections"].size(), 4U);
+    std::set<std::string> ids;
+    for (const auto& entry : fleet["sections"]) {
+        const std::string name = entry.at("id").get<std::string>();
+        EXPECT_TRUE(std::regex_match(name, id)) << name;
+        EXPECT_TRUE(ids.insert(name).second) << name;
+        const int seconds = entry.at("refresh_seconds").get<int>();
+        EXPECT_GE(seconds, 5);
+        EXPECT_LE(seconds, 300);
+        if (entry.contains("title")) {
+            EXPECT_LE(entry.at("title").get<std::string>().size(), 32U);
         }
+        if (entry.contains("place")) {
+            EXPECT_TRUE(entry.at("place") == "top" || entry.at("place") == "bottom") << name;
+        }
+        commands.push_back(entry.at("command"));
     }
-    // The needs command, the sections LEAD, BOTS and TASKS, and the top bar item.
-    ASSERT_EQ(commands.size(), 5U);
+    // The needs command and the sections LEAD, BOTS and TASKS.
+    ASSERT_EQ(commands.size(), 4U);
+    expectArgv(fleet.at("panel_command"));
+    const int panelSeconds = fleet.at("panel_refresh_seconds").get<int>();
+    EXPECT_GE(panelSeconds, 5);
+    EXPECT_LE(panelSeconds, 300);
+    expectArgv(fleet.at("dispatch_command"));
+    const int dispatchSeconds = fleet.at("dispatch_refresh_seconds").get<int>();
+    EXPECT_GE(dispatchSeconds, 5);
+    EXPECT_LE(dispatchSeconds, 300);
     // Afterglow takes at most 8 footer hints, each with keys of 1 to 16 bytes and a label of 1 to 24 bytes, and a
     // note of 96 bytes. A hint names a key that the sample binds, as the footer writes it, or the palette.
     ASSERT_TRUE(fleet.at("footer_hints").is_array());
