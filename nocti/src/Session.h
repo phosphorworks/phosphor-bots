@@ -4,6 +4,7 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace Nocti {
@@ -36,5 +37,13 @@ SessionActivation detectSession(const std::vector<std::string>& args, const std:
 /// The command line of this process's parent (Linux, /proc); empty when it
 /// cannot be read.
 std::vector<std::string> parentArgs();
+
+/// Whether @p roleEnv (NOCTI_ROLE) or @p taskEnv (NOCTI_TASK_ID) marks an auto-spawned worker session.
+bool isWorkerSession(std::string_view roleEnv, std::string_view taskEnv);
+
+/// Returns the refusal reason for task tools, or empty when allowed. When @p active and @p workerSession are
+/// both true, task tools access the shared task list while Discord stays single-owner. Otherwise @p botRefusal
+/// applies unchanged.
+std::string taskToolRefusal(bool active, bool workerSession, std::string_view botRefusal);
 
 } // namespace Nocti

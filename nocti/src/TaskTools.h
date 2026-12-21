@@ -41,6 +41,9 @@ public:
         std::function<void()> started = {};
         /// With a value, the bot runs the verifier of its tasks that are due (startVerifier). None: it runs none.
         std::optional<VerifierSources> verifier = {};
+        /// Optional task ID pinned to this worker session from NOCTI_TASK_ID. When set, showTask() shows only that
+        /// task while active and clears the header when it ends.
+        std::optional<std::int64_t> pinnedTask = {};
     };
 
     /// @p list opens at the first call, so a bot starts when the file cannot be made. @p fleet may be null.

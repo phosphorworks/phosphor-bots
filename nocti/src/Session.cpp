@@ -122,4 +122,16 @@ std::vector<std::string> parentArgs()
     return out;
 }
 
+bool isWorkerSession(std::string_view roleEnv, std::string_view taskEnv)
+{
+    return roleEnv == "worker" || !taskEnv.empty();
+}
+
+std::string taskToolRefusal(bool active, bool workerSession, std::string_view botRefusal)
+{
+    if (active && workerSession)
+        return {};
+    return std::string(botRefusal);
+}
+
 } // namespace Nocti

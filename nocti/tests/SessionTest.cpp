@@ -83,3 +83,22 @@ TEST(Session, DetectSessionForAntigravityAndActiveOverrides)
     EXPECT_FALSE(claudePlain.channel);
     EXPECT_FALSE(claudePlain.pull);
 }
+
+TEST(Session, WorkerSessionDetection)
+{
+    using Nocti::isWorkerSession;
+    using Nocti::taskToolRefusal;
+    EXPECT_FALSE(isWorkerSession("", ""));
+    EXPECT_FALSE(isWorkerSession("lead", ""));
+    EXPECT_TRUE(isWorkerSession("worker", ""));
+    EXPECT_TRUE(isWorkerSession("", "T-25"));
+    EXPECT_TRUE(isWorkerSession("worker", "T-25"));
+
+    EXPECT_EQ(taskToolRefusal(true, true, "Another session holds Phee."), "");
+    EXPECT_EQ(taskToolRefusal(false, true, "This session does not activate Aster."),
+              "This session does not activate Aster.");
+    EXPECT_EQ(taskToolRefusal(true, false, "Another session holds Phee."), "Another session holds Phee.");
+    EXPECT_EQ(taskToolRefusal(false, false, "This session does not activate Phee."),
+              "This session does not activate Phee.");
+    EXPECT_EQ(taskToolRefusal(true, false, ""), "");
+}

@@ -56,6 +56,12 @@ Json answerOf(const Task& task)
     return out;
 }
 
+/// Uses an explicit .nocti-umbrella.json above @p directory when present, else @p fallbackRoot.
+std::string checkRootFor(const std::string& directory, const std::string& fallbackRoot)
+{
+    return findUmbrella(directory).hasManifest ? std::string() : fallbackRoot;
+}
+
 } // namespace
 
 std::function<std::shared_ptr<TaskList>()> lazyTaskList(std::string path)
@@ -130,11 +136,16 @@ void TaskTools::showTask()
     // not the task of the last call: a bot can end one of two tasks, and a session can start with a task.
     std::optional<Task> task;
     try {
-        for (const auto& active : list().list("active"))
-            if (active.bot == m_options.bot && active.state != "open") {
-                task = active;
-                break;
-            }
+        if (m_options.pinnedTask) {
+            if (const auto pinned = list().get(*m_options.pinnedTask); pinned && pinned->active())
+                task = pinned;
+        } else {
+            for (const auto& active : list().list("active"))
+                if (active.bot == m_options.bot && active.state != "open") {
+                    task = active;
+                    break;
+                }
+        }
     } catch (const std::exception&) {
         return; // a list that cannot open changes no header
     }
@@ -156,7 +167,7 @@ Json TaskTools::claimChecked(std::int64_t id, const std::string& directory)
     const std::string where = directory.empty() ? before->directory : directory;
     // A bot that has the task already keeps it: the check is for a new claim.
     if (before->state == "open") {
-        const DirVerdict verdict = checkDirectory(where, agent(), root());
+        const DirVerdict verdict = checkDirectory(where, agent(), checkRootFor(where, root()));
         if (!verdict.ok) {
             list().setReason(id, verdict.reason);
             wrote();
@@ -210,7 +221,7 @@ Json TaskTools::update(const Json& arguments)
     if (arguments.contains("progress") && !arguments["progress"].is_null())
         change.progress = textOf(arguments, "progress");
     if (const auto directory = textOf(arguments, "directory"); !directory.empty()) {
-        const DirVerdict verdict = checkDirectory(directory, agent(), root());
+        const DirVerdict verdict = checkDirectory(directory, agent(), checkRootFor(directory, root()));
         if (!verdict.ok)
             throw ToolError(std::format("the directory {} does not pass the check: {}", directory, verdict.reason));
         change.directory = directory;

@@ -390,9 +390,11 @@ task. [The bots in Afterglow](AFTERGLOW.md#header-fields-of-a-pane) gives the va
 
 Every task names its directory. Before a bot claims a task, the directory must pass this check:
 
-1. It is inside the folder that holds the repositories. That is `NOCTI_WORK_ROOT`, else the `work-root` setting of
-   the list, else the nearest folder above the directory that holds `workspace/workspace.repos`. The folder of a
-   change set (`.worktrees/SET`) is never that folder.
+1. It is inside the folder that holds the repositories. When a `.nocti-umbrella.json` manifest sits above the
+   directory (outside any Git checkout or `.worktrees` subtree), task tools use that umbrella manifest first.
+   Otherwise they use `NOCTI_WORK_ROOT`, else the `work-root` setting of the list, else the nearest folder above
+   the directory that holds `workspace/workspace.repos`. The folder of a change set (`.worktrees/SET`) is never
+   that folder.
 2. It is a worktree of a change set (`.worktrees/SET/REPO`), for work in one repository, or the `workspace`
    checkout, for work across repositories or on the tooling. The main checkout of another repository fails, because
    every session shares it.
@@ -456,7 +458,7 @@ With `--json`, `nocti tasks answer` prints `task`, `result`, `reason` and `quest
 | --- | --- | --- |
 | `usage-stop` | `95` | 0 to 100: a bot at this percentage of a usage window gets no new task |
 | `slot-ask` | `on` | `on` or `off`: the router reports a build slot that one run holds over 15 minutes (see [The slot watcher](#the-slot-watcher)) |
-| `work-root` | found at a bot's first session | the folder that holds the repositories, for `nocti status` and for the directory check of a claim when `NOCTI_WORK_ROOT` is not set |
+| `work-root` | found at a bot's first session | the folder that holds the repositories, for `nocti status` and for the directory check of a claim when no `.nocti-umbrella.json` sits above the directory and `NOCTI_WORK_ROOT` is not set |
 | `auto-spawn` | `on` | `on` or `off`: let `nocti fleet dispatch-ready` lease open tasks for fresh worker tabs |
 | `max-workers` | `2` | 1 to 8: the most auto-spawned workers that run at once |
 
@@ -1133,9 +1135,11 @@ usage window of the bot's account), and
 failed, and its open suggestions with their requests) and `router.json` (its counts and times). The task list is one file for all bots, `~/.local/state/nocti-shared/tasks.db`. `people.json` also holds each ice: its end and its strikes of the last 7 days. Drafts, and the last 500 messages that reached the session, are kept in memory only. It
 logs to stderr what ran or failed, never what was said.
 
-One session drives Nocti at a time: the first to start takes the lock, and the tools of another one say so. The other
-session waits: when the session that holds the lock ends, the other one takes the lock in 2 seconds, connects, and gets
-a `notice`.
+One session drives Nocti on Discord at a time: the first to start takes the lock, and Discord tools of another
+session say so. The other session waits: when the session that holds the lock ends, the other one takes the lock
+in 2 seconds, connects, and gets a `notice`. An activated worker session (`NOCTI_ROLE=worker` or a non-empty `NOCTI_TASK_ID`) still uses `task_*` tools while
+Discord stays with the lock holder. When `NOCTI_TASK_ID` is set, the worker also pins its pane header
+(`agent_x_task`) to that task.
 
 Only an activated session takes the lock. On Claude Code, a session activates a bot with `server:ID` after
 `--channels` or `--dangerously-load-development-channels`, or with `NOCTI_ACTIVE=ID` for MCP Tasks without channels. On

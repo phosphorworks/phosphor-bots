@@ -154,11 +154,19 @@ int main(int argc, char** argv)
             Log::info(instructionsConfig.bot, "{}", problem.what());
         }
     };
+    const char* roleEnv = std::getenv("NOCTI_ROLE");
+    const char* taskEnv = std::getenv("NOCTI_TASK_ID");
+    const bool workerSession = isWorkerSession(roleEnv ? roleEnv : "", taskEnv ? taskEnv : "");
+    const std::optional<std::int64_t> pinnedTask =
+        (taskEnv && *taskEnv) ? parseTaskName(taskEnv) : std::optional<std::int64_t>{};
+    // Passive workers do not overwrite the primary session's bots row on tool calls. A worker that owns the lock
+    // still registers in mcp.onInitialized below.
     TaskTools taskTools({instructionsConfig.bot, instructionsConfig.account, agent, instructionsConfig.workRoot,
-                         [&bot] {
-                             return bot.refusal();
+                         [&bot, active, workerSession] {
+                             return taskToolRefusal(active, workerSession, bot.refusal());
                          },
-                         recordBot, VerifierSources{}},
+                         workerSession ? std::function<void()>{} : std::function<void()>(recordBot), VerifierSources{},
+                         pinnedTask},
                         taskList, &fleet);
     taskTools.registerTools(mcp);
     // An answer to a question of the bot (task_ask) reaches the session at the next tick.
@@ -172,11 +180,13 @@ int main(int argc, char** argv)
         taskTools.deliverVerdicts(tell);
     };
     // Discord hears nothing until the session is initialized.
-    mcp.onInitialized = [&bot, recordBot, &taskTools] {
+    mcp.onInitialized = [&bot, recordBot, &taskTools, active, workerSession] {
         bot.start();
         if (!bot.passive()) {
             recordBot();
             // A session that starts with a task shows it in the header of its pane.
+            taskTools.showTask();
+        } else if (active && workerSession) {
             taskTools.showTask();
         }
     };
