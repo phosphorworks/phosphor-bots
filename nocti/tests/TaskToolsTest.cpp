@@ -701,3 +701,89 @@ TEST(TaskTools, AStopWhileTheEvidenceIsReadStartsNoVerifier)
     EXPECT_EQ(world.list->get(1)->verifyState, "");
     EXPECT_EQ(world.list->verifyDue("nocti").size(), 1U);
 }
+
+TEST(TaskTools, ExplicitUmbrellaManifestOverridesDefaultWorkRoot)
+{
+    World world;
+    // The default work-root points to pw, while ScarletNX has its own .nocti-umbrella.json manifest.
+    world.list->setSetting("work-root", (world.path / "pw").string());
+    world.write("scarlet/.nocti-umbrella.json",
+                R"({"name":"ScarletNX","work_policy":"worktree-only","worktree_dir":".worktrees"})");
+    world.write("scarlet/.worktrees/ps3-fix/xspe/.agents/skills.json", "{}");
+    world.write("scarlet/.worktrees/ps3-fix-2/xspe/.agents/skills.json", "{}");
+    world.write("scarlet/xspe/.agents/skills.json", "{}");
+    const std::string wt1 = (world.path / "scarlet/.worktrees/ps3-fix/xspe").string();
+    const std::string wt2 = (world.path / "scarlet/.worktrees/ps3-fix-2/xspe").string();
+    const std::string top = (world.path / "scarlet/xspe").string();
+
+    world.agent = "agy";
+    world.list->add({"boot ps3 game", wt1, "", "", "", {}, "cli", "", false});
+    const Json claimed = world.phee.claim({{"task", "T-1"}});
+    EXPECT_EQ(claimed["state"], "claimed");
+    EXPECT_EQ(claimed["directory"], wt1);
+
+    // Updating the directory to another worktree in the same umbrella passes, while top checkout fails.
+    const Json updated = world.phee.update({{"task", "T-1"}, {"state", "working"}, {"directory", wt2}});
+    EXPECT_EQ(updated["state"], "working");
+    EXPECT_EQ(updated["directory"], wt2);
+    EXPECT_NE(failure([&] {
+                  world.phee.update({{"task", "T-1"}, {"directory", top}});
+              }).find("main checkout of xspe"),
+              std::string::npos);
+
+    // Explicit NOCTI_WORK_ROOT (options.root) is also overridden by .nocti-umbrella.json, including in open().
+    TaskTools::Options rootedOptions = world.optionsOf("phee", "agy-2");
+    rootedOptions.root = (world.path / "pw").string();
+    TaskTools rooted(rootedOptions, world.opener(), nullptr);
+    const Json opened = rooted.open({{"request", "add ps3 syscalls"}, {"directory", wt1}});
+    EXPECT_EQ(opened["state"], "claimed");
+    EXPECT_EQ(opened["directory"], wt1);
+
+    // A malformed .nocti-umbrella.json fails closed instead of falling back to work-root.
+    world.write("broken/.nocti-umbrella.json", "{not valid json");
+    world.write("broken/.worktrees/t1/repo/.agents/skills.json", "{}");
+    const std::string brokenWt = (world.path / "broken/.worktrees/t1/repo").string();
+    const Task brokenTask = world.list->add({"broken umbrella task", brokenWt, "", "", "", {}, "cli", "", false});
+    EXPECT_NE(failure([&] {
+                  rooted.claim({{"task", brokenTask.name()}});
+              }).find("invalid .nocti-umbrella.json"),
+              std::string::npos);
+}
+
+TEST(TaskTools, PinnedWorkerTaskShowsItsOwnTaskInPaneHeader)
+{
+    World world;
+    // Primary session holds T-1, while the worker pane is pinned to T-2 (even while T-2 starts open).
+    world.nocti.open({{"request", "primary task"}, {"directory", world.worktree}});
+    world.list->add({"worker task", world.worktree, "", "", "", {}, "cli", "", false});
+
+    std::mutex mutex;
+    std::vector<std::vector<std::string>> workerCalls;
+    Fleet workerFleet(false, "9", [&](const std::vector<std::string>& argv) -> std::optional<std::string> {
+        const std::lock_guard lock(mutex);
+        workerCalls.push_back(argv);
+        return std::nullopt;
+    });
+    TaskTools::Options options = world.optionsOf("nocti", "claude-1");
+    options.pinnedTask = 2;
+    TaskTools worker(options, world.opener(), &workerFleet);
+
+    worker.showTask();
+    workerFleet.join();
+    ASSERT_EQ(workerCalls.size(), 1U);
+    EXPECT_NE(std::find(workerCalls.back().begin(), workerCalls.back().end(), "agent_x_task=T-2"),
+              workerCalls.back().end());
+
+    // Claiming T-2 keeps T-2 in the worker header. Finishing T-2 clears it without switching to T-1.
+    worker.claim({{"task", "T-2"}});
+    workerFleet.join();
+    ASSERT_EQ(workerCalls.size(), 2U);
+    EXPECT_NE(std::find(workerCalls.back().begin(), workerCalls.back().end(), "agent_x_task=T-2"),
+              workerCalls.back().end());
+
+    worker.finish({{"task", "T-2"}, {"result", "done"}});
+    workerFleet.join();
+    ASSERT_EQ(workerCalls.size(), 3U);
+    EXPECT_NE(std::find(workerCalls.back().begin(), workerCalls.back().end(), "agent_x_task="),
+              workerCalls.back().end());
+}
