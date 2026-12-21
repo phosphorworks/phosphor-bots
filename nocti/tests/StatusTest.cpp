@@ -11,6 +11,11 @@
 #include <sys/file.h>
 #include <fcntl.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <cerrno>
+#include <sys/prctl.h>
+#include <sys/wait.h>
+#endif
 
 using namespace Nocti;
 using Json = nlohmann::json;
@@ -217,6 +222,143 @@ TEST(Status, ALockIsReadWithoutTakingIt)
     ::close(fd);
     EXPECT_FALSE(flockHeld(path));
 }
+
+TEST(Status, ParsesLockFilesAndMountInfoDevices)
+{
+    unsigned int maj = 0;
+    unsigned int min = 0;
+    unsigned long long inode = 0;
+    ASSERT_TRUE(parseLockFile("00:2b:8993152", maj, min, inode));
+    EXPECT_EQ(maj, 0x00U);
+    EXPECT_EQ(min, 0x2bU);
+    EXPECT_EQ(inode, 8993152ULL);
+    ASSERT_TRUE(parseLockFile("fe:1a:42", maj, min, inode));
+    EXPECT_EQ(maj, 0xfeU);
+    EXPECT_EQ(min, 0x1aU);
+    EXPECT_EQ(inode, 42ULL);
+    EXPECT_FALSE(parseLockFile("00:2b", maj, min, inode));
+    EXPECT_FALSE(parseLockFile(":2b:1", maj, min, inode));
+    EXPECT_FALSE(parseLockFile("00:zz:1", maj, min, inode));
+    EXPECT_FALSE(parseLockFile("00:2b:1x", maj, min, inode));
+
+    constexpr std::string_view MountInfo =
+        "42 1 0:36 /@ / rw,noatime - btrfs /dev/nvme0n1p2 rw,subvol=/@\n"
+        "63 42 0:36 /@home /home rw,noatime - btrfs /dev/nvme0n1p2 rw,subvol=/@home\n"
+        "210 42 0:61 / /tmp rw,noatime - tmpfs tmpfs rw\n"
+        "300 42 0:75 / /container rw,relatime shared:1 - overlay overlay rw,lowerdir=/l,upperdir=/u\n"
+        "301 42 0:91 / /fuse rw,nosuid - fuse.fuse-overlayfs fuse-overlayfs rw\n";
+    const auto homeDev = mountDeviceInInfo(MountInfo, 63);
+    ASSERT_TRUE(homeDev);
+    EXPECT_EQ(homeDev->major, 0U);
+    EXPECT_EQ(homeDev->minor, 36U);
+    EXPECT_FALSE(homeDev->stacked);
+    const auto tmpDev = mountDeviceInInfo(MountInfo, 210);
+    ASSERT_TRUE(tmpDev);
+    EXPECT_EQ(tmpDev->major, 0U);
+    EXPECT_EQ(tmpDev->minor, 61U);
+    EXPECT_FALSE(tmpDev->stacked);
+    const auto overlayDev = mountDeviceInInfo(MountInfo, 300);
+    ASSERT_TRUE(overlayDev);
+    EXPECT_EQ(overlayDev->major, 0U);
+    EXPECT_EQ(overlayDev->minor, 75U);
+    EXPECT_TRUE(overlayDev->stacked);
+    const auto fuseOverlayDev = mountDeviceInInfo(MountInfo, 301);
+    ASSERT_TRUE(fuseOverlayDev);
+    EXPECT_TRUE(fuseOverlayDev->stacked);
+    EXPECT_FALSE(mountDeviceInInfo(MountInfo, 999));
+    EXPECT_FALSE(mountDeviceInInfo("63 42 bad /home /home\n", 63));
+}
+
+#ifdef __linux__
+TEST(Status, ALockOfANonDumpableProcessIsStillSeen)
+{
+    struct FdGuard
+    {
+        int fd = -1;
+        ~FdGuard()
+        {
+            close();
+        }
+        void close()
+        {
+            if (fd >= 0) {
+                ::close(fd);
+                fd = -1;
+            }
+        }
+    };
+    struct ChildGuard
+    {
+        pid_t pid = -1;
+        ~ChildGuard()
+        {
+            reap();
+        }
+        bool reap()
+        {
+            if (pid <= 0)
+                return true;
+            int waitStatus = 0;
+            pid_t waited = -1;
+            do {
+                waited = ::waitpid(pid, &waitStatus, 0);
+            } while (waited < 0 && errno == EINTR);
+            const bool ok = waited == pid;
+            pid = -1;
+            return ok;
+        }
+    };
+
+    const TestDir dir("status");
+    const std::string path = dir.file("nocti.lock");
+    // Destroy stopWrite before child so an early return unblocks the child before waitpid().
+    ChildGuard child;
+    int readyRaw[2]{-1, -1};
+    ASSERT_EQ(::pipe(readyRaw), 0);
+    FdGuard readyRead{readyRaw[0]};
+    FdGuard readyWrite{readyRaw[1]};
+    int stopRaw[2]{-1, -1};
+    ASSERT_EQ(::pipe(stopRaw), 0);
+    FdGuard stopRead{stopRaw[0]};
+    FdGuard stopWrite{stopRaw[1]};
+
+    const pid_t forked = ::fork();
+    ASSERT_GE(forked, 0);
+    if (forked == 0) {
+        readyRead.close();
+        stopWrite.close();
+        const int fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+        const char ok =
+            (fd >= 0 && ::flock(fd, LOCK_EX | LOCK_NB) == 0 && ::prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) == 0) ? '1' : '0';
+        ssize_t written = -1;
+        do {
+            written = ::write(readyWrite.fd, &ok, 1);
+        } while (written < 0 && errno == EINTR);
+        char done = 0;
+        ssize_t got = -1;
+        do {
+            got = ::read(stopRead.fd, &done, 1);
+        } while (got < 0 && errno == EINTR);
+        ::_exit(ok == '1' ? 0 : 1);
+    }
+    child.pid = forked;
+    readyWrite.close();
+    stopRead.close();
+
+    char ready = '0';
+    ssize_t got = -1;
+    do {
+        got = ::read(readyRead.fd, &ready, 1);
+    } while (got < 0 && errno == EINTR);
+    readyRead.close();
+    EXPECT_EQ(got, 1);
+    EXPECT_EQ(ready, '1');
+    EXPECT_TRUE(flockHeld(path));
+    stopWrite.close();
+    EXPECT_TRUE(child.reap());
+    EXPECT_FALSE(flockHeld(path));
+}
+#endif
 
 TEST(Status, ARouterHasItsModelAndTheTasksThatItOpenedToday)
 {

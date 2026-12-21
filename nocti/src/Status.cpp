@@ -3,59 +3,177 @@
 
 #include "Status.h"
 
-#include "Files.h"
 #include "Needs.h"
 #include "Usage.h"
 
 #include <charconv>
 #include <cmath>
 #include <ctime>
-#include <filesystem>
 #include <format>
 #include <sstream>
 
+#ifdef __linux__
+#include "Files.h"
+
+#include <cerrno>
+#include <filesystem>
+
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
+#include <sys/vfs.h>
+#include <unistd.h>
+#endif
 
 namespace Nocti {
 
 using Json = nlohmann::json;
 
+bool parseLockFile(std::string_view file, unsigned int& majorOut, unsigned int& minorOut, unsigned long long& inodeOut)
+{
+    const auto first = file.find(':');
+    if (first == std::string_view::npos)
+        return false;
+    const auto second = file.find(':', first + 1);
+    if (second == std::string_view::npos)
+        return false;
+    const auto parse = [](std::string_view part, int base, auto& value) {
+        if (part.empty())
+            return false;
+        const auto [end, error] = std::from_chars(part.data(), part.data() + part.size(), value, base);
+        return error == std::errc() && end == part.data() + part.size();
+    };
+    return parse(file.substr(0, first), 16, majorOut) && parse(file.substr(first + 1, second - first - 1), 16, minorOut)
+        && parse(file.substr(second + 1), 10, inodeOut);
+}
+
+std::optional<MountDevice> mountDeviceInInfo(std::string_view mountInfo, std::uint64_t mountId)
+{
+    std::istringstream lines{std::string(mountInfo)};
+    for (std::string line; std::getline(lines, line);) {
+        std::istringstream words(line);
+        std::uint64_t id = 0;
+        std::string parentId, dev;
+        if (!(words >> id >> parentId >> dev) || id != mountId)
+            continue;
+        const auto colon = dev.find(':');
+        if (colon == std::string::npos)
+            return std::nullopt;
+        MountDevice result;
+        const auto [endMaj, errMaj] = std::from_chars(dev.data(), dev.data() + colon, result.major, 10);
+        const auto [endMin, errMin] =
+            std::from_chars(dev.data() + colon + 1, dev.data() + dev.size(), result.minor, 10);
+        if (errMaj != std::errc() || endMaj != dev.data() + colon || errMin != std::errc()
+            || endMin != dev.data() + dev.size())
+            return std::nullopt;
+        // The optional fields end at a lone "-" token, followed by the filesystem type.
+        for (std::string token; words >> token;) {
+            if (token == "-") {
+                std::string fsType;
+                if (words >> fsType)
+                    result.stacked = fsType == "overlay" || fsType == "fuse.fuse-overlayfs";
+                break;
+            }
+        }
+        return result;
+    }
+    return std::nullopt;
+}
+
+namespace {
+
+#ifdef __linux__
+constexpr unsigned long OverlayFsMagic = 0x794c7630UL;
+
+/// The superblock device of @p path from /proc/self/mountinfo, where st_dev differs from the device that
+/// /proc/locks prints (for example Btrfs subvolumes and overlayfs mounts).
+std::optional<MountDevice> mountDevice(const std::string& path)
+{
+#ifdef STATX_MNT_ID
+    struct statx info{};
+    if (::statx(AT_FDCWD, path.c_str(), 0, STATX_MNT_ID, &info) == 0 && (info.stx_mask & STATX_MNT_ID) != 0) {
+        if (const auto mountInfo = Bots::readFile("/proc/self/mountinfo"))
+            if (auto found = mountDeviceInInfo(*mountInfo, info.stx_mnt_id))
+                return found;
+    }
+#endif
+    struct statfs fs{};
+    if (::statfs(path.c_str(), &fs) == 0 && static_cast<unsigned long>(fs.f_type) == OverlayFsMagic)
+        return MountDevice{0, 0, true};
+    return std::nullopt;
+}
+#endif
+
+} // namespace
+
 bool flockHeld(const std::string& path)
 {
+#ifdef __linux__
     struct stat status{};
     if (::stat(path.c_str(), &status) != 0)
         return false;
     const auto locks = Bots::readFile("/proc/locks");
     if (!locks)
         return false;
-    // "1: FLOCK  ADVISORY  WRITE 1234 00:2b:5678 0 EOF": the last part of the sixth word is the inode.
+    const unsigned int fileMajor = major(status.st_dev);
+    const unsigned int fileMinor = minor(status.st_dev);
+    std::optional<MountDevice> superDev;
+    bool superDevLoaded = false;
+    // "1: FLOCK  ADVISORY  WRITE 1234 00:2b:5678 0 EOF": hex major:minor and decimal inode.
     std::istringstream lines(*locks);
     for (std::string line; std::getline(lines, line);) {
         std::istringstream words(line);
         std::string number, kind, mode, access, pid, file;
         if (!(words >> number >> kind >> mode >> access >> pid >> file) || kind != "FLOCK")
             continue;
-        const auto colon = file.rfind(':');
-        if (colon == std::string::npos)
-            continue;
+        unsigned int lockMajor = 0;
+        unsigned int lockMinor = 0;
         unsigned long long inode = 0;
-        const char* first = file.data() + colon + 1;
-        const auto [end, error] = std::from_chars(first, file.data() + file.size(), inode);
-        if (error != std::errc() || end != file.data() + file.size() || inode != status.st_ino)
+        if (!parseLockFile(file, lockMajor, lockMinor, inode)
+            || inode != static_cast<unsigned long long>(status.st_ino))
             continue;
         // The device of /proc/locks is not st_dev on every file system, so the inode picks the line, and a
         // descriptor of the process that took the lock confirms the file.
         // The process can end while its descriptors are read: every step reports an error and never throws.
         std::error_code failed;
-        for (std::filesystem::directory_iterator entry("/proc/" + pid + "/fd", failed), last; !failed && entry != last;
-             entry.increment(failed)) {
-            struct stat open{};
-            if (::stat(entry->path().c_str(), &open) == 0 && open.st_dev == status.st_dev
-                && open.st_ino == status.st_ino)
-                return true;
+        std::filesystem::directory_iterator entry("/proc/" + pid + "/fd", failed);
+        bool fdDenied = false;
+        if (!failed) {
+            for (std::filesystem::directory_iterator last; !failed && entry != last; entry.increment(failed)) {
+                struct stat open{};
+                if (::stat(entry->path().c_str(), &open) == 0) {
+                    if (open.st_dev == status.st_dev && open.st_ino == status.st_ino)
+                        return true;
+                } else if (errno == EACCES || errno == EPERM) {
+                    fdDenied = true;
+                }
+            }
+            if (!fdDenied)
+                continue;
+        } else if (failed != std::errc::permission_denied && failed != std::errc::operation_not_permitted) {
+            continue;
         }
+        // A hardened process (PR_SET_DUMPABLE=0, such as nocti itself) denies /proc/PID/fd (or following its
+        // descriptor links when root lacks CAP_SYS_PTRACE) with EACCES or EPERM. Confirm the user from
+        // /proc/PID and the device from st_dev or mountinfo (overlayfs locks carry the underlying layer's
+        // device, which is not visible inside a container).
+        struct stat procStat{};
+        if (::stat(("/proc/" + pid).c_str(), &procStat) != 0 || procStat.st_uid != ::geteuid())
+            continue;
+        if (lockMajor == fileMajor && lockMinor == fileMinor)
+            return true;
+        if (!superDevLoaded) {
+            superDev = mountDevice(path);
+            superDevLoaded = true;
+        }
+        if (superDev && (superDev->stacked || (lockMajor == superDev->major && lockMinor == superDev->minor)))
+            return true;
     }
     return false;
+#else
+    (void)path;
+    return false;
+#endif
 }
 
 std::string clockText(std::int64_t time)

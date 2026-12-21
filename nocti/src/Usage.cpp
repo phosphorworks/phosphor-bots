@@ -149,24 +149,58 @@ Usage withAgyUsage(Usage before, const Json& answer, std::int64_t now)
         return before;
     const auto limits = answer.find("rate_limits");
     before = withStatusLine(std::move(before), Json{{"rate_limits", limits != answer.end() ? *limits : answer}}, now);
+    const auto recordEntry = [now](const Json& entry, std::optional<UsageWindow>& five,
+                                   std::optional<UsageWindow>& seven, bool takeMax) {
+        const auto window = windowOf(entry, now);
+        if (!window || !entry.is_object())
+            return;
+        std::string name;
+        for (const char* key : {"window", "name", "id"})
+            if (const auto found = entry.find(key); found != entry.end() && found->is_string() && name.empty())
+                name = Bots::lower(found->get<std::string>());
+        const auto assign = [takeMax](std::optional<UsageWindow>& target, const UsageWindow& candidate) {
+            if (!takeMax || !target || candidate.used > target->used
+                || (candidate.used == target->used && target->resetsAt == 0 && candidate.resetsAt > 0))
+                target = candidate;
+        };
+        if (name.find("hour") != std::string::npos || name.find("5h") != std::string::npos)
+            assign(five, *window);
+        else if (name.find("day") != std::string::npos || name.find("week") != std::string::npos
+                 || name.find("7d") != std::string::npos)
+            assign(seven, *window);
+    };
     for (const char* list : {"quotas", "limits", "windows"}) {
         const auto it = answer.find(list);
         if (it == answer.end() || !it->is_array())
             continue;
-        for (const auto& entry : *it) {
-            const auto window = windowOf(entry, now);
-            if (!window || !entry.is_object())
+        for (const auto& entry : *it)
+            recordEntry(entry, before.fiveHour, before.sevenDay, false);
+    }
+    // `agy usage --json` puts quota buckets under command.data.groups[].buckets[].
+    const Json* groups = nullptr;
+    if (const auto it = answer.find("groups"); it != answer.end() && it->is_array()) {
+        groups = &*it;
+    } else if (const auto cmd = answer.find("command"); cmd != answer.end() && cmd->is_object()) {
+        if (const auto data = cmd->find("data"); data != cmd->end() && data->is_object())
+            if (const auto nested = data->find("groups"); nested != data->end() && nested->is_array())
+                groups = &*nested;
+    }
+    if (groups) {
+        std::optional<UsageWindow> five;
+        std::optional<UsageWindow> seven;
+        for (const auto& group : *groups) {
+            if (!group.is_object())
                 continue;
-            std::string name;
-            for (const char* key : {"name", "window", "id"})
-                if (const auto found = entry.find(key); found != entry.end() && found->is_string() && name.empty())
-                    name = Bots::lower(found->get<std::string>());
-            if (name.find("hour") != std::string::npos || name.find("5h") != std::string::npos)
-                before.fiveHour = window;
-            else if (name.find("day") != std::string::npos || name.find("week") != std::string::npos
-                     || name.find("7d") != std::string::npos)
-                before.sevenDay = window;
+            const auto buckets = group.find("buckets");
+            if (buckets == group.end() || !buckets->is_array())
+                continue;
+            for (const auto& bucket : *buckets)
+                recordEntry(bucket, five, seven, true);
         }
+        if (five)
+            before.fiveHour = five;
+        if (seven)
+            before.sevenDay = seven;
     }
     return before;
 }
