@@ -739,10 +739,10 @@ input and writes the file. `dist/nocti-statusline.sh` calls it with the JSON tha
   hours for the seven-day window, 10 minutes for the context.
 - `nocti usage show --bot ID` prints the windows with their age.
 - For Antigravity, `agy usage --json | nocti usage record --bot ID --agy` writes the file, and
-  `dist/nocti-agy-stop.sh` runs it at the end of a turn. Antigravity does not document the fields of that JSON.
-  The reader takes the form of Claude Code's `rate_limits`. It also takes a list `quotas`, `limits` or `windows`.
-  An entry of the list has a name, `used_percentage` or `remaining_fraction`, and `resets_at` or `reset_time`.
-  Another form records nothing.
+  `dist/nocti-agy-stop.sh` runs it at the end of a turn. The reader takes Claude Code's `rate_limits`, a list
+  under `quotas`, `limits`, or `windows`, or model groups under `command.data.groups[].buckets[]` (or top-level
+  `groups`). Each entry has a window name, `used_percentage` or `remaining_fraction`, and `resets_at` or
+  `reset_time`. Across model groups, each window keeps the highest used percentage. Another form records nothing.
 
 ### Cooldowns
 

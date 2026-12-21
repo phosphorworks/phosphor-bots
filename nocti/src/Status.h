@@ -8,11 +8,27 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
+#include <string_view>
 
 #include <nlohmann/json.hpp>
 
 namespace Nocti {
+
+/// Superblock device and stacked-filesystem flag of a mount entry in /proc/self/mountinfo.
+struct MountDevice
+{
+    unsigned int major = 0;
+    unsigned int minor = 0;
+    bool stacked = false; ///< true for overlayfs, where /proc/locks reports the underlying layer's device
+};
+
+/// Parses the sixth field of a /proc/locks line ("MM:mm:inode", hex major and minor, decimal inode).
+bool parseLockFile(std::string_view file, unsigned int& majorOut, unsigned int& minorOut, unsigned long long& inodeOut);
+
+/// Returns the superblock device of @p mountId from /proc/self/mountinfo text, or none.
+std::optional<MountDevice> mountDeviceInInfo(std::string_view mountInfo, std::uint64_t mountId);
 
 /// Whether a process of the user holds a flock on the file at @p path, read from /proc/locks: the reader takes
 /// no lock itself, so it never stands in the way of a bot that starts. Only Linux has /proc/locks: on another

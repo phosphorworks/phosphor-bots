@@ -128,6 +128,60 @@ TEST(Usage, AgyUsageTakesAListOfWindows)
     EXPECT_FALSE(withAgyUsage({}, Json{{"plan", "pro"}}, 1).fiveHour);
 }
 
+TEST(Usage, AgyUsageReadsCommandDataGroupsAndPicksTheHigherUsage)
+{
+    const Json answer = Json::parse(R"({
+        "status": "SUCCESS",
+        "command": {
+            "name": "usage",
+            "data": {
+                "groups": [
+                    {
+                        "name": "Gemini Models",
+                        "buckets": [
+                            {"id": "gemini-weekly", "name": "Weekly Limit Remaining", "window": "weekly",
+                             "remaining_fraction": 0.92, "reset_time": "2026-12-28T18:27:00Z"},
+                            {"id": "gemini-5h", "name": "Five Hour Limit Remaining", "window": "5h",
+                             "remaining_fraction": 0.75, "reset_time": "2026-12-21T23:27:00Z"}
+                        ]
+                    },
+                    {
+                        "name": "Claude and GPT models",
+                        "buckets": [
+                            {"id": "3p-weekly", "name": "Weekly Limit Remaining", "window": "weekly",
+                             "remaining_fraction": 1},
+                            {"id": "3p-5h", "name": "Five Hour Limit Remaining", "window": "5h",
+                             "remaining_fraction": 0.6, "reset_time": "2026-12-21T22:00:00Z"}
+                        ]
+                    }
+                ]
+            }
+        }
+    })");
+    const Usage before = withStatusLine({}, StatusLine, 9000);
+    const Usage usage = withAgyUsage(before, answer, 10000);
+    ASSERT_TRUE(usage.fiveHour && usage.sevenDay);
+    // Second group has higher 5h usage (40% vs 25%), first group has higher 7d usage (8% vs 0%).
+    EXPECT_NEAR(usage.fiveHour->used, 40.0, 1e-9);
+    EXPECT_EQ(usage.fiveHour->resetsAt, 1797890400);
+    EXPECT_EQ(usage.fiveHour->at, 10000);
+    EXPECT_NEAR(usage.sevenDay->used, 8.0, 1e-9);
+    EXPECT_EQ(usage.sevenDay->resetsAt, 1798482420);
+    EXPECT_EQ(usage.sevenDay->at, 10000);
+
+    // Top-level groups and equal-usage reset_time preference.
+    const Json topGroups = Json::parse(R"({
+        "groups": [
+            {"buckets": [{"window": "5h", "remaining_fraction": 1}]},
+            {"buckets": [{"window": "5h", "remaining_fraction": 1, "reset_time": 20000}]}
+        ]
+    })");
+    const Usage tied = withAgyUsage({}, topGroups, 10000);
+    ASSERT_TRUE(tied.fiveHour);
+    EXPECT_NEAR(tied.fiveHour->used, 0.0, 1e-9);
+    EXPECT_EQ(tied.fiveHour->resetsAt, 20000);
+}
+
 TEST(Usage, ACooldownEndsWhenTheFullWindowResets)
 {
     Usage usage = withStatusLine({}, StatusLine, 10000);

@@ -37,10 +37,10 @@ bool writeUsage(const std::string& path, const Usage& usage);
 /// and `rate_limits.seven_day` (each `used_percentage` and `resets_at`) and `context_window.used_percentage`.
 /// A window that the JSON lacks keeps its last reading, with that reading's time.
 Usage withStatusLine(Usage before, const nlohmann::json& statusLine, std::int64_t now);
-/// The same for the answer of `agy usage --json`. Its field names are not documented: this takes the shape of
-/// Claude Code's `rate_limits`, or a list of windows under `quotas`, `limits` or `windows`, each with a name
-/// and `used_percentage` (or `remaining_fraction`) and `resets_at` (or `reset_time`). Another shape changes
-/// nothing.
+/// The same for the answer of `agy usage --json`. It takes Claude Code's `rate_limits`, a list under `quotas`,
+/// `limits`, or `windows`, or model groups under `command.data.groups[].buckets[]` (or top-level `groups`).
+/// Each entry has a window name, `used_percentage` or `remaining_fraction`, and `resets_at` or `reset_time`.
+/// Across model groups, each window keeps the highest used percentage. Another shape changes nothing.
 Usage withAgyUsage(Usage before, const nlohmann::json& answer, std::int64_t now);
 
 /// Whether @p after has the values of @p before in every window, with readings less than @p seconds newer:
