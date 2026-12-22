@@ -1278,8 +1278,10 @@ void TaskList::setCooldown(const std::string& bot, std::int64_t until, const std
                             .bind(reason)
                             .bind(bot)
                             .run();
-    if (changed == 1) {
+    // endCooldown reads the start of a cooldown from its last event, so each start is an event.
+    if (until || changed == 1)
         log(0, bot, until ? "cooldown" : "cooldown ended", reason);
+    if (changed == 1) {
         const std::string key = "cooldown:" + bot;
         Statement(*this, "UPDATE notices SET closed = 1 WHERE key = ? AND closed = 0").bind(key).run();
         if (until)
@@ -1291,6 +1293,28 @@ void TaskList::setCooldown(const std::string& bot, std::int64_t until, const std
                 .run();
     }
     transaction.commit();
+}
+
+bool TaskList::endCooldown(const std::string& bot, std::int64_t evidence, const std::string& why)
+{
+    const auto ends = [&] {
+        Statement read(*this,
+                       "SELECT 1 FROM bots WHERE bot = ?1 AND cooldown_until > ?2 AND ?3 >= COALESCE((SELECT MAX(at) "
+                       "FROM events WHERE task = 0 AND bot = ?1 AND kind = 'cooldown'), 0)");
+        read.bind(bot).bind(now()).bind(evidence - CooldownSettle);
+        return read.step();
+    };
+    // Each tool call asks this: only a cooldown that ends takes the write lock.
+    if (!ends())
+        return false;
+    Transaction transaction(*this);
+    if (!ends())
+        return false; // another error came between
+    Statement(*this, "UPDATE bots SET cooldown_until = 0, cooldown_reason = '' WHERE bot = ?").bind(bot).run();
+    Statement(*this, "UPDATE notices SET closed = 1 WHERE key = ? AND closed = 0").bind("cooldown:" + bot).run();
+    log(0, bot, "cooldown ended", why);
+    transaction.commit();
+    return true;
 }
 
 void TaskList::notice(const std::string& kind, const std::string& text, std::int64_t task, const std::string& bot,

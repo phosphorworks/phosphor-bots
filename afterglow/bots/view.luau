@@ -343,7 +343,9 @@ end
 local function requestColor(colors: Colors, state: string): string
     if state == "needs you" or state == "asks" then
         return colors.states.blocked.text
-    elseif state == "review" or state == "done" then
+    elseif state == "review" then
+        return colors.roles.violet
+    elseif state == "done" then
         return colors.states.done.text
     elseif state == "failed" then
         return colors.states.error.text

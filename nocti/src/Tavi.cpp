@@ -1102,9 +1102,9 @@ std::string Tavi::tasksView(const Json& status, std::int64_t now)
                 out += std::format("  usage: 5 h {}, 7 d {}\n", windowText(bot["usage"]["five_hour"]),
                                    windowText(bot["usage"]["seven_day"]));
             if (bot.value("cooling_down", false))
-                out +=
-                    std::format("  cooldown until {} ({})\n", clockText(bot.value("cooldown_until", std::int64_t(0))),
-                                text(bot, "cooldown_reason"));
+                out += std::format("  cooldown until {} ({})\n",
+                                   dayClockText(bot.value("cooldown_until", std::int64_t(0)), now),
+                                   text(bot, "cooldown_reason"));
             if (bot.contains("task") && bot["task"].is_object()) {
                 const Json& task = bot["task"];
                 out += std::format("  {} {}: {}\n", text(task, "id"), text(task, "state"),

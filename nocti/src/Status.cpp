@@ -184,6 +184,25 @@ std::string clockText(std::int64_t time)
     return std::format("{:02}:{:02}", local.tm_hour, local.tm_min);
 }
 
+std::string dayClockText(std::int64_t time, std::int64_t now)
+{
+    static constexpr const char* Days[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+    static constexpr const char* Months[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                             "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    const std::time_t seconds = time;
+    const std::time_t today = now;
+    std::tm at{};
+    std::tm here{};
+    ::localtime_r(&seconds, &at);
+    ::localtime_r(&today, &here);
+    if (at.tm_year == here.tm_year && at.tm_yday == here.tm_yday)
+        return clockText(time);
+    // The name of a day is clear only for the 6 days after today.
+    if (time > now && time - now < 7 * 86400 && at.tm_wday != here.tm_wday)
+        return std::format("{} {}", Days[at.tm_wday], clockText(time));
+    return std::format("{} {} {}", at.tm_mday, Months[at.tm_mon], clockText(time));
+}
+
 std::string cutLine(const std::string& text, std::size_t length)
 {
     std::string line = text;
@@ -376,15 +395,18 @@ std::string statusText(const Json& status, std::int64_t now)
         const std::string mark = flag(bot, "cooling_down") ? "✕"
             : state == "needs you"                         ? "▲"
             : state == "no session" || state == "idle"     ? "○"
+            : state == "review"                            ? "◔"
                                                            : "●";
         const Json& usage = bot["usage"];
-        bots.push_back(std::format("{} {}  {}  {}  {}  5h {} · 7d {}  {}", mark, name, pad(taskId, 5), pad(state, 10),
-                                   pad(text(bot, "account").empty() ? "-" : text(bot, "account"), 8),
-                                   windowLine(usage["five_hour"]), windowLine(usage["seven_day"]),
-                                   usage["five_hour"].is_object() ? spanText(number(usage["five_hour"], "age")) + " ago"
-                                                                  : std::string("no reading")));
+        // An account can give one window only: the age is that of the reading that there is.
+        const Json& reading = usage["five_hour"].is_object() ? usage["five_hour"] : usage["seven_day"];
+        bots.push_back(
+            std::format("{} {}  {}  {}  {}  5h {} · 7d {}  {}", mark, name, pad(taskId, 5), pad(state, 10),
+                        pad(text(bot, "account").empty() ? "-" : text(bot, "account"), 8),
+                        windowLine(usage["five_hour"]), windowLine(usage["seven_day"]),
+                        reading.is_object() ? spanText(number(reading, "age")) + " ago" : std::string("no reading")));
         if (flag(bot, "cooling_down"))
-            bots.push_back(std::format("  cooldown until {} ({})", clockText(number(bot, "cooldown_until")),
+            bots.push_back(std::format("  cooldown until {} ({})", dayClockText(number(bot, "cooldown_until"), now),
                                        text(bot, "cooldown_reason")));
     }
     if (bots.empty())

@@ -63,6 +63,9 @@ std::string cutLine(const std::string& text, std::size_t length);
 
 /// "14:02" in local time.
 std::string clockText(std::int64_t time);
+/// A time after @p now in local time, with its day when that is not today: "14:02", "Sat 14:02", or
+/// "2 Jan 14:02" when it is a week away or more.
+std::string dayClockText(std::int64_t time, std::int64_t now);
 
 /// The field @p key of the JSON object @p object as a text, a whole number or a flag. A field that is
 /// missing or of another type is empty, 0 or false, and so is every field of a value that is no object: the

@@ -326,8 +326,15 @@ public:
     void registerBot(const BotRow& bot);
     std::vector<BotRow> bots();
     std::optional<BotRow> bot(const std::string& id);
-    /// Starts a cooldown of @p bot until @p until (0 ends it), with one notice.
+    /// Starts a cooldown of @p bot until @p until (0 ends it), with one notice. Each rate-limit error starts the
+    /// cooldown again, also with the same end.
     void setCooldown(const std::string& bot, std::int64_t until, const std::string& reason);
+    /// Ends the cooldown of @p bot before its time, because the account answered at @p evidence (@p why says how).
+    /// Evidence of the first CooldownSettle seconds counts for nothing. False when it changed nothing.
+    bool endCooldown(const std::string& bot, std::int64_t evidence, const std::string& why);
+    /// An answer that began before the rate-limit error can still make tool calls after it, in a subagent of
+    /// the session, and a status line can still show the numbers of the answer before the error.
+    static constexpr std::int64_t CooldownSettle = 300;
 
     // Notices.
     /// Adds a notice. A notice with a @p key that an open notice has changes nothing.

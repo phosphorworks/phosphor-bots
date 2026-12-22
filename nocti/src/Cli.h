@@ -50,7 +50,7 @@ struct CliEnv
 ///   nocti ask-hook [--rules FILE] [--bot ID] [--db FILE]   a PreToolUse hook: the call on standard input. With
 ///                                                  --bot, also a PostToolUse, PostToolUseFailure, Stop,
 ///                                                  SubagentStop and SessionEnd hook
-///   nocti usage record --bot ID [--agy] [--state DIR]   the status line JSON on standard input
+///   nocti usage record --bot ID [--agy] [--state DIR] [--db FILE]   the status line JSON on standard input
 ///   nocti usage show --bot ID [--state DIR] [--json]
 ///   nocti cooldown --bot ID [--clear] [--seconds N] [--state DIR] [--db FILE]   a StopFailure hook
 ///   nocti route text [--parent TEXT] [--] TEXT... | eval FILE [--record OUT]   the local model of the route (Route.h)

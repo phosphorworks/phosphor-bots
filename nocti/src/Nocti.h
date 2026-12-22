@@ -76,6 +76,9 @@ public:
     }
     /// Called after the owner's answer to a permission prompt went to Claude Code (true: allow).
     std::function<void(bool allow)> onVerdict;
+    /// Called at the start of each tool call of a session that drives the bot, on the thread of the call. Set it
+    /// before start(). Only a model that answers calls a tool.
+    std::function<void()> onCall;
     /// Called at each tick of a session that drives the bot, on the thread of the ticks. Set it before start().
     std::function<void()> onTick;
     /// An event for the session that is not from Discord (an answer of the task list): a channel event for
@@ -238,6 +241,7 @@ private:
     void writeLine(bool force);
     /// What a tool says while the bot is passive.
     std::string passiveReason() const;
+    void beginCall();
     void loadExtras();
     void saveExtras();
 

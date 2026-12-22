@@ -459,6 +459,8 @@ void TaskTools::registerTools(McpServer& mcp)
                     throw ToolError(why);
             if (m_options.started)
                 std::call_once(m_started, m_options.started);
+            if (m_options.called)
+                m_options.called();
             try {
                 return (this->*method)(arguments);
             } catch (const TaskError& error) {

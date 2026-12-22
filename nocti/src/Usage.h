@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 
@@ -19,12 +20,24 @@ struct UsageWindow
     std::int64_t at = 0; ///< when this reading was taken
 };
 
+/// The last usage values that one session of the bot gave, and when they last changed.
+struct SessionReading
+{
+    std::optional<double> fiveHour; ///< percent
+    std::optional<double> sevenDay; ///< percent
+    std::int64_t since = 0;
+    std::int64_t seen = 0; ///< the last reading, also one with the same values
+};
+
 /// A bot's usage file (<state>/<bot>/usage.json): the last reading of each window, and of the context.
 struct Usage
 {
     std::optional<UsageWindow> fiveHour;
     std::optional<UsageWindow> sevenDay;
     std::optional<UsageWindow> context; ///< the context window of the last session; resetsAt stays 0
+    /// By the id of the session; an empty id for a client that gives none. The bot can have several sessions, and
+    /// the status line of an idle one repeats its own last answer, not that of the account.
+    std::map<std::string, SessionReading> sessions;
 };
 
 /// <stateDir>/usage.json.
@@ -58,10 +71,24 @@ constexpr std::int64_t FiveHourMaxAge = 5 * 3600;
 constexpr std::int64_t SevenDayMaxAge = 24 * 3600;
 constexpr std::int64_t ContextMaxAge = 600;
 
+/// At this percentage or more, a window counts as the cause of a rate-limit error.
+constexpr double FullWindow = 90;
+
 /// When a cooldown that starts at @p now ends, after a rate-limit error: the reset of the window that is
-/// full (90 percent or more; the later one of two), else the next reset that the file knows, else @p now plus
-/// @p fallback seconds.
+/// full (FullWindow; the later one of two), else the reset of the five-hour window, else @p now plus
+/// @p fallback seconds. A reading that is not known() at @p now decides nothing. A seven-day window that is not
+/// full decides nothing either: its reset can be days away.
 std::int64_t cooldownEnd(const Usage& usage, std::int64_t now, std::int64_t fallback = 3600);
+
+/// Keeps in @p usage what the session @p session read (@p read has only the windows of its JSON). Returns when the
+/// values of that session last changed: at that time the account answered it. 0 for a reading with no usage window.
+/// Only the percentages count, because a reset time can move with no answer.
+std::int64_t noteSession(Usage& usage, const std::string& session, const Usage& read, std::int64_t now);
+/// The count of sessions that the file keeps: those with the newest readings.
+constexpr std::size_t MaxUsageSessions = 32;
+
+/// Whether a usage window that is known() at @p now is full (FullWindow).
+bool anyFull(const Usage& usage, std::int64_t now);
 
 /// "4m", "3h 12m", "2d 4h".
 std::string spanText(std::int64_t seconds);

@@ -8,6 +8,8 @@
 
 #include <gtest/gtest.h>
 
+#include <ctime>
+
 #include <sys/file.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -132,6 +134,41 @@ TEST(Status, GathersTheBotsTasksSlotsWaitsSessionsAndNotices)
           "          waits: phee 1m\n", "pr waits  workspace#70 5/7\n", "sessions  nocti, phee · oldest up 3h 12m\n",
           "windows   1 · shows nocti · phee hidden at ", "notices   ", " cooldown phee: a rate limit\n"})
         EXPECT_NE(text.find(line), std::string::npos) << line << "\n" << text;
+}
+
+TEST(Status, TheAgeIsThatOfTheReadingThatThereIs)
+{
+    const TestDir dir("status");
+    TaskList list(dir.file("tasks.db"));
+    list.registerBot({"nocti", "claude-1", "claude", "worker", "", dir.dir("state/nocti"), 0, {}, 0, {}});
+    Usage usage;
+    usage.sevenDay = UsageWindow{18, Now + 90000, Now - 120};
+    writeUsage(usagePath(dir.file("state/nocti")), usage);
+    StatusSources sources;
+    sources.now = Now;
+    const std::string text = statusText(gatherStatus(list, sources), Now);
+    EXPECT_NE(text.find("5h unknown · 7d 18%  2m ago\n"), std::string::npos) << text;
+}
+
+TEST(Status, ATimeOfAnotherDayHasItsDay)
+{
+    const auto at = [](int year, int month, int day, int hour) {
+        std::tm local{};
+        local.tm_year = year - 1900;
+        local.tm_mon = month - 1;
+        local.tm_mday = day;
+        local.tm_hour = hour;
+        local.tm_isdst = -1;
+        return std::int64_t(std::mktime(&local));
+    };
+    const std::int64_t now = at(2026, 12, 22, 14); // a Tuesday
+    EXPECT_EQ(dayClockText(at(2026, 12, 22, 23), now), "23:00");
+    EXPECT_EQ(dayClockText(at(2026, 12, 23, 0), now), "Wed 00:00");
+    EXPECT_EQ(dayClockText(at(2026, 12, 26, 11), now), "Sat 11:00");
+    // In a week, the name of the day would read as today.
+    EXPECT_EQ(dayClockText(at(2026, 12, 29, 11), now), "29 Dec 11:00");
+    EXPECT_EQ(dayClockText(at(2027, 1, 2, 11), now), "2 Jan 11:00");
+    EXPECT_EQ(dayClockText(at(2026, 12, 21, 11), now), "21 Dec 11:00");
 }
 
 TEST(Status, ASourceWithNoAnswerIsUnknown)

@@ -17,6 +17,7 @@
 #include "Service.h"
 #include "Session.h"
 #include "TaskTools.h"
+#include "Time.h"
 #include "Tavi.h"
 #include "Tasks.h"
 #include "Version.h"
@@ -159,6 +160,17 @@ int main(int argc, char** argv)
     const bool workerSession = isWorkerSession(roleEnv ? roleEnv : "", taskEnv ? taskEnv : "");
     const std::optional<std::int64_t> pinnedTask =
         (taskEnv && *taskEnv) ? parseTaskName(taskEnv) : std::optional<std::int64_t>{};
+    // A tool call of the session shows that the account of the bot answers: it ends a cooldown that a rate-limit
+    // error started before the call.
+    const auto worked = [&instructionsConfig, taskList, &fleet] {
+        try {
+            if (taskList()->endCooldown(instructionsConfig.bot, Bots::unixNow(), "a tool call of the bot"))
+                fleet.refresh();
+        } catch (const std::exception&) {
+            // recordBot logs a list that cannot open. The tool of the call says its own error.
+        }
+    };
+    bot.onCall = worked;
     // Passive workers do not overwrite the primary session's bots row on tool calls. A worker that owns the lock
     // still registers in mcp.onInitialized below.
     TaskTools taskTools({instructionsConfig.bot, instructionsConfig.account, agent, instructionsConfig.workRoot,
@@ -166,7 +178,7 @@ int main(int argc, char** argv)
                              return taskToolRefusal(active, workerSession, bot.refusal());
                          },
                          workerSession ? std::function<void()>{} : std::function<void()>(recordBot), VerifierSources{},
-                         pinnedTask},
+                         pinnedTask, worked},
                         taskList, &fleet);
     taskTools.registerTools(mcp);
     // An answer to a question of the bot (task_ask) reaches the session at the next tick.

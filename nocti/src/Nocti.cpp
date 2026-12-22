@@ -1625,19 +1625,26 @@ void Bot::askLowWeight(Snowflake agent, const std::string& name, int weight)
 
 // ── The tools ─────────────────────────────────────────────────────────────
 
+/// The start of each tool call: refuses it in a session that does not drive the bot.
+void Bot::beginCall()
+{
+    if (m_passive)
+        throw ToolError(passiveReason());
+    if (onCall)
+        onCall();
+}
+
 void Bot::registerTools()
 {
     const auto wrap = [this](auto method) {
         return [this, method](const Json& arguments) -> Json {
-            if (m_passive)
-                throw ToolError(passiveReason());
+            beginCall();
             return (this->*method)(arguments);
         };
     };
     const auto wrapCancelable = [this](auto method) {
         return [this, method](const Json& arguments, const std::atomic<bool>& cancelled) -> Json {
-            if (m_passive)
-                throw ToolError(passiveReason());
+            beginCall();
             return (this->*method)(arguments, cancelled);
         };
     };
@@ -1744,8 +1751,7 @@ void Bot::registerTools()
                     {"properties", {{"channel", id}, {"message", id}, {"emoji", emoji}}},
                     {"required", {"channel", "message", "emoji"}}},
                    [this](const Json& arguments) -> Json {
-                       if (m_passive)
-                           throw ToolError(passiveReason());
+                       beginCall();
                        return react(arguments, true);
                    }});
     m_mcp.addTool({"discord_unreact",
@@ -1754,8 +1760,7 @@ void Bot::registerTools()
                     {"properties", {{"channel", id}, {"message", id}, {"emoji", emoji}}},
                     {"required", {"channel", "message", "emoji"}}},
                    [this](const Json& arguments) -> Json {
-                       if (m_passive)
-                           throw ToolError(passiveReason());
+                       beginCall();
                        return react(arguments, false);
                    }});
     m_mcp.addTool({"discord_quick",
