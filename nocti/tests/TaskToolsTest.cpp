@@ -346,6 +346,33 @@ TEST(TaskTools, TheToolsAreTheSameForBothClientsAndRefuseAPassiveSession)
     }
 }
 
+TEST(TaskTools, EachCallThatIsNotRefusedIsReported)
+{
+    World world;
+    int calls = 0;
+    TaskTools::Options options = world.optionsOf("nocti", "claude-1");
+    options.called = [&calls] {
+        ++calls;
+    };
+    TaskTools tools(options, world.opener(), nullptr);
+    std::istringstream in;
+    std::ostringstream out;
+    McpServer mcp({"nocti", "1", "", false, {}}, in, out);
+    tools.registerTools(mcp);
+    const auto claim = [&] {
+        return failure([&] {
+            mcp.tools().at("task_claim").call({{"task", "T-9"}});
+        });
+    };
+    // A call that fails came from a model that answers too. A refused one can be of another account.
+    EXPECT_NE(claim(), "");
+    EXPECT_NE(claim(), "");
+    EXPECT_EQ(calls, 2);
+    world.refusal = "Another session holds Nocti.";
+    EXPECT_EQ(claim(), "Another session holds Nocti.");
+    EXPECT_EQ(calls, 2);
+}
+
 TEST(TaskTools, AListThatCannotOpenIsTheToolsError)
 {
     const TestDir dir("tasktools");

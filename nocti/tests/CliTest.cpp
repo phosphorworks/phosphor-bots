@@ -56,8 +56,8 @@ struct Shell : TestDir
     Outcome run(std::vector<std::string> args, const std::string& input = {})
     {
         // The options stand before the words, as the text of `add` and `answer` takes all after its start.
-        if (args[0] == "tasks" || args[0] == "status" || args[0] == "cooldown" || args[0] == "fleet"
-            || args[0] == "config"
+        if (args[0] == "tasks" || args[0] == "status" || args[0] == "usage" || args[0] == "cooldown"
+            || args[0] == "fleet" || args[0] == "config"
             || (args[0] == "check" && std::find(args.begin(), args.end(), "--bot") != args.end()))
             args.insert(args.begin() + 1, {"--db", file("tasks.db")});
         if (args[0] == "usage" || args[0] == "cooldown")
@@ -983,6 +983,104 @@ TEST(Cli, UsageRecordAndTheCooldown)
     TaskList list(shell.file("tasks.db"));
     EXPECT_EQ(list.bot("phee")->cooldownUntil, 0);
     EXPECT_EQ(list.bot("nocti")->cooldownUntil, shell.clock + 600);
+}
+
+TEST(Cli, AReadingBelowTheLimitEndsTheCooldown)
+{
+    // An account that gives the seven-day window only. The provider resets it early and keeps its reset time.
+    Shell shell;
+    const std::int64_t reset = Now + 6 * 86400;
+    const auto record = [&](double used) {
+        return shell.run(
+            {"usage", "record", "--bot", "nocti"},
+            Json{{"rate_limits", {{"seven_day", {{"used_percentage", used}, {"resets_at", reset}}}}}}.dump());
+    };
+    const auto until = [&] {
+        return TaskList(shell.file("tasks.db")).bot("nocti")->cooldownUntil;
+    };
+    record(99);
+    EXPECT_FALSE(std::filesystem::exists(shell.file("tasks.db"))) << "a status line makes no list";
+    EXPECT_EQ(shell.run({"cooldown", "--bot", "nocti"}).out,
+              "nocti: cooldown until " + dayClockText(reset, Now) + "\n");
+    ASSERT_EQ(until(), reset);
+    // Still full, two days later, with a new value.
+    shell.clock = Now + 2 * 86400;
+    record(98);
+    EXPECT_EQ(until(), reset);
+    shell.started.clear();
+    const Outcome run = record(18);
+    EXPECT_EQ(run.status, 0);
+    EXPECT_EQ(run.out, "");
+    EXPECT_EQ(until(), 0);
+    EXPECT_EQ(shell.started.size(), 1U) << "Agent Fleet reads the list again";
+}
+
+TEST(Cli, AReadingOfTheLastAnswerDoesNotEndTheCooldown)
+{
+    Shell shell;
+    const auto record = [&](double used) {
+        shell.run(
+            {"usage", "record", "--bot", "nocti"},
+            Json{{"rate_limits", {{"five_hour", {{"used_percentage", used}, {"resets_at", Now + 9000}}}}}}.dump());
+    };
+    const auto until = [&] {
+        return TaskList(shell.file("tasks.db")).bot("nocti")->cooldownUntil;
+    };
+    record(40);
+    shell.run({"cooldown", "--bot", "nocti"});
+    ASSERT_EQ(until(), Now + 9000);
+    // Just after the error, also with a new value.
+    shell.clock = Now + 60;
+    record(41);
+    EXPECT_EQ(until(), Now + 9000);
+    // Later the status line repeats the value.
+    shell.clock = Now + 1000;
+    record(41);
+    EXPECT_EQ(until(), Now + 9000);
+    record(42);
+    EXPECT_EQ(until(), 0);
+}
+
+TEST(Cli, TheRepeatedReadingOfAnIdleSessionDoesNotEndTheCooldown)
+{
+    Shell shell;
+    const auto record = [&](const std::string& session, double used) {
+        const Json window = {{"used_percentage", used}, {"resets_at", Now + 500000}};
+        shell.run({"usage", "record", "--bot", "nocti"},
+                  Json{{"session_id", session}, {"rate_limits", {{"seven_day", window}}}}.dump());
+    };
+    const auto until = [&] {
+        return TaskList(shell.file("tasks.db")).bot("nocti")->cooldownUntil;
+    };
+    record("idle", 85);
+    shell.clock = Now + 60;
+    record("worker", 99);
+    // The older answer of the idle session does not hide that the window is full.
+    shell.clock = Now + 130;
+    record("idle", 85);
+    shell.run({"cooldown", "--bot", "nocti"});
+    ASSERT_EQ(until(), Now + 500000);
+    // Below the limit and another value than the file has, but the session got no answer since.
+    shell.clock = Now + 5000;
+    record("idle", 85);
+    EXPECT_EQ(until(), Now + 500000);
+    record("worker", 99);
+    record("idle", 18);
+    EXPECT_EQ(until(), 0);
+}
+
+TEST(Cli, AnAnswerThatDidNotReachTheListCountsAtTheNextWrite)
+{
+    Shell shell;
+    const std::string line =
+        Json{{"rate_limits", {{"seven_day", {{"used_percentage", 18}, {"resets_at", Now + 500000}}}}}}.dump();
+    shell.run({"cooldown", "--bot", "nocti"});
+    shell.clock = Now + 1000;
+    // Another task list stands for one that is busy.
+    shell.run({"usage", "record", "--bot", "nocti", "--db", shell.file("other.db")}, line);
+    shell.clock = Now + 1061;
+    shell.run({"usage", "record", "--bot", "nocti"}, line);
+    EXPECT_EQ(TaskList(shell.file("tasks.db")).bot("nocti")->cooldownUntil, 0);
 }
 
 TEST(Cli, TheRefreshCanBeTurnedOff)

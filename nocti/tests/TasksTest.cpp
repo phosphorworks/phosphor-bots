@@ -1159,6 +1159,33 @@ TEST(Tasks, BotsKeepTheirCooldownOverASessionStart)
     EXPECT_EQ(list.notices().size(), 1U);
 }
 
+TEST(Tasks, EvidenceAfterTheErrorEndsACooldown)
+{
+    const TestDir dir("tasks");
+    std::int64_t clock = 1000;
+    TaskList list(dir.file("tasks.db"), [&] {
+        return clock;
+    });
+    EXPECT_FALSE(list.endCooldown("phee", clock, "x")) << "no such bot";
+    list.setCooldown("phee", 500000, "a rate limit");
+    // A call from before the error, and one of an answer that was in flight.
+    clock = 1000 + 2 * TaskList::CooldownSettle;
+    EXPECT_FALSE(list.endCooldown("phee", 990, "x"));
+    EXPECT_FALSE(list.endCooldown("phee", 1000 + TaskList::CooldownSettle - 1, "x"));
+    EXPECT_EQ(list.bot("phee")->cooldownUntil, 500000);
+    // A second error with the same end starts the time again.
+    list.setCooldown("phee", 500000, "a rate limit");
+    EXPECT_EQ(list.notices().size(), 1U);
+    const std::int64_t second = clock;
+    clock += TaskList::CooldownSettle;
+    EXPECT_FALSE(list.endCooldown("phee", second + TaskList::CooldownSettle - 1, "x"));
+    EXPECT_TRUE(list.endCooldown("phee", second + TaskList::CooldownSettle, "x"));
+    EXPECT_EQ(list.bot("phee")->cooldownUntil, 0);
+    EXPECT_EQ(list.bot("phee")->cooldownReason, "");
+    EXPECT_TRUE(list.notices().empty());
+    EXPECT_FALSE(list.endCooldown("phee", clock, "x")) << "it ended already";
+}
+
 TEST(Tasks, SettingsHaveDefaultsAndRules)
 {
     const TestDir dir("tasks");

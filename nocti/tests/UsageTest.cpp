@@ -193,6 +193,13 @@ TEST(Usage, ACooldownEndsWhenTheFullWindowResets)
     EXPECT_EQ(cooldownEnd(usage, 10000), 500000); // the later one of two full windows
     usage.sevenDay->used = 20;
     EXPECT_EQ(cooldownEnd(usage, 10000), 20000);
+    // A reading that is too old says nothing, also when its window did not reset yet.
+    usage.sevenDay = UsageWindow{99, 900000, 10000};
+    EXPECT_EQ(cooldownEnd(usage, 10000 + 2 * 86400), 10000 + 2 * 86400 + 3600);
+    // The reset of a seven-day window that is not full can be days away: the fallback.
+    Usage week;
+    week.sevenDay = UsageWindow{18, 500000, 10000};
+    EXPECT_EQ(cooldownEnd(week, 10000), 13600);
     // A reset in the past, or no reading: the fallback.
     EXPECT_EQ(cooldownEnd(usage, 600000), 603600);
     EXPECT_EQ(cooldownEnd({}, 100, 900), 1000);
@@ -205,4 +212,48 @@ TEST(Usage, Spans)
     EXPECT_EQ(spanText(3 * 3600 + 12 * 60), "3h 12m");
     EXPECT_EQ(spanText(2 * 86400 + 4 * 3600), "2d 4h");
     EXPECT_EQ(spanText(-5), "0s");
+}
+
+TEST(Usage, ANewPercentageOfASessionIsAnAnswer)
+{
+    const auto read = [](double used, std::int64_t resetsAt = 1798304400) {
+        Usage usage;
+        usage.sevenDay = UsageWindow{used, resetsAt, 0};
+        return usage;
+    };
+    Usage usage;
+    EXPECT_EQ(noteSession(usage, "a", {}, 100), 0) << "no usage window";
+    EXPECT_TRUE(usage.sessions.empty());
+    EXPECT_EQ(noteSession(usage, "a", read(85), 100), 100);
+    EXPECT_EQ(noteSession(usage, "b", read(99), 200), 200);
+    // The idle session repeats its own value, also with another reset time.
+    EXPECT_EQ(noteSession(usage, "a", read(85), 300), 100);
+    EXPECT_EQ(noteSession(usage, "a", read(85, 1798304401), 300), 100);
+    EXPECT_EQ(noteSession(usage, "b", read(18), 400), 400);
+    // The file keeps the sessions.
+    const TestDir dir("usage");
+    ASSERT_TRUE(writeUsage(dir.file("usage.json"), usage));
+    Usage kept = readUsage(dir.file("usage.json"));
+    EXPECT_EQ(noteSession(kept, "a", read(85), 500), 100);
+    EXPECT_EQ(noteSession(kept, "b", read(18), 500), 400);
+    for (int i = 0; i < 50; ++i)
+        noteSession(kept, std::to_string(i), read(1), 1000 + i);
+    EXPECT_EQ(kept.sessions.size(), MaxUsageSessions);
+    EXPECT_TRUE(kept.sessions.contains("49"));
+    EXPECT_FALSE(kept.sessions.contains("a"));
+    // An old session that still shows its status line stays.
+    noteSession(kept, "49", read(1), 5000);
+    for (int i = 100; i < 131; ++i)
+        noteSession(kept, std::to_string(i), read(1), 2000 + i);
+    EXPECT_EQ(noteSession(kept, "49", read(1), 6000), 1049);
+}
+
+TEST(Usage, OnlyAKnownWindowIsFull)
+{
+    Usage usage;
+    EXPECT_FALSE(anyFull(usage, 10000));
+    usage.sevenDay = UsageWindow{18, 500000, 10000};
+    usage.fiveHour = UsageWindow{90, 900000, 10000};
+    EXPECT_TRUE(anyFull(usage, 10000));
+    EXPECT_FALSE(anyFull(usage, 10000 + FiveHourMaxAge + 1)) << "too old";
 }

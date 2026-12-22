@@ -1031,6 +1031,51 @@ TEST(Rows, BotCardOmitsUnknownQuotaWindowsAndShowsMultipleActiveTasks)
     EXPECT_NE(pheeDump.find("7d "), std::string::npos) << pheeDump;
 }
 
+TEST(Rows, ACooldownSaysTheDayOfItsEnd)
+{
+    World world;
+    const std::int64_t end = Now + 3 * 86400;
+    world.list.setCooldown("phee", end, "a rate limit");
+    const std::string until = "cooldown until " + dayClockText(end, Now);
+    EXPECT_NE(until, "cooldown until " + clockText(end));
+    const FleetFacts facts = world.facts();
+    EXPECT_EQ(plain(rowsJson(botRows(facts))["rows"][1]["lines"][1]), until + " (a rate limit)");
+    EXPECT_NE(spawnJson(facts)["bots"][1]["title"].get<std::string>().find(until), std::string::npos);
+    EXPECT_NE(statusText(facts.status, Now).find(until + " (a rate limit)"), std::string::npos);
+}
+
+TEST(Rows, ACardShowsTheAgeOfTheOnlyWindow)
+{
+    World world;
+    Usage usage;
+    usage.sevenDay = UsageWindow{18, Now + 90000, Now - 120};
+    writeUsage(usagePath(world.file("state/nocti")), usage);
+    const Json card = rowsJson(botRows(world.facts()))["rows"][0];
+    EXPECT_EQ(plain(card["lines"][3]), "7d 18% 2m ago") << card.dump(2);
+}
+
+TEST(Rows, ATaskInReviewWaitsAndIsNotDone)
+{
+    World world;
+    TaskChange review;
+    review.state = "review";
+    world.list.update(1, "nocti", review);
+    Json card = rowsJson(botRows(world.facts()))["rows"][0];
+    EXPECT_EQ(card["state"], "idle") << card.dump(2);
+    EXPECT_EQ(card["icon"], "◔");
+    const Json board = panelJson(world.facts())["tabs"]["board"];
+    EXPECT_EQ(board["rows"][0]["state"], "idle") << board.dump(2);
+    EXPECT_EQ(board["rows"][0]["cells"][2], (Json{{{"text", "◔ review"}, {"tone", "violet"}}})) << board.dump(2);
+    // With a second task at work, the bot works, and each task has its own mark.
+    world.list.add({"a second task", "", "", "", "", {}, "cli", "", false});
+    world.list.claim(3, "nocti", "claude-1");
+    card = rowsJson(botRows(world.facts()))["rows"][0];
+    EXPECT_EQ(card["state"], "working");
+    EXPECT_FALSE(card.contains("icon"));
+    EXPECT_EQ(card["lines"][0][0], (Json{{"text", "◔ "}, {"tone", "violet"}})) << card.dump(2);
+    EXPECT_EQ(card["lines"][1][0], (Json{{"text", "● "}, {"tone", "working"}}));
+}
+
 TEST(Rows, DispatchReadyLeasesOpenTasksRespectingQuotaSlotsAndUmbrella)
 {
     const TestDir dir("dispatch");

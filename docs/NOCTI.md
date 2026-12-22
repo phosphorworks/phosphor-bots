@@ -415,7 +415,7 @@ recorded for the bot. A line with `▲` is a warning, and the check still passes
 | --- | --- |
 | `no CLAUDE_CONFIG_DIR of ID is known before its first session` | the list has no configuration directory of the bot yet |
 | `ACCOUNT 7d at 88%, stop at 95%` | a usage window of the bot is at 80% or more |
-| `ID cools down until HH:MM` | the bot is in a cooldown |
+| `ID cools down until HH:MM` or `ID cools down until DAY HH:MM` | the bot is in a cooldown |
 
 `--color` adds the colors of a terminal: a green `✓`, a yellow `▲`, a muted last line, or a red reason. The text
 stays the same.
@@ -524,7 +524,7 @@ these keys for a card of a view, besides the keys of the task:
 
 | Part | Lines |
 | --- | --- |
-| `bots` | One line for each bot: a mark, the task, its state, the account, and the usage windows with their age. The marks are `●` works, `▲` needs you, `○` idle or no session and `✕` cooldown. A router has `◆`, its model and the tasks that it opened today |
+| `bots` | One line for each bot: a mark, the task, its state, the account, and the usage windows with their age. The age is that of the five-hour window, or of the seven-day window when that is the only reading. The marks are `●` works, `▲` needs you, `◔` waits for checks or a review, `○` idle or no session and `✕` cooldown. A router has `◆`, its model and the tasks that it opened today |
 | `tasks` | the counts, then each open task with why it stays open |
 | `slots` | each build slot with its holder, its time and an idle time from 6 minutes, then the runs that wait |
 | `pr waits` | each pull request of `pr-wait` with its checks, or its result |
@@ -750,9 +750,26 @@ input and writes the file. `dist/nocti-statusline.sh` calls it with the JSON tha
 
 A rate-limit error of a session starts a cooldown for its bot. `nocti cooldown --bot ID` is the command of a
 `StopFailure` hook with the matcher `rate_limit`. The cooldown ends when the full window of the usage file resets (a
-window at 90% or more, the later one of two). Without such a window it ends at the next reset that the file knows,
-or else after `--seconds N` (3600 by default, 60 to 604800). The task list keeps the end of the cooldown and one
-notice. `nocti cooldown --bot ID --clear` ends the cooldown.
+window at 90% or more, the later one of two). Without such a window it ends at the reset of the five-hour window,
+or else after `--seconds N` (3600 by default, 60 to 604800). An `unknown` reading decides nothing. The task list
+keeps the end of the cooldown and one notice.
+
+The provider can reset a window before its time. So the cooldown ends early when the account answers again:
+
+- The session calls a tool of the bot (a task tool or a Discord tool). Only a model that answers calls a tool. A
+  call that is refused, because another session holds the bot, does not count. A `nocti` process that runs is no
+  evidence, because it also runs while the account is at its limit.
+- `nocti usage record` gets another percentage from a session than that session gave before, and no known window is at
+  90% or more. The same percentage again is no evidence, because the status line of an idle session repeats its last
+  answer. The usage file keeps the last percentages of each session (`session_id`) for this, and its windows are
+  those of the session with the newest answer. The reset time decides nothing, because an early reset can keep it.
+  `--db FILE` names another task list.
+
+Evidence of the first 5 minutes after the rate-limit error does not count. An answer that began before the error can
+still make tool calls in that time. Another rate-limit error starts the cooldown and the 5 minutes again. An idle bot
+with no new reading stays in its cooldown until the end. `nocti cooldown --bot ID --clear` ends the cooldown at once.
+
+Each view shows the end with its day when that is not today: `cooldown until Sat 11:00`.
 
 ### One configuration directory for each Claude bot
 

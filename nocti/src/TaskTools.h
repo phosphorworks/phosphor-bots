@@ -44,6 +44,8 @@ public:
         /// Optional task ID pinned to this worker session from NOCTI_TASK_ID. When set, showTask() shows only that
         /// task while active and clears the header when it ends.
         std::optional<std::int64_t> pinnedTask = {};
+        /// Called at the start of each tool call that the session may make. Only a model that answers calls a tool.
+        std::function<void()> called = {};
     };
 
     /// @p list opens at the first call, so a bot starts when the file cannot be made. @p fleet may be null.

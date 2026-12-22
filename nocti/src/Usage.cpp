@@ -108,6 +108,10 @@ Usage readUsage(const std::string& path)
     usage.fiveHour = savedWindow(state, "five_hour");
     usage.sevenDay = savedWindow(state, "seven_day");
     usage.context = savedWindow(state, "context");
+    if (const auto sessions = state.find("sessions"); sessions != state.end() && sessions->is_object())
+        for (const auto& [id, entry] : sessions->items())
+            usage.sessions[id] = {numberOf(entry, "five_hour"), numberOf(entry, "seven_day"), timeOf(entry, "since"),
+                                  timeOf(entry, "seen")};
     return usage;
 }
 
@@ -120,6 +124,14 @@ bool writeUsage(const std::string& path, const Usage& usage)
         state["seven_day"] = windowJson(*usage.sevenDay);
     if (usage.context)
         state["context"] = windowJson(*usage.context);
+    for (const auto& [id, reading] : usage.sessions) {
+        Json entry = {{"since", reading.since}, {"seen", reading.seen}};
+        if (reading.fiveHour)
+            entry["five_hour"] = *reading.fiveHour;
+        if (reading.sevenDay)
+            entry["seven_day"] = *reading.sevenDay;
+        state["sessions"][id] = std::move(entry);
+    }
     return Bots::writeFileAtomically(path, state.dump(), "usage");
 }
 
@@ -244,16 +256,49 @@ std::string windowText(const std::optional<UsageWindow>& window, std::int64_t no
 
 std::int64_t cooldownEnd(const Usage& usage, std::int64_t now, std::int64_t fallback)
 {
+    // The reset of a known window, or 0.
+    const auto resetOf = [now](const std::optional<UsageWindow>& window, std::int64_t maxAge) {
+        return known(window, now, maxAge) ? window->resetsAt : 0;
+    };
+    const std::int64_t fiveHour = resetOf(usage.fiveHour, FiveHourMaxAge);
+    const std::int64_t sevenDay = resetOf(usage.sevenDay, SevenDayMaxAge);
     std::int64_t full = 0;
-    std::int64_t next = 0;
-    for (const auto* window : {&usage.fiveHour, &usage.sevenDay}) {
-        if (!*window || (*window)->resetsAt <= now)
-            continue;
-        if ((*window)->used >= 90)
-            full = std::max(full, (*window)->resetsAt);
-        next = next ? std::min(next, (*window)->resetsAt) : (*window)->resetsAt;
-    }
-    return full ? full : next ? next : now + fallback;
+    if (fiveHour && usage.fiveHour->used >= FullWindow)
+        full = fiveHour;
+    if (sevenDay && usage.sevenDay->used >= FullWindow)
+        full = std::max(full, sevenDay);
+    return full ? full : fiveHour ? fiveHour : now + fallback;
+}
+
+std::int64_t noteSession(Usage& usage, const std::string& session, const Usage& read, std::int64_t now)
+{
+    if (!read.fiveHour && !read.sevenDay)
+        return 0;
+    SessionReading& kept = usage.sessions[session];
+    const auto take = [&](std::optional<double>& value, const std::optional<UsageWindow>& window) {
+        if (!window || value == window->used)
+            return;
+        value = window->used;
+        kept.since = now;
+    };
+    take(kept.fiveHour, read.fiveHour);
+    take(kept.sevenDay, read.sevenDay);
+    kept.seen = now;
+    const std::int64_t since = kept.since;
+    while (usage.sessions.size() > MaxUsageSessions)
+        usage.sessions.erase(
+            std::min_element(usage.sessions.begin(), usage.sessions.end(), [](const auto& a, const auto& b) {
+                return a.second.seen < b.second.seen;
+            }));
+    return since;
+}
+
+bool anyFull(const Usage& usage, std::int64_t now)
+{
+    const auto full = [now](const std::optional<UsageWindow>& window, std::int64_t maxAge) {
+        return known(window, now, maxAge) && window->used >= FullWindow;
+    };
+    return full(usage.fiveHour, FiveHourMaxAge) || full(usage.sevenDay, SevenDayMaxAge);
 }
 
 Json toJson(const Usage& usage, std::int64_t now)

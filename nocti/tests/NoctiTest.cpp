@@ -995,6 +995,14 @@ TEST(Nocti, OneSessionAtATime)
     second.tell("an answer", {{"kind", "answer"}});
     EXPECT_EQ(ticks, 0);
     EXPECT_EQ(out.str(), "");
+    // Its refused tool calls say nothing of the account of the bot.
+    int calls = 0;
+    second.onCall = [&calls] {
+        ++calls;
+    };
+    second.registerTools();
+    EXPECT_THROW(mcp.tools().at("discord_read").call({{"channel", "50"}}), ToolError);
+    EXPECT_EQ(calls, 0);
 }
 
 TEST(Nocti, AWaitingSessionTakesTheBotWhenTheFirstEnds)
@@ -1843,6 +1851,29 @@ TEST(NoctiPersona, TheVoiceIsWholeInDiscordPostsDescription)
     World plain;
     plain.bot->registerTools();
     EXPECT_EQ(plain.mcp.tools().at("discord_post").description.find("<voice>"), std::string::npos);
+}
+
+TEST(Nocti, EachToolCallOfTheSessionIsReported)
+{
+    World w;
+    w.bot->registerTools();
+    int calls = 0;
+    w.bot->onCall = [&calls] {
+        ++calls;
+    };
+    // Each tool, with no argument: the call counts, whatever its answer is.
+    int tools = 0;
+    for (const auto& [name, tool] : w.mcp.tools()) {
+        const std::atomic<bool> cancelled{true};
+        ++tools;
+        try {
+            const Json arguments = {{"wait", 0}};
+            tool.cancelableCall ? tool.cancelableCall(arguments, cancelled) : tool.call(arguments);
+        } catch (const std::exception&) {
+        }
+        EXPECT_EQ(calls, tools) << name;
+    }
+    EXPECT_GT(tools, 5);
 }
 
 TEST(Nocti, ADraftReturnsAtOnceByDefault)

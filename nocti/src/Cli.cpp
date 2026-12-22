@@ -78,7 +78,7 @@ const std::map<std::string, std::string>& modeUsages()
          "usage: nocti ask-hook [--rules FILE] [--bot ID] [--db FILE]\n"
          "The hook reads the call on the standard input.\n"},
         {"usage",
-         "usage: nocti usage record --bot ID [--agy] [--state DIR]\n"
+         "usage: nocti usage record --bot ID [--agy] [--state DIR] [--db FILE]\n"
          "       nocti usage show --bot ID [--state DIR] [--json]\n"
          "record reads the status line JSON on the standard input.\n"},
         {"cooldown", "usage: nocti cooldown --bot ID [--clear] [--seconds N] [--state DIR] [--db FILE]\n"},
@@ -991,7 +991,7 @@ int checkMode(const std::vector<std::string>& args, std::ostream& out, const Cli
                             std::format("{} {} at {}%, stop at {}%", account, name, int(window->used), stop));
             }
             if (found->cooldownUntil > now)
-                warnings.push_back(std::format("{} cools down until {}", id, clockText(found->cooldownUntil)));
+                warnings.push_back(std::format("{} cools down until {}", id, dayClockText(found->cooldownUntil, now)));
         }
     }
     if (arguments.has("--json")) {
@@ -1205,9 +1205,25 @@ int configMode(const std::vector<std::string>& args, std::ostream& out, const Cl
     return 0;
 }
 
-int usageMode(const std::vector<std::string>& args, std::istream& in, std::ostream& out, std::int64_t now)
+/// Ends the cooldown of @p bot when its account answered a session at @p since, as its usage readings show.
+void endCooldownByUsage(const Arguments& arguments, const std::string& bot, const CliEnv& env, std::int64_t since)
 {
-    const Arguments arguments(args, 1, {"--json", "--agy"}, {"--bot", "--state"});
+    try {
+        const std::string db = dbPath(arguments);
+        std::error_code error;
+        if (!std::filesystem::exists(db, error))
+            return; // no list: no cooldown, and a status line makes none
+        if (TaskList(db, env.now).endCooldown(bot, since, "a reading of the usage below the limit"))
+            tellFleet(env);
+    } catch (const std::exception&) {
+        // The status line stays silent. The file keeps the time of the answer, so the next write tries again.
+    }
+}
+
+int usageMode(const std::vector<std::string>& args, std::istream& in, std::ostream& out, const CliEnv& env,
+              std::int64_t now)
+{
+    const Arguments arguments(args, 1, {"--json", "--agy"}, {"--bot", "--state", "--db"});
     const std::string verb = arguments.words.empty() ? "" : arguments.words[0];
     const std::string bot = botOf(arguments);
     const std::string path = usagePath(stateDirOf(arguments, bot));
@@ -1216,14 +1232,35 @@ int usageMode(const std::vector<std::string>& args, std::istream& in, std::ostre
         if (!reading.is_object())
             return 0; // no status line JSON: nothing to record
         const Usage before = readUsage(path);
-        const Usage after =
-            arguments.has("--agy") ? withAgyUsage(before, reading, now) : withStatusLine(before, reading, now);
+        const auto with = [&](const Usage& usage) {
+            return arguments.has("--agy") ? withAgyUsage(usage, reading, now) : withStatusLine(usage, reading, now);
+        };
+        const Usage merged = with(before);
+        Usage after = before;
+        after.context = merged.context;
+        std::string session = fieldText(reading, "session_id");
+        if (session.size() > 64)
+            session.clear();
+        const std::int64_t since = noteSession(after, session, with({}), now);
+        // The windows are those of the session with the newest answer: an idle one repeats an older answer.
+        const bool newest = since && std::all_of(after.sessions.begin(), after.sessions.end(), [&](const auto& one) {
+                                return one.second.since <= since;
+                            });
+        if (newest) {
+            after.fiveHour = merged.fiveHour;
+            after.sevenDay = merged.sevenDay;
+        }
         // The status line runs often: write the file only for a new value, or each minute for the age.
-        if (sameReadings(before, after, 60))
+        const auto known = before.sessions.find(session);
+        const bool seen = !since || (known != before.sessions.end() && now - known->second.seen < 60);
+        if (since != now && seen && sameReadings(before, after, 60))
             return 0;
         std::error_code error;
         std::filesystem::create_directories(std::filesystem::path(path).parent_path(), error);
-        return writeUsage(path, after) ? 0 : 1;
+        const bool written = writeUsage(path, after);
+        if (newest && !anyFull(after, now))
+            endCooldownByUsage(arguments, bot, env, since);
+        return written ? 0 : 1;
     }
     if (verb == "show") {
         const Usage usage = readUsage(path);
@@ -1258,7 +1295,7 @@ int cooldownMode(const std::vector<std::string>& args, std::ostream& out, const 
     }
     const std::int64_t until = cooldownEnd(readUsage(usagePath(stateDirOf(arguments, bot))), now, fallback);
     list.setCooldown(bot, until, "a rate limit");
-    out << std::format("{}: cooldown until {}\n", bot, clockText(until));
+    out << std::format("{}: cooldown until {}\n", bot, dayClockText(until, now));
     tellFleet(env);
     return 0;
 }
@@ -1304,7 +1341,7 @@ std::optional<int> runCli(const std::vector<std::string>& args, std::istream& in
         if (args[0] == "ask-hook")
             return askHookMode(args, in, out, env);
         if (args[0] == "usage")
-            return usageMode(args, in, out, now);
+            return usageMode(args, in, out, env, now);
         return cooldownMode(args, out, env, now);
     } catch (const HelpWanted&) {
         out << modeUsages().at(args[0]);

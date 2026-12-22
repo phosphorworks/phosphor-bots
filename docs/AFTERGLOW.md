@@ -79,7 +79,10 @@ section or tab:
 - The "Needs you" tab has only what the owner must do. Its subtitle is `work goes on`. The open tasks are in the
   TASKS section, and the pull requests and the notices are in the tabs of the bottom panel.
 - The meter of a bot is the context of its last session, as the status line chain wrote it. A bot with no reading
-  has no meter. A usage window with no reading, or with an old reading, shows `unknown`.
+  has no meter. A card leaves out a usage window with no reading, or with an old reading.
+- A task in `review` waits for its checks or for a review. Its mark is `◔`, and not the green `✓` of work that is
+  done. The mark is violet in the task lines of a card and in the Board tab. Agent Fleet has no state for a review, so
+  the card of a bot with only such tasks has the state `idle`, in the color of that state, with the icon `◔`.
 - A bot finds its slot by the holder name of `run-slot`. Set `RUN_SLOT_HOLDER` to the ID of the bot in the
   environment of its sessions.
 - The lines of a bot card, in this order:
@@ -87,7 +90,7 @@ section or tab:
   - The step of the bot (`on: ...`).
   - The directory (`⎇ SET/REPO`).
   - The two usage windows with their age. A window at 80% or more is yellow, and at the usage stop it is red.
-  - The cooldown, in red.
+  - The cooldown, in red, with the day of its end when that is not today (`cooldown until Sat 11:00`).
   - One line for each note: `holds slot N` (`idle 6m` in red), `! waits for a build slot`,
     `▲ asks before a call`, `? N question`, `▲ waits for you`, `✓ report sent`, and the last verifier run
     (`3/3 goals met` or `✕ check failed`).

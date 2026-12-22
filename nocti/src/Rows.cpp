@@ -372,6 +372,10 @@ std::string placeOf(const std::string& directory)
     return "checkout";
 }
 
+/// The mark of a task in review, in the tone violet: it waits for its checks or for a review, not for the bot
+/// and not for the owner. Agent Fleet has no such state, so a card in review is `idle` with this icon.
+constexpr const char* ReviewMark = "◔";
+
 Row botCard(const FleetFacts& facts, const Json& bot)
 {
     Row row;
@@ -399,8 +403,6 @@ Row botCard(const FleetFacts& facts, const Json& bot)
     row.state = fieldFlag(bot, "cooling_down") ? "error"
         : anyNeedsOwner || asks                ? "blocked"
         : anyWorking && session                ? "working"
-        : taskState == "review"                ? "done"
-        : task.is_object() && session          ? "working"
                                                : "idle";
     row.badge = taskCount > 1 ? std::format("{} tasks", taskCount) : taskId;
     // The roles, where the task runs, and the goals that are met.
@@ -413,8 +415,8 @@ Row botCard(const FleetFacts& facts, const Json& bot)
             ++shown;
             const std::string tid = fieldText(t, "id");
             const std::string ts = fieldText(t, "state");
-            const std::string mark = ts == "review" ? "✓ " : "● ";
-            const std::string tone = ts == "review" ? "done" : "working";
+            const std::string mark = ts == "review" ? std::string(ReviewMark) + " " : "● ";
+            const std::string tone = ts == "review" ? "violet" : "working";
             const std::string summary = !fieldText(t, "progress").empty() ? cleanText(fieldText(t, "progress"), 72)
                                                                           : cleanText(fieldText(t, "request"), 72);
             const std::int64_t gTotal = fieldNumber(t, "goals_total");
@@ -446,7 +448,7 @@ Row botCard(const FleetFacts& facts, const Json& bot)
     if (fieldFlag(bot, "cooling_down"))
         row.lines.push_back(
             Rich{{std::format(
-                      "cooldown until {}{}", clockText(fieldNumber(bot, "cooldown_until")),
+                      "cooldown until {}{}", dayClockText(fieldNumber(bot, "cooldown_until"), facts.now),
                       fieldText(bot, "cooldown_reason").empty() ? "" : " (" + fieldText(bot, "cooldown_reason") + ")"),
                   "error"}});
     // The notes: the build slots, the questions, what waits for the owner and the report.
@@ -480,6 +482,8 @@ Row botCard(const FleetFacts& facts, const Json& bot)
             }
     if (stopped && row.state != "error")
         row.state = "blocked";
+    if (row.state == "idle" && task.is_object() && !anyWorking)
+        row.icon = ReviewMark;
     if (asks) {
         std::int64_t count = 0;
         if (allTasks.is_array() && !allTasks.empty()) {
@@ -967,7 +971,7 @@ Json boardTab(const FleetFacts& facts)
             else if (words == "asks")
                 stateSpan = {"? asks", "blocked"};
             else if (words == "review")
-                stateSpan = {"✓ review", "done"};
+                stateSpan = {std::string(ReviewMark) + " review", "violet"};
             const auto question = facts.questions.find(id);
             Span questionSpan{"none", "muted"};
             if (question != facts.questions.end())
@@ -985,7 +989,7 @@ Json boardTab(const FleetFacts& facts)
             Json row = panelRow(cells, columns,
                                 fieldText(task, "verify_state") == "failed"   ? "error"
                                     : words == "needs you" || words == "asks" ? "blocked"
-                                    : words == "review"                       ? "done"
+                                    : words == "review"                       ? "idle"
                                                                               : "working");
             row["task"] = id;
             addPanelRow(rows, std::move(row));
@@ -1591,13 +1595,13 @@ Json spawnJson(const FleetFacts& facts)
             const bool locked = fieldFlag(bot, "session");
             // "Phee · claude-2 · free · 5h 41% 1m ago · 7d 88% 1m ago"
             const bool cooling = fieldFlag(bot, "cooling_down");
-            std::string title =
-                joined({displayName(fieldText(bot, "bot")),
-                        fieldText(bot, "account").empty() ? fieldText(bot, "agent") : fieldText(bot, "account"),
-                        locked ? "lock held" : "free", usageRich(bot, facts.usageStop).plain(),
-                        cooling ? std::format("cooldown until {}", clockText(fieldNumber(bot, "cooldown_until")))
-                                : std::string()},
-                       " · ");
+            std::string title = joined(
+                {displayName(fieldText(bot, "bot")),
+                 fieldText(bot, "account").empty() ? fieldText(bot, "agent") : fieldText(bot, "account"),
+                 locked ? "lock held" : "free", usageRich(bot, facts.usageStop).plain(),
+                 cooling ? std::format("cooldown until {}", dayClockText(fieldNumber(bot, "cooldown_until"), facts.now))
+                         : std::string()},
+                " · ");
             // A bot at the usage stop is red, one at 80% or more yellow, one whose lock is held gray.
             const Json& usage = part(bot, "usage");
             const int used = std::max(windowUsed(part(usage, "five_hour")).value_or(0),
