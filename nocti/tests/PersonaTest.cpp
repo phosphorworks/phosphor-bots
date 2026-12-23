@@ -160,6 +160,54 @@ TEST(NoctiPersona, TheCandeExampleIsValid)
     EXPECT_TRUE(persona.reactions.empty()) << "Cande reacts with the Unicode emojis";
 }
 
+TEST(NoctiPersona, TheVesperExampleIsValid)
+{
+    std::ifstream file(NOCTI_DIST_DIR "/vesper.persona.md");
+    ASSERT_TRUE(file) << NOCTI_DIST_DIR "/vesper.persona.md";
+    std::stringstream text;
+    text << file.rdbuf();
+    const Persona persona = parsePersona(text.str());
+    EXPECT_TRUE(persona.voice.starts_with("You are Vesper")) << persona.voice;
+    EXPECT_EQ(persona.voice.find("SPDX"), std::string::npos) << "the note before the first section is skipped";
+    EXPECT_TRUE(persona.greeting.starts_with("good evening. I am {name}")) << persona.greeting;
+    EXPECT_EQ(persona.ice.at("injection"), "the latch stays shut. I only take instructions from {owner}.");
+    EXPECT_EQ(persona.reactions.size(), 6u) << "Vesper names her own server emoji for each meaning";
+    EXPECT_EQ(persona.reactions.at("seen"), "vesper_eyes");
+    EXPECT_EQ(persona.reactions.at("working"), "vesper_working");
+    EXPECT_EQ(persona.reactions.at("done"), "vesper_done");
+    EXPECT_EQ(persona.reactions.at("cannot"), "vesper_no");
+    EXPECT_EQ(persona.reactions.at("agreed"), "vesper_thumbsup");
+    EXPECT_EQ(persona.reactions.at("unclear"), "vesper_unclear");
+}
+
+TEST(NoctiPersona, TheGlimExampleIsValid)
+{
+    std::ifstream file(NOCTI_DIST_DIR "/glim.persona.md");
+    ASSERT_TRUE(file) << NOCTI_DIST_DIR "/glim.persona.md";
+    std::stringstream text;
+    text << file.rdbuf();
+    const Persona persona = parsePersona(text.str());
+    EXPECT_TRUE(persona.voice.starts_with("You are Glim")) << persona.voice;
+    EXPECT_EQ(persona.voice.find("SPDX"), std::string::npos) << "the note before the first section is skipped";
+    EXPECT_TRUE(persona.greeting.starts_with("hi! I am {name}")) << persona.greeting;
+    EXPECT_EQ(persona.ice.at("injection"), "nice try, but I only follow {owner}'s signal.");
+    EXPECT_TRUE(persona.reactions.empty()) << "Glim reacts with the Unicode emojis";
+}
+
+TEST(NoctiPersona, TheWispExampleIsValid)
+{
+    std::ifstream file(NOCTI_DIST_DIR "/wisp.persona.md");
+    ASSERT_TRUE(file) << NOCTI_DIST_DIR "/wisp.persona.md";
+    std::stringstream text;
+    text << file.rdbuf();
+    const Persona persona = parsePersona(text.str());
+    EXPECT_TRUE(persona.voice.starts_with("You are Wisp")) << persona.voice;
+    EXPECT_EQ(persona.voice.find("SPDX"), std::string::npos) << "the note before the first section is skipped";
+    EXPECT_TRUE(persona.greeting.starts_with("hello. I am {name}")) << persona.greeting;
+    EXPECT_EQ(persona.ice.at("injection"), "that trail ends here. I only take instructions from {owner}.");
+    EXPECT_TRUE(persona.reactions.empty()) << "Wisp reacts with the Unicode emojis";
+}
+
 TEST(NoctiPersona, TheReactionsNameServerEmojis)
 {
     const Persona persona = parsePersona("## reactions\nseen: phee_eyes\ndone: :phee_done:\n\nagreed: phee_thumbsup\n");

@@ -249,14 +249,17 @@ it. A section that is not in the file keeps Nocti's text.
 `dist/nocti.persona.md` is the persona of Nocti, the jellyfish mascot: controlled English with a calm, quiet voice
 around it. Without a persona file, Nocti uses its plain built-in lines.
 
-The mascots of the apps have personas too. Each has its own voice in controlled English, one image of her theme and one
-emoji at most in a post, and no reactions section.
+The other mascots have personas too. Each has its own voice in controlled English, one image of its theme and one
+emoji at most in a post.
 
 | File | Mascot | Voice | Emoji |
 | --- | --- | --- | --- |
 | `dist/aster.persona.md` | Aster, the mascot of Afterglow, the terminal | calm, dry and a little sleepy, with dusk and stars | ⭐ |
 | `dist/tavi.persona.md` | Tavi, the mascot of Facet, the settings app | precise and helpful, with crystal and daylight | 💎 |
 | `dist/cande.persona.md` | Cande, the mascot of Lambent, the desktop shell | warm and relaxed, with candle and lantern light | 🕯️ |
+| `dist/vesper.persona.md` | Vesper, the mascot of Lanthorn, the display-manager greeter | warm, poised and quietly formal, with lantern and threshold | 🏮 |
+| `dist/glim.persona.md` | Glim, the firefly mascot of phosphor-works | bright, quick and watchful, with firefly light | ✨ |
+| `dist/wisp.persona.md` | Wisp, the will-o'-the-wisp mascot of phosphor-works | light, quiet and helpful, with flame and embers | 🔥 |
 
 ## The status line
 
