@@ -17,7 +17,8 @@ namespace {
 constexpr Snowflake Me = 999;
 constexpr Snowflake Forum = 10;
 constexpr Snowflake Post = 5000;
-constexpr Snowflake Owner = 100;
+/// As long as a real id. A short one can be a part of a time in seconds.
+constexpr Snowflake Owner = 100000000000000100;
 constexpr Snowflake Stranger = 200;
 constexpr Snowflake StaffMember = 300;
 constexpr Snowflake StaffRole = 77;
@@ -192,7 +193,7 @@ TEST(Glim, TheAuthorFilesThePostInItsTagsRepository)
 {
     World w;
     w.say(Owner, "My zones jump between screens <@123>");
-    w.say(Stranger, "Same with <@100> here");
+    w.say(Stranger, std::format("Same with <@{}> here", Owner));
     w.say(Owner, "<@999>");
     ASSERT_EQ(w.issues.size(), 1u);
     EXPECT_EQ(w.issues[0].first, "PlasmaZones");
@@ -202,7 +203,7 @@ TEST(Glim, TheAuthorFilesThePostInItsTagsRepository)
     EXPECT_NE(body.find("#### Reporter"), std::string::npos);
     EXPECT_NE(body.find("Same with Reporter here"), std::string::npos);
     EXPECT_EQ(body.find("<@999>"), std::string::npos) << "the bare mention is no message";
-    EXPECT_EQ(body.find("100"), std::string::npos) << "no Discord id leaves";
+    EXPECT_EQ(body.find(std::to_string(Owner)), std::string::npos) << "no Discord id leaves";
     EXPECT_NE(w.lastReply().find("Filed as PlasmaZones#145"), std::string::npos);
     EXPECT_EQ(w.bot->state().posts.at(Post).number, 145);
 }
