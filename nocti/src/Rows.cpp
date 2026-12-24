@@ -947,7 +947,7 @@ Json slotsTab(const FleetFacts& facts)
     }
     return tabJson("Slots", slots.is_array() ? std::format("{}/{}", held, slots.size()) : std::string("?"),
                    slots.is_array() && held == std::int64_t(slots.size()) && held > 0 ? "error" : "", columns,
-                   "tools/run-slot · 20G cap each · a held slot names its holder", std::move(rows));
+                   "tools/run-slot · 15G cap each · a held slot names its holder", std::move(rows));
 }
 
 Json boardTab(const FleetFacts& facts)
