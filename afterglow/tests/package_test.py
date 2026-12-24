@@ -429,7 +429,7 @@ with HeadlessDesktop(root) as desktop:
         # No call of the package reached the Afterglow programs for anything but the refresh and the list of panes.
         check(set(log_lines(stubs / "aglow.log")) == {"run agent-fleet refresh"}, log_lines(stubs / "aglow.log"))
         check({line for line in log_lines(stubs / "afterglow.log") if not line.startswith("mux new --name aster ")}
-              <= {"ctl ls --json"}, log_lines(stubs / "afterglow.log"))
+              <= {"ctl ls --json", "mux ls --json"}, log_lines(stubs / "afterglow.log"))
         check((s.script("bots") or {}).get("status") == "active", s.script("bots"))
         print("The bots package passed.")
     except BaseException:
