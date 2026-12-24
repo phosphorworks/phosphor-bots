@@ -258,6 +258,7 @@ emoji at most in a post.
 | `dist/tavi.persona.md` | Tavi, the mascot of Facet, the settings app | precise and helpful, with crystal and daylight | 💎 |
 | `dist/cande.persona.md` | Cande, the mascot of Lambent, the desktop shell | warm and relaxed, with candle and lantern light | 🕯️ |
 | `dist/vesper.persona.md` | Vesper, the mascot of Lanthorn, the display-manager greeter | warm, poised and quietly formal, with lantern and threshold | 🏮 |
+| `dist/rhea.persona.md` | Rhea, the mascot of Stria, the systems programming language | crisp, methodical and brisk, with lanes and alignment | 〰️ |
 | `dist/glim.persona.md` | Glim, the firefly mascot of phosphor-works | bright, quick and watchful, with firefly light | ✨ |
 | `dist/wisp.persona.md` | Wisp, the will-o'-the-wisp mascot of phosphor-works | light, quiet and helpful, with flame and embers | 🔥 |
 
