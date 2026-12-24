@@ -15,7 +15,7 @@ jails.
 | [Nocti](docs/NOCTI.md) (`nocti/`) | A Claude Code or Antigravity session on Discord as a bot of its own, on the owner's machine. It reads and waits through MCP tools and MCP Tasks. It posts only through drafts that the owner approves. It wakes a Claude Code session as a channel or an Antigravity session through `discord_next`. One program runs more bots, each with its own name and persona. The bots share one task list, and `nocti tasks` and `nocti status` show it from a shell. A bot also asks the owner a question there. A task can opt in to a verifier, which checks its goals on another AI account. `nocti fleet` and the `bots` package (`afterglow/bots/`) show the bots in [Agent Fleet of Afterglow](docs/AFTERGLOW.md). A router bot (`--daemon`) reads the owner's messages and needs no AI session. A local model in Ollama helps it give each new request to a bot. |
 
 `common/` is the library that the bots share. It gives HTTP through libcurl, the REST API and gateway of Discord, the
-REST API of GitHub with ETags and as a GitHub App, an HTTP server for one proxy, and an MCP server on stdio. It is C++20
+REST API of GitHub with ETags and as a GitHub App, an HTTP server for one proxy, and an MCP server on stdio. It is C++23
 and uses no Qt.
 
 ## Install
@@ -33,7 +33,7 @@ Then do the steps in [Wisp](docs/WISP.md#install) and [Glim](docs/GLIM.md#instal
 
 Install these packages:
 
-- A C++20 compiler
+- A C++23 compiler
 - CMake 3.25
 - Ninja
 - libcurl 7.86 or later, with WebSocket support

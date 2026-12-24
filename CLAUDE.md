@@ -20,7 +20,7 @@ fit each prompt.
 
 ## Overview
 
-The bots of phosphor-works, in C++20 with no Qt. Wisp is the project's Discord bot, and Glim files help
+The bots of phosphor-works, in C++23 with no Qt. Wisp is the project's Discord bot, and Glim files help
 forum posts as GitHub issues. Both run as FreeBSD packages in jails, and both build and test on Linux too. Nocti
 puts a Claude Code or Antigravity session on Discord as a bot. It runs on the owner's machine as an MCP server on
 stdio, and one program runs more bots (`--bot ID`), each with its own persona. The `bots` package, in Luau, shows
@@ -54,7 +54,7 @@ cmake --workflow --preset dev            # configure into build/, build, test
 ctest --test-dir build -R <name>         # one test
 ```
 
-- Needs a C++20 compiler, CMake 3.25, Ninja, libcurl 7.86 or later with WebSocket support, OpenSSL 3, SQLite 3.24 or
+- Needs a C++23 compiler, CMake 3.25, Ninja, libcurl 7.86 or later with WebSocket support, OpenSSL 3, SQLite 3.24 or
   later and GoogleTest.
 - nlohmann/json comes from the system. If the system has none, `cmake/BotsDependencies.cmake` downloads the archive
   it pins (version, URL and SHA-256, changed together).
