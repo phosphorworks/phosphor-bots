@@ -648,7 +648,7 @@ TEST(Rows, ThePanelHasTheFourTabsTheRequestLinesTheSlotsAndTheSettings)
     const Json& slots = tabs["slots"];
     EXPECT_EQ(slots["label"], "Slots 2/2");
     EXPECT_EQ(slots["count_tone"], "error");
-    EXPECT_EQ(slots["hint"], "tools/run-slot · 20G cap each · a held slot names its holder");
+    EXPECT_EQ(slots["hint"], "tools/run-slot · 15G cap each · a held slot names its holder");
     ASSERT_EQ(slots["columns"].size(), 5U);
     EXPECT_EQ(slots["columns"][1], (Json{{"title", "HELD BY"}, {"width", 10}}));
     EXPECT_TRUE(slots["header"].get<std::string>().starts_with("SLOT  HELD BY"));

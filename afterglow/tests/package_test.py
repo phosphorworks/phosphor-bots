@@ -191,7 +191,7 @@ with HeadlessDesktop(root) as desktop:
         # The panel reads the state through `nocti fleet panel`, and shows 8 rows at the bottom of the window.
         text = s.run("bots", "panel", "print", "slots").stdout
         check("Slots 1/2" in text and "Nocti" in text and "ctest -j12" in text and "waits" in text, text)
-        check("tools/run-slot · 20G cap each" in text and "SLOT  HELD BY" in text, text)
+        check("tools/run-slot · 15G cap each" in text and "SLOT  HELD BY" in text, text)
         text = s.run("bots", "panel", "print", "board").stdout
         check("Board 1" in text and "TASK" in text and "QUESTION" in text, text)
         check("T-1" in text and "? asks" in text and "check the OBS rebuild of 3.6.2" in text, text)

@@ -229,7 +229,7 @@ of a window changes, the panel and the request blocks of that window change colo
 
 | Tab | Columns | Hint |
 | --- | --- | --- |
-| Slots | SLOT, HELD BY, COMMAND, DIRECTORY, TIME. A slot that idles 6 minutes or more is red and has **Free slot**. A run that waits is gray | `tools/run-slot · 20G cap each · a held slot names its holder` |
+| Slots | SLOT, HELD BY, COMMAND, DIRECTORY, TIME. A slot that idles 6 minutes or more is red and has **Free slot**. A run that waits is gray | `tools/run-slot · 15G cap each · a held slot names its holder` |
 | Board | TASK, BOT, STATE, REQUEST, QUESTION, REPORT, for each task that a bot has. REPORT also has the last verifier run | `each active task: its request, question and report` |
 | PR waits | PR, BOT, TASK, CHECKS, STATE, TIME, with **Show PR**. The bot and the task come from the task list | `tools/pr-wait state files · a file with no lock is ignored` |
 | Notices | TIME, KIND, NOTICE. The kind is a word with a color (`idle slot`, `slot`, `routing`, `failed check`, `cooldown`). A notice older than 30 minutes is gray | `a new item never takes the focus` |
