@@ -180,6 +180,26 @@ TEST(NoctiPersona, TheVesperExampleIsValid)
     EXPECT_EQ(persona.reactions.at("unclear"), "vesper_unclear");
 }
 
+TEST(NoctiPersona, TheRheaExampleIsValid)
+{
+    std::ifstream file(NOCTI_DIST_DIR "/rhea.persona.md");
+    ASSERT_TRUE(file) << NOCTI_DIST_DIR "/rhea.persona.md";
+    std::stringstream text;
+    text << file.rdbuf();
+    const Persona persona = parsePersona(text.str());
+    EXPECT_TRUE(persona.voice.starts_with("You are Rhea")) << persona.voice;
+    EXPECT_EQ(persona.voice.find("SPDX"), std::string::npos) << "the note before the first section is skipped";
+    EXPECT_TRUE(persona.greeting.starts_with("hello. I am {name}")) << persona.greeting;
+    EXPECT_EQ(persona.ice.at("injection"), "that contract does not pass. I only take instructions from {owner}.");
+    EXPECT_EQ(persona.reactions.size(), 6u) << "Rhea names her own server emoji for each meaning";
+    EXPECT_EQ(persona.reactions.at("seen"), "rhea_eyes");
+    EXPECT_EQ(persona.reactions.at("working"), "rhea_working");
+    EXPECT_EQ(persona.reactions.at("done"), "rhea_done");
+    EXPECT_EQ(persona.reactions.at("cannot"), "rhea_no");
+    EXPECT_EQ(persona.reactions.at("agreed"), "rhea_thumbsup");
+    EXPECT_EQ(persona.reactions.at("unclear"), "rhea_unclear");
+}
+
 TEST(NoctiPersona, TheGlimExampleIsValid)
 {
     std::ifstream file(NOCTI_DIST_DIR "/glim.persona.md");
