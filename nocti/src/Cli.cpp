@@ -19,6 +19,7 @@
 #include "Version.h"
 
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <cstdlib>
 #include <ctime>
@@ -29,6 +30,8 @@
 #include <map>
 #include <set>
 #include <stdexcept>
+#include <string_view>
+#include <utility>
 
 #include <sys/stat.h>
 
@@ -59,6 +62,8 @@ const std::map<std::string, std::string>& modeUsages()
          "       nocti tasks show T-N [--width N] [--color]\n"
          "       nocti tasks add [--dir DIR] [--umbrella NAME] [--bot BOT] [--big|--small] [--verify] REQUEST...\n"
          "       nocti tasks worker T-N [--pane ID] [--session NAME] [--state STATE] [--reason TEXT]\n"
+         "       nocti tasks worker T-N --release [--bot ID] [--state pending|failed] [--reason TEXT]\n"
+         "       nocti tasks worker --pane ID --state exited [--reason TEXT]\n"
          "       nocti tasks route T-N big|small\n"
          "       nocti tasks give T-N BOT\n"
          "       nocti tasks cancel T-N\n"
@@ -72,7 +77,8 @@ const std::map<std::string, std::string>& modeUsages()
         {"status", "usage: nocti status [--json] [--root DIR] [--db FILE]\n"},
         {"fleet",
          "usage: nocti fleet lead|bots|open-tasks|topbar|needs [--root DIR] [--db FILE]\n"
-         "       nocti fleet panel|spawn|dispatch-ready [--root DIR] [--db FILE]\n"
+         "       nocti fleet panel|spawn [--root DIR] [--db FILE]\n"
+         "       nocti fleet dispatch-ready [--live-panes LIST] [--live-sessions LIST] [--root DIR] [--db FILE]\n"
          "       nocti fleet tasks [--all|--active|--today|--id T-N] [--root DIR] [--db FILE]\n"
          "Each form prints JSON for Agent Fleet of Afterglow.\n"},
         {"check", "usage: nocti check DIR claude|agy [--root ROOT] [--bot ID [--db FILE]] [--json] [--color]\n"},
@@ -578,11 +584,11 @@ StatusSources sourcesOf(const Arguments& arguments, TaskList& list, const CliEnv
 int tasksMode(const std::vector<std::string>& args, std::ostream& out, const CliEnv& env, std::int64_t now)
 {
     // The options of `add`, `answer` and `goal` stand before the text: after its first word, all is text.
-    const Arguments arguments(args, 1,
-                              {"--json", "--all", "--active", "--today", "--big", "--small", "--verify", "--color"},
-                              {"--db", "--dir", "--umbrella", "--bot", "--question", "--root", "--width", "--pane",
-                               "--session", "--state", "--reason"},
-                              {{"add", 2}, {"answer", 3}, {"goal", 3}});
+    const Arguments arguments(
+        args, 1, {"--json", "--all", "--active", "--today", "--big", "--small", "--verify", "--color", "--release"},
+        {"--db", "--dir", "--umbrella", "--bot", "--question", "--root", "--width", "--pane", "--session", "--state",
+         "--reason"},
+        {{"add", 2}, {"answer", 3}, {"goal", 3}});
     const bool json = arguments.has("--json");
     const std::string verb = arguments.words.empty() ? "list" : arguments.words[0];
     static const std::set<std::string> verbs = {"list",   "show",   "add", "worker", "route", "give",
@@ -594,9 +600,10 @@ int tasksMode(const std::vector<std::string>& args, std::ostream& out, const Cli
         throw UsageError("--question is an option of answer");
     if (arguments.has("--umbrella") && verb != "add")
         throw UsageError("--umbrella is an option of add");
-    if ((arguments.has("--pane") || arguments.has("--session") || arguments.has("--state") || arguments.has("--reason"))
+    if ((arguments.has("--pane") || arguments.has("--session") || arguments.has("--state") || arguments.has("--reason")
+         || arguments.has("--release"))
         && verb != "worker")
-        throw UsageError("--pane, --session, --state and --reason are options of worker");
+        throw UsageError("--pane, --session, --state, --reason and --release are options of worker");
     if ((arguments.has("--width") || arguments.has("--color")) && verb != "show")
         throw UsageError("--width and --color are options of show");
     if ((arguments.has("--width") || arguments.has("--color")) && json)
@@ -692,12 +699,6 @@ int tasksMode(const std::vector<std::string>& args, std::ostream& out, const Cli
         task.source = "cli";
         show(list.add(task));
     } else if (verb == "worker") {
-        if (arguments.words.size() != 2)
-            throw UsageError("worker needs a task id");
-        if (!arguments.has("--pane") && !arguments.has("--session") && !arguments.has("--state")
-            && !arguments.has("--reason"))
-            throw UsageError("worker needs at least one of --pane, --session, --state or --reason");
-        const std::int64_t id = taskId(arguments, 1);
         std::int64_t pane = 0;
         if (arguments.has("--pane")) {
             const std::string text = arguments.value("--pane");
@@ -705,8 +706,51 @@ int tasksMode(const std::vector<std::string>& args, std::ostream& out, const Cli
             if (ec != std::errc() || end != text.data() + text.size() || pane < 0)
                 throw UsageError("--pane is a non-negative pane id");
         }
-        show(list.recordWorker(id, pane, arguments.value("--session"), arguments.value("--state"),
-                               arguments.value("--reason")));
+        if (arguments.words.size() == 1) {
+            if (!arguments.has("--pane") || pane <= 0 || arguments.value("--state") != "exited"
+                || arguments.has("--release") || arguments.has("--session") || arguments.has("--bot"))
+                throw UsageError("worker without a task id needs --pane ID (> 0) and --state exited");
+            const auto exited = list.markWorkerPaneExited(pane, arguments.value("--reason"));
+            if (json) {
+                Json rows = Json::array();
+                for (const auto& task : exited)
+                    rows.push_back(toJson(task));
+                out << rows.dump(2) << "\n";
+            } else if (exited.empty()) {
+                out << std::format("no worker on pane {}\n", pane);
+            } else {
+                for (const auto& task : exited)
+                    out << taskLine(task) << "\n";
+            }
+            if (exited.empty())
+                return 0;
+        } else if (arguments.words.size() == 2) {
+            const std::int64_t id = taskId(arguments, 1);
+            if (arguments.has("--release")) {
+                if (arguments.has("--pane") || arguments.has("--session"))
+                    throw UsageError("--release takes no --pane or --session");
+                const std::string expectedBot = arguments.has("--bot") ? botOf(arguments) : std::string();
+                const std::string nextState =
+                    arguments.has("--state") ? arguments.value("--state") : std::string("pending");
+                if (nextState != "pending" && nextState != "failed")
+                    throw UsageError("--release --state is pending or failed");
+                const bool released = list.releaseSpawnLease(id, nextState, arguments.value("--reason"), expectedBot);
+                if (const auto task = list.get(id))
+                    show(*task);
+                if (!released)
+                    return 0;
+            } else {
+                if (arguments.has("--bot"))
+                    throw UsageError("--bot on worker requires --release");
+                if (!arguments.has("--pane") && !arguments.has("--session") && !arguments.has("--state")
+                    && !arguments.has("--reason"))
+                    throw UsageError("worker needs at least one of --pane, --session, --state or --reason");
+                show(list.recordWorker(id, pane, arguments.value("--session"), arguments.value("--state"),
+                                       arguments.value("--reason")));
+            }
+        } else {
+            throw UsageError("worker takes a task id, or --pane ID --state exited");
+        }
     } else if (verb == "route") {
         if (arguments.words.size() != 3)
             throw UsageError("route needs a task, then big or small");
@@ -836,6 +880,8 @@ StatusSources sourcesOf(const Arguments& arguments, TaskList& list, const CliEnv
 {
     StatusSources sources;
     sources.run = env.run;
+    if (env.locked)
+        sources.locked = env.locked;
     sources.now = now;
     sources.dayStart = startOfDay(now);
     sources.root = arguments.value("--root");
@@ -873,9 +919,92 @@ std::string ownPath()
     return error || path.empty() ? std::string("nocti") : path.string();
 }
 
+std::string_view trimAscii(std::string_view token)
+{
+    while (!token.empty() && std::isspace(static_cast<unsigned char>(token.front())))
+        token.remove_prefix(1);
+    while (!token.empty() && std::isspace(static_cast<unsigned char>(token.back())))
+        token.remove_suffix(1);
+    return token;
+}
+
+std::set<std::int64_t> parseLivePanes(std::string_view csv)
+{
+    std::set<std::int64_t> panes;
+    while (!csv.empty()) {
+        const auto comma = csv.find(',');
+        const std::string_view token = trimAscii(csv.substr(0, comma));
+        if (!token.empty()) {
+            std::int64_t id = 0;
+            const auto [end, ec] = std::from_chars(token.data(), token.data() + token.size(), id);
+            if (ec != std::errc() || end != token.data() + token.size() || id <= 0)
+                throw UsageError("--live-panes takes comma-separated positive pane ids");
+            panes.insert(id);
+        }
+        if (comma == std::string_view::npos)
+            break;
+        csv.remove_prefix(comma + 1);
+    }
+    return panes;
+}
+
+std::set<std::string> parseLiveSessions(std::string_view csv)
+{
+    std::set<std::string> sessions;
+    while (!csv.empty()) {
+        const auto comma = csv.find(',');
+        const std::string_view token = trimAscii(csv.substr(0, comma));
+        if (!token.empty())
+            sessions.emplace(token);
+        if (comma == std::string_view::npos)
+            break;
+        csv.remove_prefix(comma + 1);
+    }
+    return sessions;
+}
+
+std::optional<std::int64_t> positivePaneId(const Json& entry)
+{
+    if (!entry.is_object())
+        return std::nullopt;
+    for (const char* key : {"id", "pane_id"}) {
+        const auto it = entry.find(key);
+        if (it == entry.end())
+            continue;
+        if (it->is_number_integer()) {
+            const auto value = it->get<std::int64_t>();
+            if (value > 0)
+                return value;
+        }
+    }
+    return std::nullopt;
+}
+
+void readLivePanesFromRunner(const CommandRunner& run, LiveInventory& live)
+{
+    if (!run)
+        return;
+    const auto output = run({"afterglow", "ctl", "ls", "--json"});
+    if (!output)
+        return;
+    const Json parsed = Json::parse(*output, nullptr, false);
+    if (!parsed.is_array())
+        return;
+    std::set<std::int64_t> panes;
+    for (const auto& entry : parsed) {
+        const auto id = positivePaneId(entry);
+        if (!id)
+            return;
+        panes.insert(*id);
+    }
+    live.panesKnown = true;
+    live.panes = std::move(panes);
+}
+
 int fleetMode(const std::vector<std::string>& args, std::ostream& out, const CliEnv& env, std::int64_t now)
 {
-    const Arguments arguments(args, 1, {"--all", "--active", "--today"}, {"--db", "--root", "--id"});
+    const Arguments arguments(args, 1, {"--all", "--active", "--today"},
+                              {"--db", "--root", "--id", "--live-panes", "--live-sessions"});
     static const std::set<std::string> verbs = {"lead",  "bots",  "open-tasks", "topbar",        "needs",
                                                 "panel", "tasks", "spawn",      "dispatch-ready"};
     if (arguments.words.size() != 1 || !verbs.contains(arguments.words[0]))
@@ -886,6 +1015,8 @@ int fleetMode(const std::vector<std::string>& args, std::ostream& out, const Cli
         arguments.has("--all") || arguments.has("--active") || arguments.has("--today") || arguments.has("--id");
     if (filter && verb != "tasks")
         throw UsageError("--all, --active, --today and --id are for fleet tasks");
+    if ((arguments.has("--live-panes") || arguments.has("--live-sessions")) && verb != "dispatch-ready")
+        throw UsageError("--live-panes and --live-sessions are for fleet dispatch-ready");
     TaskList list(dbPath(arguments), env.now);
     if (verb == "tasks") {
         std::vector<Task> tasks;
@@ -920,7 +1051,8 @@ int fleetMode(const std::vector<std::string>& args, std::ostream& out, const Cli
     sources.slots =
         verb == "bots" || verb == "topbar" || verb == "panel" || verb == "needs" || verb == "dispatch-ready";
     sources.prWaits = verb == "needs" || verb == "panel";
-    sources.sessions = verb == "topbar" || verb == "panel";
+    sources.sessions =
+        verb == "topbar" || verb == "panel" || (verb == "dispatch-ready" && !arguments.has("--live-sessions"));
     FleetFacts facts = gatherFleet(list, sources);
     facts.program = env.program.empty() ? ownPath() : env.program;
     if (verb == "lead")
@@ -935,9 +1067,20 @@ int fleetMode(const std::vector<std::string>& args, std::ostream& out, const Cli
         out << rowsText(needsRows(facts), needsHead());
     else if (verb == "panel")
         out << jsonLine(panelJson(facts));
-    else if (verb == "dispatch-ready")
-        out << jsonLine(dispatchReadyJson(list, facts, sources.root));
-    else
+    else if (verb == "dispatch-ready") {
+        LiveInventory live;
+        if (arguments.has("--live-panes")) {
+            live.panesKnown = true;
+            live.panes = parseLivePanes(arguments.value("--live-panes"));
+        } else {
+            readLivePanesFromRunner(sources.run, live);
+        }
+        if (arguments.has("--live-sessions")) {
+            live.sessionsKnown = true;
+            live.sessions = parseLiveSessions(arguments.value("--live-sessions"));
+        }
+        out << jsonLine(dispatchReadyJson(list, facts, sources.root, &live));
+    } else
         out << jsonLine(spawnJson(facts));
     return 0;
 }
@@ -1365,8 +1508,8 @@ std::optional<int> runCli(const std::vector<std::string>& args, std::istream& in
     CliEnv env = given;
     if (!env.run) {
         // The rows of `fleet` are for Agent Fleet, which stops a command after 5 seconds. Most `fleet` modes start
-        // at most two tools (`panel` starts up to three: `run-slot`, `pr-wait`, and `afterglow mux ls`), so each
-        // tool gets 2 seconds.
+        // at most two tools (`panel` and `dispatch-ready` start up to three: `run-slot`, `pr-wait` or `afterglow ctl
+        // ls`, and `afterglow mux ls`), so each tool gets 2 seconds.
         const int seconds = isMode && args[0] == "fleet" ? 2 : 5;
         env.run = [seconds](const std::vector<std::string>& argv) {
             return runCommand(argv, seconds);

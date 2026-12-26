@@ -6,6 +6,7 @@
 #include "Fleet.h"
 #include "Tasks.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <optional>

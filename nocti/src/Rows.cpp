@@ -106,6 +106,12 @@ const std::set<std::string>& rowStates()
     return states;
 }
 
+const std::set<std::string>& livenessStates()
+{
+    static const std::set<std::string> states = {"works", "waits", "quiet", "gone"};
+    return states;
+}
+
 const std::set<std::string>& tones()
 {
     static const std::set<std::string> known = {"muted", "strong", "accent", "working", "blocked",
@@ -221,6 +227,12 @@ Json rowJson(const Row& row)
         out["footer"] = footer;
     if (row.mergeRequest)
         out["merge"] = "request";
+    if (livenessStates().contains(row.liveness)) {
+        out["liveness"] = row.liveness;
+        out["ended"] = row.ended;
+    } else if (row.ended) {
+        out["ended"] = true;
+    }
     return out;
 }
 
@@ -338,13 +350,20 @@ Row routerCard(const FleetFacts& facts, const Json& bot)
     Row row;
     const std::string id = fieldText(bot, "bot");
     const bool session = fieldFlag(bot, "session");
+    const std::string liveness = fieldText(bot, "liveness");
+    const bool ended = fieldFlag(bot, "ended") || liveness == "gone";
+    const bool liveSession = session && !ended;
     row.title = Rich{{displayName(id), {}}, {" router · local model", "muted"}};
-    row.state = session ? "working" : "idle";
+    row.state = liveSession ? "working" : "idle";
     row.icon = "◆";
+    if (livenessStates().contains(liveness)) {
+        row.liveness = liveness;
+        row.ended = ended;
+    }
     const auto found = facts.routers.find(id);
     const Json state = found == facts.routers.end() ? Json(nullptr) : found->second;
     if (!state.is_object()) {
-        row.lines.push_back(Rich{{session ? "no state yet" : "no session", session ? "" : "error"}});
+        row.lines.push_back(Rich{{liveSession ? "no state yet" : "no session", liveSession ? "" : "error"}});
         return row;
     }
     const Json& seconds = part(state, "model_seconds");
@@ -355,7 +374,7 @@ Row routerCard(const FleetFacts& facts, const Json& bot)
                " · "));
     row.lines.push_back(std::format("routed {} today · {} open", fieldNumber(bot, "routed_today"),
                                     fieldNumber(part(facts.status, "counts"), "open")));
-    if (!session)
+    if (!liveSession)
         row.lines.push_back(Rich{{"no session", "error"}});
     return row;
 }
@@ -385,6 +404,9 @@ Row botCard(const FleetFacts& facts, const Json& bot)
     const Json& allTasks = part(bot, "tasks");
     const std::size_t taskCount = allTasks.is_array() ? allTasks.size() : (task.is_object() ? 1U : 0U);
     const bool session = fieldFlag(bot, "session");
+    const std::string liveness = fieldText(bot, "liveness");
+    const bool ended = fieldFlag(bot, "ended") || liveness == "gone";
+    const bool liveSession = session && !ended;
     const std::string taskId = fieldText(task, "id");
     row.title = Rich{{displayName(id), {}}, {" " + (account.empty() ? std::string("no account") : account), "muted"}};
     const std::string taskState = fieldText(task, "state");
@@ -402,8 +424,12 @@ Row botCard(const FleetFacts& facts, const Json& bot)
     }
     row.state = fieldFlag(bot, "cooling_down") ? "error"
         : anyNeedsOwner || asks                ? "blocked"
-        : anyWorking && session                ? "working"
+        : anyWorking && liveSession            ? "working"
                                                : "idle";
+    if (livenessStates().contains(liveness)) {
+        row.liveness = liveness;
+        row.ended = ended;
+    }
     row.badge = taskCount > 1 ? std::format("{} tasks", taskCount) : taskId;
     // The roles, where the task runs, and the goals that are met.
     const std::string roles = fieldText(bot, "roles").empty() ? std::string("no role") : fieldText(bot, "roles");
@@ -436,7 +462,7 @@ Row botCard(const FleetFacts& facts, const Json& bot)
         if (const std::string directory = shortDirectory(fieldText(task, "directory")); !directory.empty())
             row.lines.push_back("⎇ " + directory);
     } else {
-        row.lines.push_back(joined({roles, session ? "no task" : "no session"}, " · "));
+        row.lines.push_back(joined({roles, liveSession ? "no task" : "no session"}, " · "));
     }
     // The context of the last session, as the status line chain wrote it.
     if (const auto context = windowUsed(part(part(bot, "usage"), "context"))) {
@@ -1472,12 +1498,24 @@ Json panelJson(const FleetFacts& facts)
             if (isRouter(bot) || out["bots"].size() >= 32)
                 continue;
             const Json& usage = part(bot, "usage");
+            const bool lockSession = fieldFlag(bot, "session");
+            const std::string live = fieldText(bot, "liveness");
+            const bool validLive = livenessStates().contains(live);
+            const std::string resolvedLive = validLive
+                ? live
+                : ((fieldFlag(bot, "ended") || !lockSession) ? std::string("gone") : std::string("quiet"));
+            const bool ended = fieldFlag(bot, "ended") || resolvedLive == "gone";
             Json entry = {{"bot", cleanText(fieldText(bot, "bot"), 64)},
                           {"name", cleanText(displayName(fieldText(bot, "bot")), 64)},
                           {"account", cleanText(fieldText(bot, "account"), 64)},
                           {"agent", cleanText(fieldText(bot, "agent"), 32)},
                           {"roles", cleanText(fieldText(bot, "roles"), 128)},
-                          {"session", fieldFlag(bot, "session")},
+                          {"session", lockSession && !ended},
+                          {"liveness", resolvedLive},
+                          {"ended", ended},
+                          {"owed", fieldNumber(bot, "owed")},
+                          {"next_armed", fieldFlag(bot, "next_armed")},
+                          {"updated_at", fieldNumber(bot, "updated_at")},
                           {"cooling_down", fieldFlag(bot, "cooling_down")},
                           {"cooldown_until", fieldNumber(bot, "cooldown_until")},
                           {"usage_text", cleanText(usageRich(bot, facts.usageStop).plain(), 128)},
@@ -1515,6 +1553,7 @@ Json panelJson(const FleetFacts& facts)
                           {"reason", cleanText(fieldText(task, "reason"), 140)},
                           {"spawn_state", cleanText(fieldText(task, "spawn_state"), 32)},
                           {"worker_pane", fieldNumber(task, "worker_pane")},
+                          {"worker_session", cleanText(fieldText(task, "worker_session"), 64)},
                           {"goals_met", fieldNumber(task, "goals_met")},
                           {"goals_total", fieldNumber(task, "goals_total")},
                           {"needs_owner", fieldFlag(task, "needs_owner")},
@@ -1626,6 +1665,7 @@ Json spawnJson(const FleetFacts& facts)
                 out["tasks"].push_back(
                     {{"id", fieldText(task, "id")},
                      {"bot", fieldText(task, "bot")},
+                     {"spawn_state", fieldText(task, "spawn_state")},
                      {"title",
                       cleanText(joined({joined({fieldText(task, "id"), fieldText(task, "size")}, " "),
                                         cleanText(fieldText(task, "request"), 160), fieldText(task, "reason")},
@@ -1685,20 +1725,46 @@ bool skipForSpawn(const Task& t, std::int64_t now)
         return true;
     if (t.spawnState == "running" || t.spawnState == "failed" || t.spawnState == "exited")
         return true;
-    if (t.spawnState == "spawning" && t.updated > now - 60)
+    if (t.spawnState == "spawning" && t.updated > now - TaskList::SpawnLeaseSeconds)
         return true;
     return false;
 }
 
 } // namespace
 
-Json dispatchReadyJson(TaskList& list, const FleetFacts& facts, const std::string& root)
+Json dispatchReadyJson(TaskList& list, const FleetFacts& facts, const std::string& root, const LiveInventory* live)
 {
+    const int expiredLeases = list.expireStaleSpawningLeases(TaskList::SpawnLeaseSeconds);
+    LiveInventory effectiveLive = live ? *live : LiveInventory{};
+    if (!effectiveLive.sessionsKnown) {
+        if (const Json& sessions = part(facts.status, "sessions"); sessions.is_array()) {
+            std::set<std::string> parsedSessions;
+            bool valid = true;
+            for (const auto& entry : sessions) {
+                const std::string name = entry.is_object() ? fieldText(entry, "name") : std::string();
+                if (name.empty()) {
+                    valid = false;
+                    break;
+                }
+                parsedSessions.insert(name);
+            }
+            if (valid) {
+                effectiveLive.sessionsKnown = true;
+                effectiveLive.sessions = std::move(parsedSessions);
+            }
+        }
+    }
+    const auto reconciled = list.reconcileWorkers(effectiveLive, TaskList::SpawnGraceSeconds);
+    Json reconciledIds = Json::array();
+    for (const auto& task : reconciled)
+        reconciledIds.push_back(task.name());
+
     const bool autoOn = list.autoSpawn();
     const int maxWorkers = list.maxWorkers();
     const int usageStop = list.usageStop();
-    Json out = {{"auto_spawn", autoOn}, {"max_workers", maxWorkers}, {"active_workers", 0},
-                {"slots_busy", false},  {"spawn", Json::array()},    {"skipped", Json::array()}};
+    Json out = {{"auto_spawn", autoOn},   {"max_workers", maxWorkers},       {"active_workers", 0},
+                {"slots_busy", false},    {"expired_leases", expiredLeases}, {"reconciled", std::move(reconciledIds)},
+                {"spawn", Json::array()}, {"skipped", Json::array()}};
     if (!autoOn)
         return out;
 
@@ -1706,7 +1772,7 @@ Json dispatchReadyJson(TaskList& list, const FleetFacts& facts, const std::strin
     int activeWorkers = 0;
     std::map<std::string, int> loadByBot;
     for (const auto& t : active) {
-        const bool freshLease = t.spawnState == "spawning" && t.updated > facts.now - 60;
+        const bool freshLease = t.spawnState == "spawning" && t.updated > facts.now - TaskList::SpawnLeaseSeconds;
         const bool runningWorker = t.spawnState == "running" || freshLease
             || (t.workerPane > 0 && t.spawnState != "failed" && t.spawnState != "exited");
         if (!t.bot.empty() && (t.state != "open" || runningWorker))
@@ -1768,9 +1834,10 @@ Json dispatchReadyJson(TaskList& list, const FleetFacts& facts, const std::strin
             out["skipped"].push_back({{"task", t.name()}, {"reason", "max-workers reached"}});
             continue;
         }
-        // Expired non-owner spawning leases may fail over to another eligible candidate.
-        const bool canFailover =
-            t.bot.empty() || (t.spawnState == "spawning" && t.updated <= facts.now - 60 && t.routeStep != "owner");
+        // Expired dispatch-assigned spawning leases may fail over to another eligible candidate.
+        const bool canFailover = t.bot.empty()
+            || (t.spawnState == "spawning" && t.updated <= facts.now - TaskList::SpawnLeaseSeconds
+                && t.dispatchAssigned);
         std::vector<std::size_t> order;
         for (std::size_t i = 0; i < candidates.size(); ++i)
             if (canFailover || candidates[i].bot == t.bot)
@@ -1816,7 +1883,7 @@ Json dispatchReadyJson(TaskList& list, const FleetFacts& facts, const std::strin
             continue;
         }
         const std::string umbrella = !t.umbrella.empty() ? t.umbrella : chosenVerdict.umbrella;
-        if (!list.leaseForDispatch(t.id, chosen->bot, umbrella, targetDir, 60, maxWorkers)) {
+        if (!list.leaseForDispatch(t.id, chosen->bot, umbrella, targetDir, TaskList::SpawnLeaseSeconds, maxWorkers)) {
             out["skipped"].push_back({{"task", t.name()}, {"reason", "already leased or max-workers reached"}});
             continue;
         }

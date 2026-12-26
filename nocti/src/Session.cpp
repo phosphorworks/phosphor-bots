@@ -321,17 +321,47 @@ SessionState sessionStateFromJson(const Json& json)
     return state;
 }
 
-SessionState readSessionState(const std::string& path)
+std::optional<SessionState> loadSessionState(const std::string& path)
 {
     if (path.empty())
-        return {};
+        return std::nullopt;
     const auto text = Bots::readFile(path);
     if (!text)
-        return {};
+        return std::nullopt;
     const Json parsed = Json::parse(*text, nullptr, false);
-    if (parsed.is_discarded())
-        return {};
+    if (parsed.is_discarded() || !parsed.is_object())
+        return std::nullopt;
     return sessionStateFromJson(parsed);
+}
+
+SessionState readSessionState(const std::string& path)
+{
+    return loadSessionState(path).value_or(SessionState{});
+}
+
+BotLiveness classifyBotLiveness(const BotLivenessInput& input)
+{
+    if (!input.lockHeld)
+        return {"gone", true};
+    if (input.hasSessionFile) {
+        if (!input.session.active && input.session.updatedAt > 0)
+            return {"gone", true};
+        if (input.session.lastHookEvent == "SessionEnd" && input.session.lastHookAt >= input.session.updatedAt
+            && !input.session.nextArmed && input.session.awaited.empty())
+            return {"gone", true};
+    }
+    if (input.needsOwner || input.coolingDown)
+        return {"waits", false};
+    if (input.hasWorkingTask || input.isRouter)
+        return {"works", false};
+    if (input.hasSessionFile && input.session.active) {
+        if (!input.session.awaited.empty())
+            return {"works", false};
+        if (!input.session.nextArmed && input.now > 0 && input.session.updatedAt > 0
+            && (input.now - input.session.updatedAt) <= ActiveLivenessWindowSeconds)
+            return {"works", false};
+    }
+    return {"quiet", false};
 }
 
 bool writeSessionState(const std::string& path, const SessionState& state)

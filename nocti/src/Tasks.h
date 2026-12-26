@@ -7,6 +7,7 @@
 #include <functional>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -57,6 +58,7 @@ struct Task
     std::int64_t workerPane = 0; ///< Afterglow pane ID of the spawned worker, or 0
     std::string workerSession; ///< mux session name when spawned detached or hidden
     int spawnAttempts = 0; ///< count of auto-spawn attempts for this task
+    bool dispatchAssigned = false; ///< true when bot was assigned by dispatch lease, not owner/router
 
     /// "T-41".
     std::string name() const;
@@ -206,6 +208,17 @@ struct ListSetting
 };
 const std::vector<ListSetting>& listSettings();
 
+/// Live Afterglow panes and mux sessions used to reconcile active workers.
+/// When a `*Known` flag is false, that dimension is unavailable and reconciliation keeps workers
+/// tracked by it.
+struct LiveInventory
+{
+    bool panesKnown = false;
+    std::set<std::int64_t> panes = {};
+    bool sessionsKnown = false;
+    std::set<std::string> sessions = {};
+};
+
 /// The shared task list: one SQLite file in WAL mode that every nocti process of the user opens. A claim is
 /// one UPDATE that only an open task takes, inside BEGIN IMMEDIATE, so one bot wins. Every other change says
 /// what the row must be, so a repeated call changes nothing and reports no error. Each change and its line
@@ -247,13 +260,36 @@ public:
     bool takeBack(std::int64_t id, const std::string& bot, const std::string& reason);
     /// Why an open task stays open (the directory check, the usage stop). Empty takes the reason away.
     void setReason(std::int64_t id, const std::string& reason);
+    /// Default TTL (seconds) of a `spawning` lease before dispatch reconciliation expires it.
+    static constexpr std::int64_t SpawnLeaseSeconds = 60;
+    /// Default grace window (seconds) after worker state update before live reconciliation may reap it.
+    static constexpr std::int64_t SpawnGraceSeconds = 30;
+
     /// Atomically leases an open task for worker auto-spawn inside BEGIN IMMEDIATE, enforcing @p maxWorkersCap
     /// (or the max-workers setting when <= 0). Returns true if leased.
     bool leaseForDispatch(std::int64_t id, const std::string& bot, const std::string& umbrella,
-                          const std::string& directory, std::int64_t leaseSeconds = 60, int maxWorkersCap = 0);
+                          const std::string& directory, std::int64_t leaseSeconds = SpawnLeaseSeconds,
+                          int maxWorkersCap = 0);
+    /// Releases an active `spawning` lease on open task @p id to @p nextState (`pending`, `failed`, or empty)
+    /// inside one transaction, clearing worker pane/session (and dispatch-assigned bot on retry). When
+    /// @p expectedBot is non-empty, changes nothing if the lease belongs to another bot. Idempotent: returns
+    /// false and changes nothing when @p id is not an open task in `spawning`.
+    bool releaseSpawnLease(std::int64_t id, const std::string& nextState = "pending", const std::string& reason = {},
+                           const std::string& expectedBot = {});
+    /// Expires stale `spawning` leases older than @p leaseSeconds inside one transaction, transitioning them
+    /// back to `pending` and clearing dispatch-assigned bots so they cannot deadlock `max-workers`. Returns count
+    /// expired.
+    int expireStaleSpawningLeases(std::int64_t leaseSeconds = SpawnLeaseSeconds);
     /// Records the spawned worker pane/session and spawn_state for a task.
     Task recordWorker(std::int64_t id, std::int64_t pane, const std::string& session, const std::string& spawnState,
                       const std::string& reason = {});
+    /// Marks every active task whose worker_pane matches @p pane as `exited` in one transaction, clearing
+    /// worker_pane and worker_session and logging an event for each. Idempotent: returns empty when none match.
+    std::vector<Task> markWorkerPaneExited(std::int64_t pane, const std::string& reason = {});
+    /// Reconciles active workers' pane and mux session against @p live inside one transaction. Any worker whose
+    /// pane and mux session are both confirmed absent from @p live (and whose updated timestamp is past
+    /// @p graceSeconds) is marked `exited` with an event-log entry. Returns the tasks marked exited.
+    std::vector<Task> reconcileWorkers(const LiveInventory& live, std::int64_t graceSeconds = SpawnGraceSeconds);
     /// Marks an open task's spawn_state (blocked_quota, blocked_slots, failed) and optional reason.
     void markSpawnBlocked(std::int64_t id, const std::string& spawnState, const std::string& reason = {});
 

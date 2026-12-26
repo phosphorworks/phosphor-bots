@@ -432,7 +432,7 @@ Bot::Bot(Config config, HttpTransport transport, McpServer& mcp, People::Now now
             const std::lock_guard lock(m_mutex);
             m_sessionActive = true;
         }
-        saveSessionState(true);
+        saveSessionState(true, true);
     }
 }
 
@@ -511,7 +511,7 @@ void Bot::markAnswered(Snowflake message)
         saveSessionState(true);
 }
 
-void Bot::saveSessionState(bool active)
+void Bot::saveSessionState(bool active, bool starting)
 {
     if (m_config.stateDir.empty() || m_passive)
         return;
@@ -523,8 +523,11 @@ void Bot::saveSessionState(bool active)
     if (!snapshot.active)
         snapshot.nextArmed = false;
     const SessionState existing = readSessionState(path);
-    snapshot.lastHookEvent = existing.lastHookEvent;
-    snapshot.lastHookAt = existing.lastHookAt;
+    const bool clearEnded = snapshot.active && existing.lastHookEvent == "SessionEnd" && (!existing.active || starting);
+    if (!clearEnded) {
+        snapshot.lastHookEvent = existing.lastHookEvent;
+        snapshot.lastHookAt = existing.lastHookAt;
+    }
     snapshot.sessionId = existing.sessionId;
     writeSessionState(path, snapshot);
 }
@@ -568,7 +571,7 @@ bool Bot::takeOver()
         loadExtras(); // what the session before saved
         Log::info(m_config.bot, "the session that held {} ended; this one takes it", m_config.name);
     }
-    saveSessionState(true);
+    saveSessionState(true, true);
     return true;
 }
 

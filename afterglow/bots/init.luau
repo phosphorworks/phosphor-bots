@@ -29,8 +29,9 @@ local activeTab = "slots"
 -- By tab: the first data row that shows, from 0.
 local scrolls: { [string]: number } = {}
 local shown = true
--- By pane: the task of its `agent_x_task` variable, the request block that it shows, and whether it ever got one.
+-- By pane: the task of its `agent_x_task` variable, known worker panes, the request block that it shows, and whether it ever got one.
 local taskPanes: { [number]: string } = {}
+local workerPanes: { [number]: boolean } = {}
 local lined: { [number]: string } = {}
 local hadLine: { [number]: boolean } = {}
 -- By window: the panel that it shows, as one text.
@@ -50,6 +51,17 @@ end
 
 local function text(value: any, fallback: string): string
     return if type(value) == "string" and value ~= "" then value else fallback
+end
+
+local function validPaneId(value: any): number?
+    if type(value) == "number" and value > 0 and value == math.floor(value) and value < math.huge then
+        return value
+    end
+    return nil
+end
+
+local function trimClean(value: string, limit: number): string
+    return string.match(view.clean(value, limit), "^%s*(.-)%s*$") or ""
 end
 
 local function readConfig(raw: any)
@@ -279,6 +291,16 @@ local function refresh(terminal: any, resend: boolean?): ({ any }, boolean)
         local value, wrong = json.decode(data.stdout)
         if type(value) == "table" then
             panel, problem = value, nil
+            if type(value.tasks) == "table" then
+                for _, t in ipairs(value.tasks) do
+                    if type(t) == "table" and t.spawn_state ~= "exited" and t.spawn_state ~= "failed" then
+                        local paneId = validPaneId(t.worker_pane)
+                        if paneId then
+                            workerPanes[paneId] = true
+                        end
+                    end
+                end
+            end
         else
             problem = "no state of the bots: nocti printed no JSON (" .. (wrong or "no object") .. ")"
         end
@@ -301,6 +323,11 @@ local function prune(terminal: any)
     for id in pairs(taskPanes) do
         if not live[id] then
             taskPanes[id] = nil
+        end
+    end
+    for id in pairs(workerPanes) do
+        if not live[id] then
+            workerPanes[id] = nil
         end
     end
 end
@@ -858,18 +885,99 @@ local function chooseDirectory(pane: any, data: any, step: string): (string?, st
     return data.root .. "/.worktrees/" .. set .. "/" .. repo, nil
 end
 
+-- Releases an active SQLite spawning lease on @p task owned by @p botId idempotently.
+local function releaseSpawnLease(task: string?, botId: string?, state: string, reason: string, noFleetRefresh: boolean?)
+    if not task then
+        return
+    end
+    local words = { "tasks", "worker", task, "--release", "--state", state }
+    if botId and botId ~= "" then
+        table.insert(words, "--bot")
+        table.insert(words, botId)
+    end
+    local cleanReason = trimClean(reason, 120)
+    if cleanReason ~= "" then
+        table.insert(words, "--reason")
+        table.insert(words, cleanReason)
+    end
+    local options: any = { timeout_ms = NoctiMs, max_bytes = 4096 }
+    if noFleetRefresh then
+        options.env = { NOCTI_FLEET_REFRESH = "0" }
+    end
+    run("worker-release", nocti(words, true, false), options)
+end
+
+-- Marks a task's worker spawn as failed when no spawning lease was held (manual spawn after `give`).
+local function recordWorkerFailed(task: string?, reason: string, noFleetRefresh: boolean?)
+    if not task then
+        return
+    end
+    local words = { "tasks", "worker", task, "--state", "failed" }
+    local cleanReason = trimClean(reason, 120)
+    if cleanReason ~= "" then
+        table.insert(words, "--reason")
+        table.insert(words, cleanReason)
+    end
+    local options: any = { timeout_ms = NoctiMs, max_bytes = 4096 }
+    if noFleetRefresh then
+        options.env = { NOCTI_FLEET_REFRESH = "0" }
+    end
+    run("worker-fail", nocti(words, true, false), options)
+end
+
+-- Records the running worker pane or detached mux session for @p task so pane close and reconciliation track it.
+local function recordWorkerRunning(task: string?, paneId: number?, session: string?)
+    if not task then
+        return
+    end
+    local validPane = validPaneId(paneId)
+    local words = { "tasks", "worker", task, "--state", "running" }
+    if validPane then
+        workerPanes[validPane] = true
+        table.insert(words, "--pane")
+        table.insert(words, tostring(validPane))
+    elseif session and session ~= "" then
+        table.insert(words, "--session")
+        table.insert(words, session)
+    else
+        return
+    end
+    run("worker-record", nocti(words, true, false), { timeout_ms = NoctiMs, max_bytes = 4096, env = { NOCTI_FLEET_REFRESH = "0" } })
+end
+
 -- The spawn steps: the bot, the task, the directory, the check of the
 -- directory, then the start with the preset of the bot. @p args can give
 -- the bot, the task (or `none`) and the directory, and then no dialog opens
 -- for them.
 local function spawn(ev: any): ({ any }, string?)
+    local argBot = view.botId(ev.args[1])
+    local argTask = if ev.args[2] and ev.args[2] ~= "none" then view.taskId(ev.args[2]) else nil
     local pane = dialogPane(ev)
     if not pane then
+        if argTask and argBot then
+            releaseSpawnLease(argTask, argBot, "pending", "no pane to start the bot from")
+        end
         return {}, "no pane to start the bot from"
     end
     local data, why = fleet({ "spawn" })
     if not data then
+        if argTask and argBot then
+            releaseSpawnLease(argTask, argBot, "pending", why or "could not read spawn state")
+        end
         return {}, why
+    end
+    local taskById: { [string]: any } = {}
+    if type(data.tasks) == "table" then
+        for _, open in ipairs(data.tasks) do
+            local id = type(open) == "table" and view.taskId(open.id) or nil
+            if id then
+                taskById[id] = open
+            end
+        end
+    end
+    local function ownsLease(taskId: string?, ownerBot: string?): boolean
+        local row = if taskId then taskById[taskId] else nil
+        return type(row) == "table" and row.spawn_state == "spawning" and ownerBot ~= nil and row.bot == ownerBot
     end
     local byId: { [string]: any } = {}
     local botItems = {}
@@ -885,11 +993,14 @@ local function spawn(ev: any): ({ any }, string?)
         end
     end
     if #botItems == 0 then
+        if ownsLease(argTask, argBot) then
+            releaseSpawnLease(argTask, argBot, "failed", "no bot in task list")
+        end
         return {}, "the task list knows no bot yet: a bot is in the list after its first session"
     end
 
     -- 1. The bot.
-    local botId = view.botId(ev.args[1])
+    local botId = argBot
     if ev.args[1] and not botId then
         return {}, "the first argument is the id of a bot"
     end
@@ -906,14 +1017,23 @@ local function spawn(ev: any): ({ any }, string?)
     end
     local bot = byId[botId :: string]
     if not bot then
+        if ownsLease(argTask, botId) then
+            releaseSpawnLease(argTask, botId, "failed", (botId :: string) .. " is no bot of the task list")
+        end
         return {}, botId .. " is no bot of the task list"
     end
     local preset, missing = view.preset(config.bots, botId :: string)
     if not preset then
+        if ownsLease(argTask, botId) then
+            releaseSpawnLease(argTask, botId, "failed", missing or "no preset")
+        end
         return {}, missing
     end
     -- A second session of a bot is passive: the first one holds the lock of the bot.
     if bot.locked == true then
+        if ownsLease(argTask, botId) then
+            releaseSpawnLease(argTask, botId, "pending", "bot lock is held")
+        end
         return {}, string.format("a session of %s runs already: its lock is held", botId :: string)
     end
     local agent = if bot.agent == "agy" then "agy" else "claude"
@@ -922,7 +1042,7 @@ local function spawn(ev: any): ({ any }, string?)
     local task: string? = nil
     if ev.args[2] then
         if ev.args[2] ~= "none" then
-            task = view.taskId(ev.args[2])
+            task = argTask
             if not task then
                 return {}, "the second argument is the id of a task, or none"
             end
@@ -945,17 +1065,24 @@ local function spawn(ev: any): ({ any }, string?)
         end
         task = if chosen.id ~= "none" then chosen.id else nil
     end
+    local hadOwnedLease = ownsLease(task, botId)
 
     -- 3. The directory.
     local directory: string? = ev.args[3]
     if directory then
         if string.sub(directory, 1, 1) ~= "/" then
+            if hadOwnedLease then
+                releaseSpawnLease(task, botId, "failed", "directory is not absolute")
+            end
             return {}, "the third argument is an absolute directory"
         end
     else
         local wrong
         directory, wrong = chooseDirectory(pane, data, "3 · Directory for " .. (task or view.displayName(botId :: string)))
         if not directory then
+            if hadOwnedLease then
+                releaseSpawnLease(task, botId, if wrong then "failed" else "pending", wrong or "spawn canceled")
+            end
             return {}, wrong
         end
     end
@@ -986,20 +1113,29 @@ local function spawn(ev: any): ({ any }, string?)
         local _, cancelled = pager(pane, shown, "5 · Preset check · its exit code decides")
         -- Only a close with q goes on: a popup that the host or the owner canceled stops the spawn.
         if cancelled then
+            if hadOwnedLease then
+                releaseSpawnLease(task, botId, "pending", "spawn canceled")
+            end
             return {}, nil
         end
     end
     if not passed then
+        if hadOwnedLease then
+            releaseSpawnLease(task, botId, "failed", failed or "the check failed")
+        end
         return {}, "the check failed: " .. (failed or "no result")
     end
     local checked = view.checkLines((string.gsub(passed.stdout, "\27%[[%d;]*m", "")))
 
-    -- 5. The task is for this bot, which claims it at its start.
+    -- 5. The task is for this bot, which claims it at its start. Skip `give` when the task already holds an owned
+    -- dispatch `spawning` lease so we preserve `spawn_state`, `spawn_attempts` and `dispatch_assigned`.
     local prompt: string? = nil
     if task then
-        local given, refused = run("give", nocti({ "tasks", "give", task, botId :: string }, true, false))
-        if not given then
-            return {}, refused
+        if not hadOwnedLease then
+            local given, refused = run("give", nocti({ "tasks", "give", task, botId :: string }, true, false))
+            if not given then
+                return {}, refused
+            end
         end
         prompt = string.format("Claim the task %s of the shared task list with task_claim, and do it.", task)
     end
@@ -1019,10 +1155,18 @@ local function spawn(ev: any): ({ any }, string?)
             table.insert(command, word)
         end
         local made, why, after = run("detach", command, { timeout_ms = 15000, env = env })
-        local out = changed(after or ev.terminal)
         if not made then
+            local failWhy = why or "detached session launch failed"
+            if hadOwnedLease then
+                releaseSpawnLease(task, botId, "failed", failWhy, true)
+            elseif task then
+                recordWorkerFailed(task, failWhy, true)
+            end
+            local out = changed(after or ev.terminal)
             return out, "the bot did not start: " .. (why or "no result") .. (if task then string.format(". %s is given to %s already", task, botId :: string) else "")
         end
+        recordWorkerRunning(task, nil, botId :: string)
+        local out = changed(after or ev.terminal)
         add(out, afterglow.notify("Spawn a bot", checked .. string.format("Opens %s in a detached mux session. afterglow mux attach %s shows it.", view.displayName(botId :: string), botId :: string), pane))
         add(out, afterglow.output(ev, string.format("session=%s bot=%s directory=%s\n", botId :: string, botId :: string, directory :: string)))
         return out, nil
@@ -1036,12 +1180,22 @@ local function spawn(ev: any): ({ any }, string?)
         end
         afterglow.sleep(2500)
     end
-    local out = changed(event and event.terminal or ev.terminal)
-    if not created then
-        return out, "the bot did not start: " .. view.clean(err and err.message or "no result", 200) .. (if task then string.format(". %s is given to %s already", task, botId :: string) else "")
+    local createdPane = if type(created) == "table" then validPaneId(created.pane_id) else nil
+    if not createdPane then
+        local reason = if type(err) == "table" and type(err.message) == "string" and err.message ~= "" then err.message elseif created then "pane id missing" else "no result"
+        local nextState = if type(err) == "table" and err.code == "rate_limited" then "pending" else "failed"
+        if hadOwnedLease then
+            releaseSpawnLease(task, botId, nextState, reason, true)
+        elseif task then
+            recordWorkerFailed(task, reason, true)
+        end
+        local out = changed(event and event.terminal or ev.terminal)
+        return out, "the bot did not start: " .. view.clean(reason, 200) .. (if task and not (hadOwnedLease and nextState == "pending") then string.format(". %s is given to %s already", task, botId :: string) else "")
     end
+    recordWorkerRunning(task, createdPane, nil)
+    local out = changed(event and event.terminal or ev.terminal)
     add(out, afterglow.notify("Spawn a bot", checked .. string.format("Opens %s in a %s.", view.displayName(botId :: string), if preset.open == "split" then "split" else "new tab"), pane))
-    add(out, afterglow.output(ev, string.format("pane=%s bot=%s directory=%s\n", tostring(created.pane_id), botId :: string, directory :: string)))
+    add(out, afterglow.output(ev, string.format("pane=%s bot=%s directory=%s\n", tostring(createdPane), botId :: string, directory :: string)))
     return out, nil
 end
 
@@ -1276,13 +1430,35 @@ function script.on_pane_moved(ev: any): any
 end
 
 function script.on_pane_closed(ev: any): any
-    if ev.pane then
-        taskPanes[ev.pane.id] = nil
-        lined[ev.pane.id] = nil
-        hadLine[ev.pane.id] = nil
+    local closedPane = if type(ev) == "table" and type(ev.pane) == "table" then validPaneId(ev.pane.id) else nil
+    local isWorker = if closedPane then (taskPanes[closedPane] ~= nil or workerPanes[closedPane] == true) else false
+    if closedPane then
+        taskPanes[closedPane] = nil
+        workerPanes[closedPane] = nil
+        lined[closedPane] = nil
+        hadLine[closedPane] = nil
     end
     prune(ev.terminal)
-    return redraw(ev.terminal)
+    if not closedPane or not isWorker then
+        return redraw(ev.terminal)
+    end
+    -- Mark any active worker task for this pane exited so max-workers slots free at once.
+    local terminal = ev.terminal
+    local data, _, after = run(
+        "worker-exit",
+        nocti({ "tasks", "worker", "--pane", tostring(closedPane), "--state", "exited", "--reason", "worker pane closed", "--json" }, true, false),
+        { timeout_ms = NoctiMs, max_bytes = 65536 }
+    )
+    if after then
+        terminal = after
+    end
+    local exited = data and json.decode(data.stdout) or nil
+    if type(exited) == "table" and #exited > 0 then
+        settled()
+        local out, read = refresh(terminal)
+        return if read or #out > 0 then out else redraw(terminal)
+    end
+    return redraw(terminal)
 end
 
 function script.on_timer(ev: any): any

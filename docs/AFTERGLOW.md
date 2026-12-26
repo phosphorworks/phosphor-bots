@@ -41,8 +41,8 @@ repositories. Without `--root`, the folder is the `work-root` setting of the lis
 | `nocti fleet open-tasks` | The rows of the TASKS section | None |
 | `nocti fleet topbar` | The rows of the top bar items | `run-slot --status --json`, `afterglow mux ls --json` |
 | `nocti fleet needs` | The rows of the "Needs you" tab | `run-slot --status --json`, `pr-wait --status --json` |
-| `nocti fleet panel` | The tabs of the bottom panel, the request blocks, the slots, bot/task summaries and settings | `run-slot --status --json`, `pr-wait --status --json`, `afterglow mux ls --json` |
-| `nocti fleet dispatch-ready` | Atomically leases eligible open tasks below quota and worker caps for auto-spawn | `run-slot --status --json` |
+| `nocti fleet panel` | The tabs of the bottom panel, the request blocks, the slots, bot/task summaries (with `liveness` and `ended`) and settings | `run-slot --status --json`, `pr-wait --status --json`, `afterglow mux ls --json` |
+| `nocti fleet dispatch-ready [--live-panes LIST] [--live-sessions LIST]` | Expires stale `spawning` leases, reconciles dead workers against live panes and sessions, and leases open tasks for auto-spawn | `run-slot --status --json`, `afterglow ctl ls --json`, `afterglow mux ls --json` |
 | `nocti fleet tasks [--all\|--active\|--today\|--id T-N]` | The task list with one title for each task, and the bots, for the `bots` package. `--id` gives one task | None |
 | `nocti fleet spawn` | The bots with their usage and their lock, the open tasks and the worktrees, for the `bots` package | None |
 
@@ -103,6 +103,15 @@ section or tab:
   the `nocti` that printed the row.
 - A card links its pane by the account. Give each bot another `NOCTI_ACCOUNT`, of 64 bytes at most. Two bots with
   one account link the same pane, and a bot with no account or a longer account links none.
+- Bot rows in `nocti fleet bots` and `lead`, and `bots` entries in `nocti fleet panel`, carry `liveness` (`works`,
+  `waits`, `quiet` or `gone`) and `ended`. `nocti` derives them from the bot lock, `~/.local/state/ID/session.json`
+  (`active`, `awaited`, `next_armed`, `updated_at`, `last_hook_event`, `last_hook_at`), active tasks, waits and
+  cooldowns.
+- `nocti fleet dispatch-ready` expires stale `spawning` leases after 60 seconds. It marks an active worker `exited`
+  when its pane and mux session leave the live set past the 30-second spawn grace window. Give `--live-panes` or
+  `--live-sessions` as comma-separated lists to supply the live inventory directly.
+- When a tracked worker pane closes in Afterglow, the `bots` package runs `nocti tasks worker --pane ID --state exited`
+  to free its worker slot at once.
 - The rows hold the request of a task, its reason, its progress line and the questions that have no answer.
   They never hold a report, an answer, a goal, a note of the verifier or the command of a stopped call.
 - A text of a row has no control character, and it is cut to the limit of Agent Fleet for its field.

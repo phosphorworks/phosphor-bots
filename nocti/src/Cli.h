@@ -29,6 +29,8 @@ struct CliEnv
     VerifierSources verifier; ///< what `tasks verify` reads and starts; its defaults: the real program
     /// The value of a process variable, or none, for `check --bot`. None: the process's own variables.
     std::function<std::optional<std::string>(const std::string&)> variable;
+    /// Checks whether a bot's lock file is held. None: flockHeld.
+    std::function<bool(const std::string& path)> locked = {};
 };
 
 /// The modes of `nocti` that are commands, not a bot: `tasks`, `status`, `fleet`, `check`, `config`, `ask-hook`,
@@ -36,13 +38,16 @@ struct CliEnv
 /// args (without the program's name) name none of them. --help or -h, before the text of a task, prints the usage
 /// of the mode on @p out and does nothing else.
 ///
-///   nocti tasks [list [--all|--active|--today] | show T-N | add [--dir DIR] [--bot BOT] [--big|--small]
-///               [--verify] REQUEST... | route T-N big|small | give T-N BOT | cancel T-N |
+///   nocti tasks [list [--all|--active|--today] | show T-N | add [--dir DIR] [--umbrella NAME] [--bot BOT]
+///               [--big|--small] [--verify] REQUEST... | worker T-N [--pane ID] [--session NAME] [--state STATE]
+///               [--reason TEXT] | worker T-N --release [--bot ID] [--state pending|failed] [--reason TEXT] |
+///               worker --pane ID --state exited [--reason TEXT] | route T-N big|small | give T-N BOT | cancel T-N |
 ///               answer T-N [--question N] TEXT... | needs | goal T-N TEXT... | verify T-N [on|off] |
 ///               set [KEY [VALUE]]] [--json] [--db FILE] [--root DIR]
 ///   nocti status [--json] [--root DIR] [--db FILE]
 ///   nocti fleet lead | bots | open-tasks | topbar | needs [--root DIR] [--db FILE]   rows for Agent Fleet, as JSON
 ///   nocti fleet panel | spawn [--root DIR] [--db FILE]           what the `bots` package shows, as JSON
+///   nocti fleet dispatch-ready [--live-panes LIST] [--live-sessions LIST] [--root DIR] [--db FILE]
 ///   nocti fleet tasks [--all|--active|--today|--id T-N] [--root DIR] [--db FILE]   the task list of the `bots` package
 ///   nocti check DIR AGENT [--root ROOT] [--bot ID [--db FILE]] [--json]
 ///   nocti config ID [--rules FILE] [--db FILE] [--width N] [--color]

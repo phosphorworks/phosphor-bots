@@ -3,6 +3,7 @@
 
 #include "Status.h"
 
+#include "Session.h"
 #include "TestDir.h"
 #include "Usage.h"
 
@@ -20,7 +21,6 @@
 #endif
 
 using namespace Nocti;
-using Json = nlohmann::json;
 
 namespace {
 
@@ -423,4 +423,282 @@ TEST(Status, ARouterHasItsModelAndTheTasksThatItOpenedToday)
     // A task of yesterday is no route of today.
     sources.dayStart = Now;
     EXPECT_EQ(gatherStatus(list, sources)["bots"][0]["routed_today"], 0);
+}
+
+TEST(Status, ClassifyBotLivenessCoversAllGroundTruthStates)
+{
+    // Unlocked bot is always gone, even if stale session.json claims active=true and owed>0.
+    {
+        BotLivenessInput in;
+        in.lockHeld = false;
+        in.hasSessionFile = true;
+        in.session.active = true;
+        in.session.updatedAt = Now - 5;
+        in.session.awaited.push_back({10, 20, Now - 5, 1});
+        in.now = Now;
+        const BotLiveness res = classifyBotLiveness(in);
+        EXPECT_EQ(res.state, "gone");
+        EXPECT_TRUE(res.ended);
+    }
+
+    // Locked bot whose session.json explicitly wrote active=false is gone.
+    {
+        BotLivenessInput in;
+        in.lockHeld = true;
+        in.hasSessionFile = true;
+        in.session.active = false;
+        in.session.updatedAt = Now - 2;
+        in.now = Now;
+        const BotLiveness res = classifyBotLiveness(in);
+        EXPECT_EQ(res.state, "gone");
+        EXPECT_TRUE(res.ended);
+    }
+
+    // Locked bot with SessionEnd hook and nothing armed/owed is gone.
+    {
+        BotLivenessInput in;
+        in.lockHeld = true;
+        in.hasSessionFile = true;
+        in.session.active = true;
+        in.session.updatedAt = Now - 10;
+        in.session.lastHookEvent = "SessionEnd";
+        in.session.lastHookAt = Now - 5;
+        in.session.nextArmed = false;
+        in.now = Now;
+        const BotLiveness res = classifyBotLiveness(in);
+        EXPECT_EQ(res.state, "gone");
+        EXPECT_TRUE(res.ended);
+    }
+
+    // Locked bot waiting on owner or cooling down is waits.
+    {
+        BotLivenessInput in;
+        in.lockHeld = true;
+        in.needsOwner = true;
+        in.now = Now;
+        const BotLiveness res = classifyBotLiveness(in);
+        EXPECT_EQ(res.state, "waits");
+        EXPECT_FALSE(res.ended);
+    }
+    {
+        BotLivenessInput in;
+        in.lockHeld = true;
+        in.coolingDown = true;
+        in.now = Now;
+        const BotLiveness res = classifyBotLiveness(in);
+        EXPECT_EQ(res.state, "waits");
+        EXPECT_FALSE(res.ended);
+    }
+
+    // Locked bot working on a task, owing a Discord reply, or recently active & unarmed is works.
+    {
+        BotLivenessInput in;
+        in.lockHeld = true;
+        in.hasWorkingTask = true;
+        in.now = Now;
+        const BotLiveness res = classifyBotLiveness(in);
+        EXPECT_EQ(res.state, "works");
+        EXPECT_FALSE(res.ended);
+    }
+    {
+        BotLivenessInput in;
+        in.lockHeld = true;
+        in.hasSessionFile = true;
+        in.session.active = true;
+        in.session.nextArmed = true;
+        in.session.updatedAt = Now - 500;
+        in.session.awaited.push_back({10, 20, Now - 10, 1});
+        in.now = Now;
+        const BotLiveness res = classifyBotLiveness(in);
+        EXPECT_EQ(res.state, "works");
+        EXPECT_FALSE(res.ended);
+    }
+    {
+        BotLivenessInput in;
+        in.lockHeld = true;
+        in.hasSessionFile = true;
+        in.session.active = true;
+        in.session.nextArmed = false;
+        in.session.updatedAt = Now - 30;
+        in.now = Now;
+        const BotLiveness res = classifyBotLiveness(in);
+        EXPECT_EQ(res.state, "works");
+        EXPECT_FALSE(res.ended);
+    }
+
+    // Locked bot parked in discord_next or silent past active window is quiet.
+    {
+        BotLivenessInput in;
+        in.lockHeld = true;
+        in.hasSessionFile = true;
+        in.session.active = true;
+        in.session.nextArmed = true;
+        in.session.updatedAt = Now - 10;
+        in.now = Now;
+        const BotLiveness res = classifyBotLiveness(in);
+        EXPECT_EQ(res.state, "quiet");
+        EXPECT_FALSE(res.ended);
+    }
+    {
+        BotLivenessInput in;
+        in.lockHeld = true;
+        in.hasSessionFile = true;
+        in.session.active = true;
+        in.session.nextArmed = false;
+        in.session.updatedAt = Now - ActiveLivenessWindowSeconds - 10;
+        in.now = Now;
+        const BotLiveness res = classifyBotLiveness(in);
+        EXPECT_EQ(res.state, "quiet");
+        EXPECT_FALSE(res.ended);
+    }
+
+    // Locked router daemon is works; locked bot with no session file is quiet.
+    {
+        BotLivenessInput in;
+        in.lockHeld = true;
+        in.isRouter = true;
+        in.now = Now;
+        const BotLiveness res = classifyBotLiveness(in);
+        EXPECT_EQ(res.state, "works");
+        EXPECT_FALSE(res.ended);
+    }
+    {
+        BotLivenessInput in;
+        in.lockHeld = true;
+        in.hasSessionFile = false;
+        in.now = Now;
+        const BotLiveness res = classifyBotLiveness(in);
+        EXPECT_EQ(res.state, "quiet");
+        EXPECT_FALSE(res.ended);
+    }
+
+    // Restarted session (updatedAt > lastHookAt after SessionEnd) is live, not gone.
+    {
+        BotLivenessInput in;
+        in.lockHeld = true;
+        in.hasSessionFile = true;
+        in.session.active = true;
+        in.session.lastHookEvent = "SessionEnd";
+        in.session.lastHookAt = Now - 20;
+        in.session.updatedAt = Now - 5;
+        in.now = Now;
+        const BotLiveness res = classifyBotLiveness(in);
+        EXPECT_EQ(res.state, "works");
+        EXPECT_FALSE(res.ended);
+    }
+
+    // needsOwner takes precedence over hasWorkingTask.
+    {
+        BotLivenessInput in;
+        in.lockHeld = true;
+        in.hasWorkingTask = true;
+        in.needsOwner = true;
+        in.now = Now;
+        const BotLiveness res = classifyBotLiveness(in);
+        EXPECT_EQ(res.state, "waits");
+        EXPECT_FALSE(res.ended);
+    }
+
+    // now <= 0 must not treat a stale unarmed session as works.
+    {
+        BotLivenessInput in;
+        in.lockHeld = true;
+        in.hasSessionFile = true;
+        in.session.active = true;
+        in.session.nextArmed = false;
+        in.session.updatedAt = Now - 5000;
+        in.now = 0;
+        const BotLiveness res = classifyBotLiveness(in);
+        EXPECT_EQ(res.state, "quiet");
+        EXPECT_FALSE(res.ended);
+    }
+}
+
+TEST(Status, GatherStatusSurfacesSessionJsonAndLockLiveness)
+{
+    const TestDir dir("status-liveness");
+    TaskList list(dir.file("tasks.db"), [] {
+        return Now - 50;
+    });
+    const std::string asterDir = dir.dir("state/aster");
+    const std::string noctiDir = dir.dir("state/nocti");
+    const std::string pheeDir = dir.dir("state/phee");
+    const std::string vesperDir = dir.dir("state/vesper");
+    list.registerBot({"aster", "agy-1", "agy", "worker", "", asterDir, 0, {}, 0, {}});
+    list.registerBot({"nocti", "claude-1", "claude", "worker", "", noctiDir, 0, {}, 0, {}});
+    list.registerBot({"phee", "claude-2", "claude", "worker", "", pheeDir, 0, {}, 0, {}});
+    list.registerBot({"vesper", "agy-2", "agy", "worker", "", vesperDir, 0, {}, 0, {}});
+
+    // Aster: locked, active, discord_next armed, no owed -> quiet.
+    SessionState asterSess;
+    asterSess.bot = "aster";
+    asterSess.active = true;
+    asterSess.nextArmed = true;
+    asterSess.updatedAt = Now - 10;
+    ASSERT_TRUE(writeSessionState(sessionPath(asterDir), asterSess));
+
+    // Nocti: locked, active, 1 owed Discord message -> works.
+    SessionState noctiSess;
+    noctiSess.bot = "nocti";
+    noctiSess.active = true;
+    noctiSess.nextArmed = false;
+    noctiSess.updatedAt = Now - 20;
+    noctiSess.awaited.push_back({111, 222, Now - 20, 5});
+    ASSERT_TRUE(writeSessionState(sessionPath(noctiDir), noctiSess));
+
+    // Phee: locked, open question -> waits.
+    const Task t = list.add({"fix build", "/pw/workspace", "", "", "", {}, "cli", "", false});
+    list.claim(t.id, "phee", "claude-2");
+    list.ask(t.id, "phee", "Proceed?", {"yes", "no"});
+
+    // Vesper: unlocked with stale session.json active=true -> gone & ended=true.
+    SessionState vesperSess;
+    vesperSess.bot = "vesper";
+    vesperSess.active = true;
+    vesperSess.updatedAt = Now - 5;
+    ASSERT_TRUE(writeSessionState(sessionPath(vesperDir), vesperSess));
+
+    StatusSources sources;
+    sources.now = Now;
+    sources.slots = false;
+    sources.prWaits = false;
+    sources.sessions = false;
+    sources.locked = [&](const std::string& lock) {
+        return lock != vesperDir + "/vesper.lock";
+    };
+
+    const Json status = gatherStatus(list, sources);
+    ASSERT_EQ(status["bots"].size(), 4U);
+    EXPECT_EQ(status["bots"][0]["bot"], "aster");
+    EXPECT_EQ(status["bots"][0]["liveness"], "quiet");
+    EXPECT_FALSE(status["bots"][0]["ended"]);
+    EXPECT_TRUE(status["bots"][0]["next_armed"]);
+    EXPECT_EQ(status["bots"][0]["owed"], 0);
+
+    EXPECT_EQ(status["bots"][1]["bot"], "nocti");
+    EXPECT_EQ(status["bots"][1]["liveness"], "works");
+    EXPECT_FALSE(status["bots"][1]["ended"]);
+    EXPECT_EQ(status["bots"][1]["owed"], 1);
+
+    EXPECT_EQ(status["bots"][2]["bot"], "phee");
+    EXPECT_EQ(status["bots"][2]["liveness"], "waits");
+    EXPECT_FALSE(status["bots"][2]["ended"]);
+
+    EXPECT_EQ(status["bots"][3]["bot"], "vesper");
+    EXPECT_EQ(status["bots"][3]["liveness"], "gone");
+    EXPECT_TRUE(status["bots"][3]["ended"]);
+
+    // statusText treats ended=true as "no session" even when session (flock) is true.
+    Json synthetic = status;
+    synthetic["bots"][0]["session"] = true;
+    synthetic["bots"][0]["ended"] = true;
+    synthetic["bots"].push_back({{"bot", "tavi"},
+                                 {"agent", "router"},
+                                 {"models", "qwen"},
+                                 {"routed_today", 0},
+                                 {"session", true},
+                                 {"ended", true}});
+    const std::string rendered = statusText(synthetic, Now);
+    EXPECT_NE(rendered.find("aster   -      no session"), std::string::npos) << rendered;
+    EXPECT_NE(rendered.find("◆ tavi    no session"), std::string::npos) << rendered;
 }

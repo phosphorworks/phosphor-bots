@@ -7,6 +7,8 @@
 
 #include <gtest/gtest.h>
 
+#include <cstddef>
+
 #include <sqlite3.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -872,7 +874,7 @@ TEST(Tasks, AListOfTheFormat2GetsTheVerifierColumnsAndKeepsItsRows)
         EXPECT_EQ(list.bot("phee")->configDir, "/home/owner/.claude-phee");
     }
     const int current = formatOf(path);
-    EXPECT_EQ(current, 5);
+    EXPECT_EQ(current, 6);
     // The step is safe to repeat: with the old number, the columns that are there stay, with their values.
     runSql(path, "PRAGMA user_version = 2");
     {
@@ -933,7 +935,7 @@ TEST(Tasks, AListOfTheFormat3GetsTheAgentOfACallAndKeepsItsRows)
         EXPECT_EQ(list.asks()[0].agent, "agent-a");
     }
     const int current = formatOf(path);
-    EXPECT_EQ(current, 5);
+    EXPECT_EQ(current, 6);
     // The step is safe to repeat.
     runSql(path, "PRAGMA user_version = 3");
     {
@@ -1401,5 +1403,250 @@ TEST(Tasks, MigratesSchemaV4ToV5PreservingRows)
     EXPECT_EQ(loaded->umbrella, "");
     EXPECT_EQ(loaded->spawnState, "");
     EXPECT_EQ(loaded->workerPane, 0);
+    EXPECT_FALSE(loaded->dispatchAssigned);
     EXPECT_TRUE(upgraded.leaseForDispatch(1, "nocti", "phosphor-works", "/pw/workspace", 60));
+    EXPECT_TRUE(upgraded.get(1)->dispatchAssigned);
+}
+
+TEST(Tasks, MarkWorkerPaneExitedFreesSlotAndIsIdempotent)
+{
+    const TestDir dir("tasks-pane-exited");
+    std::int64_t clock = 10000;
+    TaskList list(dir.file("tasks.db"), [&clock] {
+        return clock;
+    });
+    list.setSetting("max-workers", "1");
+
+    const Task t1 = list.add({"first task", "/tmp/d", "", "", "", {}, "cli", "", false});
+    const Task t2 = list.add({"second task", "/tmp/d", "", "", "", {}, "cli", "", false});
+    ASSERT_TRUE(list.leaseForDispatch(t1.id, "aster", "pw", "/tmp/d", 60));
+    list.recordWorker(t1.id, 77, "worker-T-1", "running");
+    // Slot is full while t1 runs.
+    EXPECT_FALSE(list.leaseForDispatch(t2.id, "nocti", "pw", "/tmp/d", 60));
+
+    // Unrelated pane changes nothing.
+    EXPECT_TRUE(list.markWorkerPaneExited(999, "closed").empty());
+
+    // Closing pane 77 marks t1 exited, logs an event, clears pane/session, and frees the max-workers slot.
+    const std::size_t eventsBefore = list.events(t1.id).size();
+    const auto exited = list.markWorkerPaneExited(77, "worker pane closed");
+    ASSERT_EQ(exited.size(), 1U);
+    EXPECT_EQ(exited[0].id, t1.id);
+    EXPECT_EQ(exited[0].spawnState, "exited");
+    EXPECT_EQ(exited[0].workerPane, 0);
+    EXPECT_TRUE(exited[0].workerSession.empty());
+    EXPECT_EQ(exited[0].reason, "worker pane closed");
+    EXPECT_EQ(list.events(t1.id).size(), eventsBefore + 1);
+    EXPECT_EQ(list.events(t1.id).back().kind, "worker");
+    EXPECT_EQ(list.events(t1.id).back().detail, "exited");
+
+    // Repeated call is idempotent (no additional event).
+    EXPECT_TRUE(list.markWorkerPaneExited(77, "worker pane closed").empty());
+    EXPECT_EQ(list.events(t1.id).size(), eventsBefore + 1);
+
+    // Slot is now free for t2.
+    EXPECT_TRUE(list.leaseForDispatch(t2.id, "nocti", "pw", "/tmp/d", 60));
+}
+
+TEST(Tasks, ReleaseAndExpireSpawningLeasesPreventDeadlock)
+{
+    const TestDir dir("tasks-release-expire");
+    std::int64_t clock = 20000;
+    TaskList list(dir.file("tasks.db"), [&clock] {
+        return clock;
+    });
+    list.setSetting("max-workers", "1");
+
+    const Task t1 = list.add({"task 1", "/tmp/d", "", "", "", {}, "cli", "", false});
+    const Task t2 = list.add({"task 2", "/tmp/d", "", "", "", {}, "cli", "", false});
+    ASSERT_TRUE(list.leaseForDispatch(t1.id, "aster", "pw", "/tmp/d", 60));
+    EXPECT_FALSE(list.leaseForDispatch(t2.id, "nocti", "pw", "/tmp/d", 60));
+
+    // Invalid release state throws.
+    EXPECT_THROW(list.releaseSpawnLease(t1.id, "running"), TaskError);
+
+    // Releasing t1 to pending clears non-owner bot, logs dispatch_release, and frees max-workers immediately.
+    EXPECT_TRUE(list.releaseSpawnLease(t1.id, "pending", "rate limited"));
+    const Task afterRelease = *list.get(t1.id);
+    EXPECT_EQ(afterRelease.spawnState, "pending");
+    EXPECT_TRUE(afterRelease.bot.empty());
+    EXPECT_EQ(afterRelease.reason, "rate limited");
+    EXPECT_EQ(list.events(t1.id).back().kind, "dispatch_release");
+    // Repeat is idempotent no-op.
+    EXPECT_FALSE(list.releaseSpawnLease(t1.id, "pending", "rate limited"));
+
+    // Now t2 can lease and transition to running; releaseSpawnLease must never clobber a running worker.
+    ASSERT_TRUE(list.leaseForDispatch(t2.id, "nocti", "pw", "/tmp/d", 60));
+    list.recordWorker(t2.id, 15, "", "running");
+    EXPECT_FALSE(list.releaseSpawnLease(t2.id, "failed", "stale error"));
+    EXPECT_EQ(list.get(t2.id)->spawnState, "running");
+    EXPECT_EQ(list.get(t2.id)->workerPane, 15);
+
+    // Crashed/stale spawning lease expires cleanly past TTL, preserving owner-assigned bot while clearing non-owner.
+    list.setSetting("max-workers", "3");
+    const Task tOwner = list.add({"owner task", "/tmp/d", "phee", "", "owner", {}, "cli", "", false});
+    ASSERT_TRUE(list.leaseForDispatch(t1.id, "aster", "pw", "/tmp/d", 60));
+    ASSERT_TRUE(list.leaseForDispatch(tOwner.id, "phee", "pw", "/tmp/d", 60));
+    // Within TTL: nothing expires.
+    clock += 59;
+    EXPECT_EQ(list.expireStaleSpawningLeases(60), 0);
+    // Past TTL: both expire to pending; non-owner bot clears, owner bot stays.
+    clock += 2;
+    EXPECT_EQ(list.expireStaleSpawningLeases(60), 2);
+    EXPECT_EQ(list.get(t1.id)->spawnState, "pending");
+    EXPECT_TRUE(list.get(t1.id)->bot.empty());
+    EXPECT_EQ(list.events(t1.id).back().kind, "dispatch_expired");
+    EXPECT_EQ(list.get(tOwner.id)->spawnState, "pending");
+    EXPECT_EQ(list.get(tOwner.id)->bot, "phee");
+    // Repeat is idempotent.
+    EXPECT_EQ(list.expireStaleSpawningLeases(60), 0);
+}
+
+TEST(Tasks, ReconcileWorkersRespectsGraceLivePanesAndDetachedSessions)
+{
+    const TestDir dir("tasks-reconcile");
+    std::int64_t clock = 30000;
+    TaskList list(dir.file("tasks.db"), [&clock] {
+        return clock;
+    });
+
+    const Task paneDead = list.add({"pane dead", "/tmp/d", "", "", "", {}, "cli", "", false});
+    const Task paneAlive = list.add({"pane alive", "/tmp/d", "", "", "", {}, "cli", "", false});
+    const Task sessDead = list.add({"sess dead", "/tmp/d", "", "", "", {}, "cli", "", false});
+    const Task sessAlive = list.add({"sess alive", "/tmp/d", "", "", "", {}, "cli", "", false});
+    const Task dualAliveBySess = list.add({"dual alive by sess", "/tmp/d", "", "", "", {}, "cli", "", false});
+    const Task inGrace = list.add({"in grace", "/tmp/d", "", "", "", {}, "cli", "", false});
+
+    list.recordWorker(paneDead.id, 10, "", "running");
+    list.recordWorker(paneAlive.id, 11, "", "running");
+    list.recordWorker(sessDead.id, 0, "worker-dead", "running");
+    list.recordWorker(sessAlive.id, 0, "worker-alive", "running");
+    list.recordWorker(dualAliveBySess.id, 12, "worker-detached", "running");
+
+    // Advance past 30s grace for the first five, then start inGrace inside grace window.
+    clock += 35;
+    list.recordWorker(inGrace.id, 13, "", "running");
+
+    // Fail-safe: unknown inventory reaps nothing.
+    LiveInventory unknown;
+    EXPECT_TRUE(list.reconcileWorkers(unknown, 30).empty());
+
+    // Only panes known (sessions unknown): paneDead is reaped, sessDead & dualAliveBySess are kept fail-safe.
+    LiveInventory panesOnly;
+    panesOnly.panesKnown = true;
+    panesOnly.panes = {11};
+    const auto first = list.reconcileWorkers(panesOnly, 30);
+    ASSERT_EQ(first.size(), 1U);
+    EXPECT_EQ(first[0].id, paneDead.id);
+    EXPECT_EQ(list.get(paneDead.id)->spawnState, "exited");
+    EXPECT_EQ(list.get(paneDead.id)->workerPane, 0);
+    EXPECT_EQ(list.get(sessDead.id)->spawnState, "running");
+    EXPECT_EQ(list.get(dualAliveBySess.id)->spawnState, "running");
+    EXPECT_EQ(list.get(inGrace.id)->spawnState, "running");
+
+    // Both panes and sessions known: sessDead is reaped; paneAlive, sessAlive, dualAliveBySess and inGrace survive.
+    LiveInventory full;
+    full.panesKnown = true;
+    full.panes = {11};
+    full.sessionsKnown = true;
+    full.sessions = {"worker-alive", "worker-detached"};
+    const auto second = list.reconcileWorkers(full, 30);
+    ASSERT_EQ(second.size(), 1U);
+    EXPECT_EQ(second[0].id, sessDead.id);
+    EXPECT_EQ(list.get(sessDead.id)->spawnState, "exited");
+    EXPECT_TRUE(list.get(sessDead.id)->workerSession.empty());
+    EXPECT_EQ(list.get(paneAlive.id)->spawnState, "running");
+    EXPECT_EQ(list.get(sessAlive.id)->spawnState, "running");
+    EXPECT_EQ(list.get(dualAliveBySess.id)->spawnState, "running");
+    EXPECT_EQ(list.get(inGrace.id)->spawnState, "running");
+
+    // Once grace window passes, inGrace is reaped too.
+    clock += 31;
+    const auto third = list.reconcileWorkers(full, 30);
+    ASSERT_EQ(third.size(), 1U);
+    EXPECT_EQ(third[0].id, inGrace.id);
+    EXPECT_EQ(list.get(inGrace.id)->spawnState, "exited");
+}
+
+TEST(Tasks, DispatchAssignedFlagOwnershipReleaseAndReconcileEdgeCases)
+{
+    const TestDir dir("tasks-dispatch-assigned");
+    std::int64_t clock = 40000;
+    TaskList list(dir.file("tasks.db"), [&clock] {
+        return clock;
+    });
+    list.setSetting("max-workers", "4");
+
+    // Owner-sized task (--big, routeStep="owner", no bot): dispatch assigns bot and marks dispatchAssigned=true.
+    const Task sized = list.add({"big feature", "/tmp/d", "", "big", "owner", {}, "cli", "", false});
+    ASSERT_TRUE(list.leaseForDispatch(sized.id, "aster", "pw", "/tmp/d", 60));
+    EXPECT_TRUE(list.get(sized.id)->dispatchAssigned);
+    EXPECT_EQ(list.get(sized.id)->bot, "aster");
+
+    // Expected-bot mismatch must not release another bot's spawning lease.
+    EXPECT_FALSE(list.releaseSpawnLease(sized.id, "pending", "wrong bot", "nocti"));
+    EXPECT_EQ(list.get(sized.id)->spawnState, "spawning");
+    EXPECT_EQ(list.get(sized.id)->bot, "aster");
+
+    // Matching expectedBot releases to pending and clears dispatch-assigned bot even though routeStep=="owner".
+    EXPECT_TRUE(list.releaseSpawnLease(sized.id, "pending", "retry elsewhere", "aster"));
+    EXPECT_EQ(list.get(sized.id)->spawnState, "pending");
+    EXPECT_TRUE(list.get(sized.id)->bot.empty());
+    EXPECT_FALSE(list.get(sized.id)->dispatchAssigned);
+
+    // Owner-sized task leased again and released to failed preserves dispatch-assigned bot for diagnostics.
+    ASSERT_TRUE(list.leaseForDispatch(sized.id, "aster", "pw", "/tmp/d", 60));
+    EXPECT_TRUE(list.releaseSpawnLease(sized.id, "failed", "launch failed", "aster"));
+    EXPECT_EQ(list.get(sized.id)->spawnState, "failed");
+    EXPECT_EQ(list.get(sized.id)->bot, "aster");
+
+    // Owner-assigned task (--bot phee / give) preserves bot on pending release and expiry.
+    const Task owned = list.add({"owner bot task", "/tmp/d", "phee", "", "owner", {}, "cli", "", false});
+    ASSERT_TRUE(list.leaseForDispatch(owned.id, "phee", "pw", "/tmp/d", 60));
+    EXPECT_FALSE(list.get(owned.id)->dispatchAssigned);
+    EXPECT_TRUE(list.releaseSpawnLease(owned.id, "pending", "rate limited", "phee"));
+    EXPECT_EQ(list.get(owned.id)->bot, "phee");
+
+    // Owner-sized task with expired lease clears bot on expiry and allows failover to another bot.
+    const Task sized2 = list.add({"big failover", "/tmp/d", "", "big", "owner", {}, "cli", "", false});
+    ASSERT_TRUE(list.leaseForDispatch(sized2.id, "aster", "pw", "/tmp/d", 60));
+    clock += 61;
+    EXPECT_EQ(list.expireStaleSpawningLeases(60), 1);
+    EXPECT_TRUE(list.get(sized2.id)->bot.empty());
+    EXPECT_FALSE(list.get(sized2.id)->dispatchAssigned);
+    EXPECT_TRUE(list.leaseForDispatch(sized2.id, "nocti", "pw", "/tmp/d", 60));
+
+    // sessionsKnown-only (panesKnown=false) reaps session-only worker while keeping pane-only & dual workers.
+    const Task sessOnly = list.add({"sess only", "/tmp/d", "", "", "", {}, "cli", "", false});
+    const Task paneOnly = list.add({"pane only", "/tmp/d", "", "", "", {}, "cli", "", false});
+    const Task dualGone = list.add({"dual gone", "/tmp/d", "", "", "", {}, "cli", "", false});
+    const Task finished = list.add({"finished task", "/tmp/d", "", "", "", {}, "cli", "", false});
+    list.recordWorker(sessOnly.id, 0, "dead-sess", "running");
+    list.recordWorker(paneOnly.id, 55, "", "running");
+    list.recordWorker(dualGone.id, 56, "dual-sess", "running");
+    list.recordWorker(finished.id, 57, "fin-sess", "running");
+    list.claim(finished.id, "nocti", "claude-1");
+    list.finish(finished.id, "nocti", "done");
+
+    clock += 35;
+    LiveInventory sessionsOnly;
+    sessionsOnly.sessionsKnown = true;
+    sessionsOnly.sessions = {"other"};
+    const auto reapedSess = list.reconcileWorkers(sessionsOnly, 30);
+    ASSERT_EQ(reapedSess.size(), 1U);
+    EXPECT_EQ(reapedSess[0].id, sessOnly.id);
+    EXPECT_EQ(list.get(paneOnly.id)->spawnState, "running");
+    EXPECT_EQ(list.get(dualGone.id)->spawnState, "running");
+
+    // Dual-tracked worker is reaped when both pane and session disappear; finished task is untouched.
+    LiveInventory bothEmpty;
+    bothEmpty.panesKnown = true;
+    bothEmpty.sessionsKnown = true;
+    const auto reapedBoth = list.reconcileWorkers(bothEmpty, 30);
+    ASSERT_EQ(reapedBoth.size(), 2U);
+    EXPECT_EQ(list.get(paneOnly.id)->spawnState, "exited");
+    EXPECT_EQ(list.get(dualGone.id)->spawnState, "exited");
+    EXPECT_EQ(list.get(finished.id)->state, "done");
+    EXPECT_EQ(list.get(finished.id)->workerPane, 57);
+    EXPECT_TRUE(list.markWorkerPaneExited(57, "closed").empty());
 }
