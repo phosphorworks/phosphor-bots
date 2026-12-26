@@ -5,7 +5,9 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <deque>
+#include <future>
 
 using namespace Bots;
 using std::chrono::milliseconds;
@@ -148,4 +150,210 @@ TEST(Discord, AnAvatarNeedsAUserAndAHash)
     EXPECT_EQ(avatarUrl({{"id", "5"}, {"avatar", "abc"}}), "https://cdn.discordapp.com/avatars/5/abc.png?size=64");
     EXPECT_EQ(avatarUrl({{"id", "5"}, {"avatar", nullptr}}), "");
     EXPECT_EQ(avatarUrl({{"avatar", "abc"}}), "");
+}
+
+TEST(Discord, RestMutexIsReleasedDuring429Sleep)
+{
+    std::promise<void> sleeping;
+    std::promise<void> releaseSleep;
+    auto releaseFuture = releaseSleep.get_future().share();
+    std::atomic<int> channelCalls{0};
+    std::atomic<int> interactionCalls{0};
+
+    Discord discord(
+        "TOKEN", "test/1",
+        [&](const HttpRequest& request) -> HttpResponse {
+            if (request.url.find("/channels/10/messages") != std::string::npos) {
+                if (channelCalls.fetch_add(1) == 0)
+                    return {429, {}, R"({"retry_after": 5.0, "global": false})", {}};
+                return {200, {}, R"({"id": "101"})", {}};
+            }
+            if (request.url.find("/interactions/77/tok/callback") != std::string::npos) {
+                interactionCalls.fetch_add(1);
+                return {204, {}, "", {}};
+            }
+            return {404, {}, "{}", {}};
+        },
+        [&](milliseconds) {
+            sleeping.set_value();
+            releaseFuture.wait();
+        });
+
+    auto slowCall = std::async(std::launch::async, [&] {
+        return discord.send(10, {{"content", "hello"}});
+    });
+    std::future<DiscordResult> fastCall;
+    struct ReleaseGuard
+    {
+        std::promise<void>& promise;
+        bool done = false;
+        void release()
+        {
+            if (!done) {
+                done = true;
+                promise.set_value();
+            }
+        }
+        ~ReleaseGuard()
+        {
+            release();
+        }
+    } releaseGuard{releaseSleep};
+
+    // Wait until the rate-limited call is actively sleeping in 429 backoff.
+    ASSERT_EQ(sleeping.get_future().wait_for(std::chrono::seconds(2)), std::future_status::ready);
+
+    // A concurrent REST call on another route (e.g. slash-command callback) must proceed immediately.
+    fastCall = std::async(std::launch::async, [&] {
+        return discord.call("POST", "/interactions/77/tok/callback", Json{{"type", 4}});
+    });
+    ASSERT_EQ(fastCall.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    EXPECT_EQ(fastCall.get().status, 204);
+    EXPECT_EQ(interactionCalls.load(), 1);
+
+    // Unblock the 429 sleep and confirm the rate-limited call retries and succeeds.
+    releaseGuard.release();
+    ASSERT_EQ(slowCall.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    const DiscordResult slowResult = slowCall.get();
+    EXPECT_TRUE(slowResult.ok());
+    EXPECT_EQ(slowResult.body["id"], "101");
+    EXPECT_EQ(channelCalls.load(), 2);
+}
+
+TEST(Discord, SyncGuildCommandsSkipsPutWhenNormalizedDefinitionsMatch)
+{
+    const Json desired = Json::array(
+        {{{"name", "nocti"},
+          {"description", "Nocti command"},
+          {"options",
+           Json::array({{{"type", 1},
+                         {"name", "allow"},
+                         {"description", "Allow a member"},
+                         {"options",
+                          Json::array({{{"type", 6}, {"name", "user"}, {"description", "Member"}, {"required", true}},
+                                       {{"type", 3},
+                                        {"name", "time"},
+                                        {"description", "Duration"},
+                                        {"required", false},
+                                        {"choices", Json::array({{{"name", "1 day"}, {"value", "1d"}}})}}})}}})}}});
+
+    // Discord's GET response includes server-assigned metadata and omits default required=false.
+    const Json registered = Json::array(
+        {{{"id", "999111"},
+          {"application_id", "900"},
+          {"guild_id", "1"},
+          {"version", "123456"},
+          {"type", 1},
+          {"name", "nocti"},
+          {"description", "Nocti command"},
+          {"default_member_permissions", nullptr},
+          {"nsfw", false},
+          {"options",
+           Json::array({{{"type", 1},
+                         {"name", "allow"},
+                         {"description", "Allow a member"},
+                         {"options",
+                          Json::array({{{"type", 6}, {"name", "user"}, {"description", "Member"}, {"required", true}},
+                                       {{"type", 3},
+                                        {"name", "time"},
+                                        {"description", "Duration"},
+                                        {"choices", Json::array({{{"name", "1 day"}, {"value", "1d"}}})}}})}}})}}});
+
+    EXPECT_TRUE(Discord::sameCommands(registered, desired));
+
+    Fake fake;
+    fake.answers.push_back({200, {}, registered.dump(), {}});
+    auto discord = fake.discord();
+    const DiscordResult result = discord.syncGuildCommands(900, 1, desired);
+    EXPECT_TRUE(result.ok());
+    ASSERT_EQ(fake.requests.size(), 1u) << "PUT must be skipped when commands match";
+    EXPECT_EQ(fake.requests[0].method, "GET");
+}
+
+TEST(Discord, SyncGuildCommandsIssuesPutWhenDefinitionDiffersOrGetFails)
+{
+    const Json desired = Json::array(
+        {{{"name", "nocti"},
+          {"description", "Updated description"},
+          {"options",
+           Json::array({{{"type", 1}, {"name", "help"}, {"description", "Show help"}, {"options", Json::array()}}})}}});
+    const Json stale =
+        Json::array({{{"id", "1"},
+                      {"name", "nocti"},
+                      {"description", "Old description"},
+                      {"options", Json::array({{{"type", 1}, {"name", "help"}, {"description", "Show help"}}})}}});
+
+    EXPECT_FALSE(Discord::sameCommands(stale, desired));
+
+    // Changed description -> GET then PUT.
+    {
+        Fake fake;
+        fake.answers.push_back({200, {}, stale.dump(), {}});
+        fake.answers.push_back({200, {}, desired.dump(), {}});
+        auto discord = fake.discord();
+        const DiscordResult result = discord.syncGuildCommands(900, 1, desired);
+        EXPECT_TRUE(result.ok());
+        ASSERT_EQ(fake.requests.size(), 2u);
+        EXPECT_EQ(fake.requests[0].method, "GET");
+        EXPECT_EQ(fake.requests[1].method, "PUT");
+    }
+
+    // Changed option required / added option / modified choice / permissions -> diff detects each.
+    {
+        Json withOption = desired;
+        withOption[0]["options"][0]["options"].push_back(
+            {{"type", 3},
+             {"name", "topic"},
+             {"description", "Topic"},
+             {"required", false},
+             {"choices", Json::array({{{"name", "Build"}, {"value", "build"}}})}});
+        EXPECT_FALSE(Discord::sameCommands(desired, withOption));
+
+        Json requiredFlipped = withOption;
+        requiredFlipped[0]["options"][0]["options"][0]["required"] = true;
+        EXPECT_FALSE(Discord::sameCommands(withOption, requiredFlipped));
+
+        Json choiceMutated = withOption;
+        choiceMutated[0]["options"][0]["options"][0]["choices"][0]["value"] = "tests";
+        EXPECT_FALSE(Discord::sameCommands(withOption, choiceMutated));
+
+        Json withPerms = desired;
+        withPerms[0]["default_member_permissions"] = "8";
+        EXPECT_FALSE(Discord::sameCommands(desired, withPerms));
+    }
+
+    // Reordered multi-command arrays match when definitions are identical.
+    {
+        const Json alpha = {{"name", "alpha"}, {"description", "First"}};
+        const Json beta = {{"name", "beta"}, {"description", "Second"}};
+        EXPECT_TRUE(Discord::sameCommands(Json::array({beta, alpha}), Json::array({alpha, beta})));
+    }
+
+    // Non-object elements in malformed GET response do not throw and fall back to PUT.
+    {
+        const Json malformed = Json::array({nullptr, 42, "bad"});
+        EXPECT_FALSE(Discord::sameCommands(malformed, desired));
+        Fake fake;
+        fake.answers.push_back({200, {}, malformed.dump(), {}});
+        fake.answers.push_back({200, {}, desired.dump(), {}});
+        auto discord = fake.discord();
+        const DiscordResult result = discord.syncGuildCommands(900, 1, desired);
+        EXPECT_TRUE(result.ok());
+        ASSERT_EQ(fake.requests.size(), 2u);
+        EXPECT_EQ(fake.requests[0].method, "GET");
+        EXPECT_EQ(fake.requests[1].method, "PUT");
+    }
+
+    // GET fails (403) -> falls back cleanly to PUT.
+    {
+        Fake fake;
+        fake.answers.push_back({403, {}, R"({"message":"Forbidden"})", {}});
+        fake.answers.push_back({200, {}, desired.dump(), {}});
+        auto discord = fake.discord();
+        const DiscordResult result = discord.syncGuildCommands(900, 1, desired);
+        EXPECT_TRUE(result.ok());
+        ASSERT_EQ(fake.requests.size(), 2u);
+        EXPECT_EQ(fake.requests[0].method, "GET");
+        EXPECT_EQ(fake.requests[1].method, "PUT");
+    }
 }

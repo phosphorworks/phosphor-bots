@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <new>
 #include <stdexcept>
 
 #include <curl/curl.h>
@@ -14,6 +15,8 @@
 namespace Bots {
 
 namespace {
+
+constexpr std::size_t MaxPooledHandles = 8;
 
 size_t writeBody(char* data, size_t size, size_t count, void* user)
 {
@@ -53,16 +56,21 @@ void initHttp()
 }
 
 CurlTransport::CurlTransport(std::chrono::seconds timeout)
-    : m_curl(curl_easy_init())
-    , m_timeout(timeout)
+    : m_timeout(timeout)
 {
-    if (!m_curl)
+    m_handles.reserve(MaxPooledHandles);
+    CURL* curl = curl_easy_init();
+    if (!curl)
         throw std::runtime_error("curl_easy_init failed");
+    m_handles.push_back(curl);
 }
 
 CurlTransport::~CurlTransport()
 {
-    curl_easy_cleanup(static_cast<CURL*>(m_curl));
+    const std::lock_guard lock(m_mutex);
+    for (void* handle : m_handles)
+        curl_easy_cleanup(static_cast<CURL*>(handle));
+    m_handles.clear();
 }
 
 bool loopbackUrl(const std::string& url)
@@ -88,12 +96,51 @@ HttpResponse CurlTransport::operator()(const HttpRequest& request)
             request.url.find('/', request.url.find("://") == std::string::npos ? 0 : request.url.find("://") + 3);
         refuseUnderTest("the HTTP request " + request.method + " " + request.url.substr(0, path));
     }
-    CURL* curl = static_cast<CURL*>(m_curl);
+    CURL* curl = nullptr;
+    {
+        const std::lock_guard lock(m_mutex);
+        if (!m_handles.empty()) {
+            curl = static_cast<CURL*>(m_handles.back());
+            m_handles.pop_back();
+        }
+    }
+    if (!curl) {
+        curl = curl_easy_init();
+        if (!curl)
+            throw std::runtime_error("curl_easy_init failed");
+    }
+    struct HandleGuard
+    {
+        std::mutex& mutex;
+        std::vector<void*>& handles;
+        CURL* handle;
+        ~HandleGuard()
+        {
+            // Reset before pooling so no option pointer (error buffer, headers,
+            // body pointers) dangles; connection, TLS and DNS caches stay intact.
+            curl_easy_reset(handle);
+            bool pooled = false;
+            {
+                const std::lock_guard lock(mutex);
+                if (handles.size() < MaxPooledHandles) {
+                    handles.push_back(handle);
+                    pooled = true;
+                }
+            }
+            if (!pooled)
+                curl_easy_cleanup(handle);
+        }
+    } guard{m_mutex, m_handles, curl};
     curl_easy_reset(curl);
     HttpResponse response;
-    curl_slist* headers = nullptr;
-    for (const auto& header : request.headers)
-        headers = curl_slist_append(headers, header.c_str());
+    std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers(nullptr, curl_slist_free_all);
+    for (const auto& header : request.headers) {
+        curl_slist* next = curl_slist_append(headers.get(), header.c_str());
+        if (!next)
+            throw std::bad_alloc();
+        headers.release();
+        headers.reset(next);
+    }
     char error[CURL_ERROR_SIZE] = {};
 
     curl_easy_setopt(curl, CURLOPT_URL, request.url.c_str());
@@ -110,7 +157,7 @@ HttpResponse CurlTransport::operator()(const HttpRequest& request)
         curl_easy_setopt(curl, CURLOPT_POSTFIELDS, request.body.data());
         curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, curl_off_t(request.body.size()));
     }
-    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers.get());
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeBody);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response.body);
     curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, writeHeader);
@@ -124,7 +171,6 @@ HttpResponse CurlTransport::operator()(const HttpRequest& request)
     curl_easy_setopt(curl, CURLOPT_MAXFILESIZE_LARGE, curl_off_t(32) << 20);
 
     const CURLcode code = curl_easy_perform(curl);
-    curl_slist_free_all(headers);
     if (code != CURLE_OK) {
         response.status = 0;
         response.error = error[0] ? error : curl_easy_strerror(code);

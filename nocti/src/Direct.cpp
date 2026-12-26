@@ -28,7 +28,7 @@ DirectPolicy::DirectPolicy(std::chrono::minutes interval, std::string path, Now 
 
 bool DirectPolicy::needsInterval(const std::optional<Target>& target) const
 {
-    return !target || target->own || target->level == Level::Allowed;
+    return !target || target->own || target->level == Level::Allowed || target->level == Level::Agent;
 }
 
 std::string DirectPolicy::refusal(const std::optional<Target>& target)

@@ -84,6 +84,120 @@ bool allDigits(std::string_view text)
     });
 }
 
+std::string stringField(const Json& object, const char* key)
+{
+    if (!object.is_object() || !object.contains(key) || !object[key].is_string())
+        return {};
+    return object[key].get<std::string>();
+}
+
+int intField(const Json& object, const char* key, int fallback)
+{
+    if (!object.is_object() || !object.contains(key) || !object[key].is_number_integer())
+        return fallback;
+    return object[key].get<int>();
+}
+
+bool boolField(const Json& object, const char* key, bool fallback)
+{
+    if (!object.is_object() || !object.contains(key) || !object[key].is_boolean())
+        return fallback;
+    return object[key].get<bool>();
+}
+
+Json localizationsField(const Json& object, const char* key)
+{
+    if (!object.is_object() || !object.contains(key) || !object[key].is_object())
+        return Json::object();
+    return object[key];
+}
+
+Json normalizeChoice(const Json& choice)
+{
+    if (!choice.is_object())
+        return Json::object();
+    return {
+        {"name", stringField(choice, "name")},
+        {"value", choice.contains("value") ? choice["value"] : Json()},
+        {"name_localizations", localizationsField(choice, "name_localizations")},
+    };
+}
+
+Json normalizeOption(const Json& option)
+{
+    if (!option.is_object())
+        return Json::object();
+    Json choices = Json::array();
+    if (option.contains("choices") && option["choices"].is_array()) {
+        for (const auto& choice : option["choices"])
+            choices.push_back(normalizeChoice(choice));
+    }
+    Json options = Json::array();
+    if (option.contains("options") && option["options"].is_array()) {
+        for (const auto& sub : option["options"])
+            options.push_back(normalizeOption(sub));
+    }
+    Json channelTypes = Json::array();
+    if (option.contains("channel_types") && option["channel_types"].is_array())
+        channelTypes = option["channel_types"];
+    return {
+        {"type", intField(option, "type", 0)},
+        {"name", stringField(option, "name")},
+        {"description", stringField(option, "description")},
+        {"required", boolField(option, "required", false)},
+        {"autocomplete", boolField(option, "autocomplete", false)},
+        {"choices", std::move(choices)},
+        {"options", std::move(options)},
+        {"channel_types", std::move(channelTypes)},
+        {"min_value", option.contains("min_value") ? option["min_value"] : Json()},
+        {"max_value", option.contains("max_value") ? option["max_value"] : Json()},
+        {"min_length", option.contains("min_length") ? option["min_length"] : Json()},
+        {"max_length", option.contains("max_length") ? option["max_length"] : Json()},
+        {"name_localizations", localizationsField(option, "name_localizations")},
+        {"description_localizations", localizationsField(option, "description_localizations")},
+    };
+}
+
+Json normalizeCommand(const Json& command)
+{
+    if (!command.is_object())
+        return Json::object();
+    Json options = Json::array();
+    if (command.contains("options") && command["options"].is_array()) {
+        for (const auto& option : command["options"])
+            options.push_back(normalizeOption(option));
+    }
+    Json defaultPermissions = nullptr;
+    if (command.contains("default_member_permissions") && command["default_member_permissions"].is_string())
+        defaultPermissions = command["default_member_permissions"];
+    return {
+        {"type", intField(command, "type", 1)},
+        {"name", stringField(command, "name")},
+        {"description", stringField(command, "description")},
+        {"default_member_permissions", std::move(defaultPermissions)},
+        {"nsfw", boolField(command, "nsfw", false)},
+        {"options", std::move(options)},
+        {"name_localizations", localizationsField(command, "name_localizations")},
+        {"description_localizations", localizationsField(command, "description_localizations")},
+    };
+}
+
+std::vector<Json> normalizeCommandList(const Json& list)
+{
+    std::vector<Json> normalized;
+    normalized.reserve(list.size());
+    for (const auto& command : list)
+        normalized.push_back(normalizeCommand(command));
+    std::sort(normalized.begin(), normalized.end(), [](const Json& a, const Json& b) {
+        const std::string nameA = stringField(a, "name");
+        const std::string nameB = stringField(b, "name");
+        if (nameA != nameB)
+            return nameA < nameB;
+        return intField(a, "type", 1) < intField(b, "type", 1);
+    });
+    return normalized;
+}
+
 } // namespace
 
 std::optional<Snowflake> parseSnowflake(std::string_view text)
@@ -195,10 +309,18 @@ DiscordResult Discord::call(const std::string& method, const std::string& path, 
 
     DiscordResult result;
     for (int attempt = 0; attempt < MaxTries; ++attempt) {
-        const auto now = Clock::now();
-        auto ready = std::max(m_globalReady, m_routeReady[route]);
-        if (ready > now)
-            m_sleep(std::chrono::duration_cast<std::chrono::milliseconds>(ready - now));
+        std::chrono::milliseconds wait{0};
+        {
+            const std::lock_guard lock(m_restMutex);
+            const auto now = Clock::now();
+            auto ready = m_globalReady;
+            if (const auto it = m_routeReady.find(route); it != m_routeReady.end() && it->second > ready)
+                ready = it->second;
+            if (ready > now)
+                wait = std::chrono::duration_cast<std::chrono::milliseconds>(ready - now);
+        }
+        if (wait > std::chrono::milliseconds(0))
+            m_sleep(wait);
 
         const HttpResponse response = m_transport(request);
         result.status = response.status;
@@ -207,18 +329,41 @@ DiscordResult Discord::call(const std::string& method, const std::string& path, 
         if (result.body.is_discarded())
             result.body = Json();
 
-        if (response.header("x-ratelimit-remaining") == "0")
-            m_routeReady[route] = Clock::now() + secondsText(response.header("x-ratelimit-reset-after"));
+        if (response.header("x-ratelimit-remaining") == "0") {
+            const auto now = Clock::now();
+            const auto resetAt = now + secondsText(response.header("x-ratelimit-reset-after"));
+            const std::lock_guard lock(m_restMutex);
+            auto& entry = m_routeReady[route];
+            if (resetAt > entry)
+                entry = resetAt;
+            if (m_routeReady.size() > 512) {
+                std::erase_if(m_routeReady, [&](const auto& item) {
+                    return item.second <= now;
+                });
+            }
+        }
 
         if (response.status == 429) {
-            std::chrono::milliseconds wait = secondsText(response.header("retry-after"));
+            std::chrono::milliseconds retryWait = secondsText(response.header("retry-after"));
             if (result.body.is_object() && result.body.contains("retry_after")
                 && result.body["retry_after"].is_number())
-                wait = secondsText(std::to_string(result.body["retry_after"].get<double>()));
+                retryWait = secondsText(std::to_string(result.body["retry_after"].get<double>()));
             const bool global = response.header("x-ratelimit-global") == "true"
                 || (result.body.is_object() && result.body.value("global", false));
-            (global ? m_globalReady : m_routeReady[route]) = Clock::now() + wait;
-            Log::info("discord", "{} {}: rate limited, waiting {} ms{}", method, route, wait.count(),
+            const auto now = Clock::now();
+            const auto readyAt = now + retryWait;
+            {
+                const std::lock_guard lock(m_restMutex);
+                auto& entry = global ? m_globalReady : m_routeReady[route];
+                if (readyAt > entry)
+                    entry = readyAt;
+                if (!global && m_routeReady.size() > 512) {
+                    std::erase_if(m_routeReady, [&](const auto& item) {
+                        return item.second <= now;
+                    });
+                }
+            }
+            Log::info("discord", "{} {}: rate limited, waiting {} ms{}", method, route, retryWait.count(),
                       global ? " (global)" : "");
             continue;
         }
@@ -226,7 +371,8 @@ DiscordResult Discord::call(const std::string& method, const std::string& path, 
             // Discord's own trouble, or the network's: a short wait, then again.
             Log::info("discord", "{} {}: {} {}", method, route, response.status,
                       response.status == 0 ? response.error : std::string("server error"));
-            m_sleep(std::chrono::milliseconds(1000 << attempt));
+            if (attempt + 1 < MaxTries)
+                m_sleep(std::chrono::milliseconds(1000 << attempt));
             continue;
         }
         return result;
@@ -254,6 +400,11 @@ DiscordResult Discord::remove(Snowflake channel, Snowflake message)
     return call("DELETE", std::format("/channels/{}/messages/{}", channel, message));
 }
 
+DiscordResult Discord::message(Snowflake channel, Snowflake id)
+{
+    return call("GET", std::format("/channels/{}/messages/{}", channel, id));
+}
+
 DiscordResult Discord::messages(Snowflake channel, Snowflake before)
 {
     if (before)
@@ -264,6 +415,26 @@ DiscordResult Discord::messages(Snowflake channel, Snowflake before)
 DiscordResult Discord::gatewayBot()
 {
     return call("GET", "/gateway/bot");
+}
+
+bool Discord::sameCommands(const Json& registered, const Json& desired)
+{
+    if (!registered.is_array() || !desired.is_array())
+        return false;
+    return normalizeCommandList(registered) == normalizeCommandList(desired);
+}
+
+DiscordResult Discord::syncGuildCommands(Snowflake application, Snowflake guild, const Json& commands)
+{
+    const std::string path = std::format("/applications/{}/guilds/{}/commands", application, guild);
+    const DiscordResult existing = call("GET", path);
+    if (existing.ok() && existing.body.is_array() && sameCommands(existing.body, commands)) {
+        Log::info("discord", "guild {} commands already match, skipping PUT", guild);
+        return existing;
+    }
+    if (!existing.ok())
+        Log::info("discord", "GET {} failed ({}), falling back to PUT", path, existing.status);
+    return call("PUT", path, commands);
 }
 
 } // namespace Bots

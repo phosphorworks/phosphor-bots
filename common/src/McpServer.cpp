@@ -322,8 +322,10 @@ Json McpServer::runToolBody(const std::string& serverName, const Tool& tool, con
     try {
         const Json answer = tool.cancelableCall ? tool.cancelableCall(arguments, cancelled) : tool.call(arguments);
         return {{"content",
-                 Json::array(
-                     {{{"type", "text"}, {"text", answer.is_string() ? answer.get<std::string>() : answer.dump(2)}}})}};
+                 Json::array({{{"type", "text"},
+                               {"text",
+                                answer.is_string() ? answer.get<std::string>()
+                                                   : answer.dump(2, ' ', false, Json::error_handler_t::replace)}}})}};
     } catch (const ToolError& error) {
         return {{"content", Json::array({{{"type", "text"}, {"text", error.what()}}})}, {"isError", true}};
     } catch (const std::exception& error) {

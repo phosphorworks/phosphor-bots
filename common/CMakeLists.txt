@@ -30,6 +30,7 @@ if(BUILD_TESTING)
         tests/DiscordTest.cpp
         tests/EventLoopTest.cpp
         tests/GatewaySessionTest.cpp
+        tests/GatewayTest.cpp
         tests/GitHubAppTest.cpp
         tests/GitHubTest.cpp
         tests/HttpServerTest.cpp

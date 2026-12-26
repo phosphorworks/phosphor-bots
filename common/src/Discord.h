@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -59,9 +60,11 @@ struct DiscordResult
     }
 };
 
-/// Discord's REST API, v10, for one thread. It waits as Discord's rate limits
-/// say: a route's bucket when its X-RateLimit-Remaining reaches 0, and the
-/// Retry-After of a 429 (each route, or every route for a global one).
+/// Discord's REST API, v10. Safe for concurrent callers when @p transport is
+/// thread-safe. It waits as Discord's rate limits say: a route's bucket when
+/// its X-RateLimit-Remaining reaches 0, and the Retry-After of a 429 (each
+/// route, or every route for a global one), releasing its lock while sleeping
+/// or waiting on the network.
 class Discord
 {
 public:
@@ -69,6 +72,8 @@ public:
 
     /// @p userAgent: "name/version (+home page)", in Discord's DiscordBot form.
     Discord(std::string token, std::string userAgent, HttpTransport transport, Sleep sleep = {});
+    Discord(const Discord&) = delete;
+    Discord& operator=(const Discord&) = delete;
 
     DiscordResult call(const std::string& method, const std::string& path, const Json& body = nullptr);
     /// With @p files, the body goes as multipart/form-data: @p body is its
@@ -80,10 +85,20 @@ public:
     DiscordResult send(Snowflake channel, Json message, std::optional<Snowflake> replyTo = std::nullopt);
     DiscordResult edit(Snowflake channel, Snowflake message, const Json& content);
     DiscordResult remove(Snowflake channel, Snowflake message);
+    /// GET a single message in @p channel.
+    DiscordResult message(Snowflake channel, Snowflake message);
     /// Up to 100 messages before @p before (0: the newest).
     DiscordResult messages(Snowflake channel, Snowflake before = 0);
     /// GET /gateway/bot: where to connect, and how many sessions are left.
     DiscordResult gatewayBot();
+
+    /// Registers guild application commands only when the registered set
+    /// differs from @p commands (after normalizing Discord's defaults and
+    /// server-assigned fields). Falls back to PUT when GET fails.
+    DiscordResult syncGuildCommands(Snowflake application, Snowflake guild, const Json& commands);
+
+    /// Whether @p registered (from GET guild commands) matches @p desired.
+    static bool sameCommands(const Json& registered, const Json& desired);
 
     /// The route a request counts against: the path with each id but the
     /// channel's (and the webhook's, the guild's) replaced, as Discord buckets
@@ -95,6 +110,7 @@ private:
     std::string m_userAgent;
     HttpTransport m_transport;
     Sleep m_sleep;
+    std::mutex m_restMutex;
     std::map<std::string, Clock::time_point> m_routeReady;
     Clock::time_point m_globalReady{};
 };

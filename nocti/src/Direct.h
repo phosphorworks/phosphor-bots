@@ -34,7 +34,7 @@ struct Target
 /// | --- | --- |
 /// | the owner | up to 3 replies to that message (in DMs, only in his) |
 /// | someone he trusts | up to 3 replies to that message |
-/// | someone he allowed, or nothing (a post of its own), or Nocti's own message | once an interval |
+/// | someone he allowed, an agent, or nothing (a post of its own), or Nocti's own message | once an interval |
 /// | a stranger, or a message with a caution | never: a draft |
 ///
 /// What it has done is kept in direct.json (the last day), so a restart

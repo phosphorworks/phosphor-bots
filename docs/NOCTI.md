@@ -137,7 +137,7 @@ A post with `direct` goes out at once, with no draft, only where these rules let
 | --- | --- |
 | a message of the owner | up to 3 replies to that message; in DMs, only in his |
 | a message of someone he trusts | up to 3 replies to that message |
-| a message of someone he allowed, Nocti's own message, or nothing (a post of its own) | once an interval (`NOCTI_DIRECT_MINUTES`, 30), one interval for all of them |
+| a message of someone he allowed, an agent, Nocti's own message, or nothing (a post of its own) | once an interval (`NOCTI_DIRECT_MINUTES`, 30), one interval for all of them |
 | a stranger's message, a message the pre-harness gave a caution, another person's DM | never: a draft |
 
 Each `message` event's `reply` attribute says how an answer to it goes: `direct, 3 left`, `direct from 14:30 UTC
@@ -300,14 +300,14 @@ bot's `source` is its ID.
 
 | `kind` | When | Its attributes |
 | --- | --- | --- |
-| `message` | a message addressed to Nocti (a mention of it or of a role it answers to, a reply to Nocti, a DM) from the owner or someone he trusts or allowed, within their weight, past the pre-harness | `author`, `author_id`, `channel`, `channel_name`, `message_id`, `reply_to`, `trust`, `heard`, `caution`, `let_through_by`, `attachments`, `reply`, `tone`, `mode` (away from home), `channel_kind` (`agents` in an agent channel) |
+| `message` | a message or real edit (`MESSAGE_UPDATE` with changed text) addressed to Nocti (a mention of it or of a role it answers to, a reply to Nocti, a DM) from the owner, someone he trusts or allowed, or an agent, within their weight, past the pre-harness | `author`, `author_id`, `channel`, `channel_name`, `message_id`, `reply_to`, `trust`, `heard`, `caution`, `let_through_by`, `attachments`, `reply`, `tone`, `mode` (away from home), `channel_kind` (`agents` in an agent channel), `edited` (`true` on an edit) |
 | `draft` | the owner or the approver answered a draft | `draft`, `status` (`sent`, `not sent`), `by` (`owner`, `approver`), `channel`, `message_id` |
 | `queued` | a queued post went at its turn, or failed | `mark`, `status` (`sent`, `failed`), `channel`, `message_id` |
 | `dm` | a stranger wrote to Nocti in DMs: their name, never their words | `author`, `author_id` |
 | `reaction` | a reaction on one of Nocti's own posts by the owner, someone he trusts or an agent (in the agent channels, within its weight); never the owner's check mark or cross that answers a draft or a permission card | `author`, `author_id`, `trust`, `heard`, `emoji`, `meaning` (`seen`, `agree`, `done`, `working`, `no`, `unclear`: 👀 👍 ✅ ⏳ ❌ ❓, or a drawn emoji that the persona's `reactions` name, or whose name holds the word, as `phee_thumbsup`), `message_id`, `channel`, `channel_kind` |
 | `verdict` | a verifier run of a task of the bot ended. The text has the count of the goals that are met, and each goal that is not met with its note. For `failed`, the text has the reason | `task`, `result` (`met`, `not met`, `failed`) |
 | `answer` | the owner answered a question that the bot asked with `task_ask`. The text has the task, the question and the answer | `task`, `question` (its number) |
-| `notice` | the pre-harness rejected a message; the owner trusted, untrusted, allowed or denied someone; an ice; a change of the mode, the approver or a tone, or one that ran out; held posts released | `user`, `user_id`, `rule`, `trust`, `ice`, `mode`, `until`, `approver`, `tone`, `channel`, `held` |
+| `notice` | the pre-harness rejected a message, the owner changed trust or allow or ice, a mode or approver or tone changed or ran out, held posts released, or the gateway disconnected or recovered | `user`, `user_id`, `rule`, `trust`, `ice`, `mode`, `until`, `approver`, `tone`, `channel`, `held`, `gateway` (`disconnected`, `recovered`), `resumable`, `reason`, `code`, `resumed`, `downtime_ms` |
 | `error` | the gateway stopped for good; `/nocti` could not be registered | |
 
 ## `/nocti`

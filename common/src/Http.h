@@ -7,6 +7,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -37,8 +38,9 @@ struct HttpResponse
 /// Sends one request and waits for its answer. The tests give a fake.
 using HttpTransport = std::function<HttpResponse(const HttpRequest&)>;
 
-/// A transport through libcurl: one handle, reused for its connections, for
-/// one thread. HTTPS only to the hosts the caller names; no redirects.
+/// A transport through libcurl: a pool of easy handles reused for their
+/// connections, safe for concurrent threads. HTTPS only to the hosts the caller
+/// names; no redirects.
 class CurlTransport
 {
 public:
@@ -50,7 +52,8 @@ public:
     HttpResponse operator()(const HttpRequest& request);
 
 private:
-    void* m_curl;
+    std::mutex m_mutex;
+    std::vector<void*> m_handles;
     std::chrono::seconds m_timeout;
 };
 
