@@ -37,6 +37,8 @@ constexpr std::uintmax_t MaxUpload = 10ULL << 20; // what Discord takes in one p
 constexpr std::size_t KeptRecent = 500;
 constexpr std::size_t KeptEvents = 500;
 constexpr std::size_t KeptSeenContent = 1000;
+constexpr std::size_t KeptRecoveredDrafts = 500;
+constexpr std::size_t KeptAnsweredMessages = 500;
 constexpr long long MaxAttachment = 64LL << 20;
 constexpr auto DraftRecheck = std::chrono::seconds(15);
 constexpr auto TickEvery = std::chrono::seconds(5);
@@ -425,6 +427,13 @@ Bot::Bot(Config config, HttpTransport transport, McpServer& mcp, People::Now now
         loadExtras();
     }
     syncInterval();
+    if (!m_passive) {
+        {
+            const std::lock_guard lock(m_mutex);
+            m_sessionActive = true;
+        }
+        saveSessionState(true);
+    }
 }
 
 Bot::~Bot()
@@ -432,6 +441,92 @@ Bot::~Bot()
     stop();
     if (m_lockFd >= 0)
         ::close(m_lockFd);
+}
+
+std::chrono::steady_clock::time_point Bot::monotonicNow() const
+{
+    return steadyNow ? steadyNow() : std::chrono::steady_clock::now();
+}
+
+void Bot::waitChanged(std::unique_lock<std::recursive_mutex>& lock, std::chrono::steady_clock::time_point until)
+{
+    if (steadyNow)
+        m_changed.wait_for(lock, pollInterval);
+    else
+        m_changed.wait_until(lock, until);
+}
+
+SessionState Bot::sessionState() const
+{
+    const std::lock_guard lock(m_mutex);
+    SessionState state;
+    state.format = 1;
+    state.bot = m_config.bot;
+    state.harness = !m_config.harness.empty()    ? m_config.harness
+        : m_mcp.client() == "antigravity-client" ? std::string("agy")
+                                                 : std::string("claude");
+    state.active = m_sessionActive && !m_passive;
+    state.lastSeq = m_lastDeliveredSeq;
+    state.nextArmed = m_nextWaiters > 0;
+    state.updatedAt = m_now();
+    state.awaited = m_awaited.items();
+    return state;
+}
+
+bool Bot::nextArmed() const
+{
+    const std::lock_guard lock(m_mutex);
+    return m_nextWaiters > 0;
+}
+
+bool Bot::hasDraftWaiter(Snowflake id) const
+{
+    const std::lock_guard lock(m_mutex);
+    const auto it = m_drafts.find(id);
+    if (it == m_drafts.end())
+        return false;
+    return std::any_of(it->second.waiterCancels.begin(), it->second.waiterCancels.end(),
+                       [](const std::atomic<bool>* flag) {
+                           return flag && !flag->load();
+                       });
+}
+
+void Bot::markAnswered(Snowflake message)
+{
+    if (!message)
+        return;
+    bool changed = false;
+    {
+        const std::lock_guard lock(m_mutex);
+        changed = m_awaited.clear(message);
+        if (m_answeredMessages.insert(message).second) {
+            m_answeredOrder.push_back(message);
+            while (m_answeredOrder.size() > KeptAnsweredMessages) {
+                m_answeredMessages.erase(m_answeredOrder.front());
+                m_answeredOrder.pop_front();
+            }
+        }
+    }
+    if (changed)
+        saveSessionState(true);
+}
+
+void Bot::saveSessionState(bool active)
+{
+    if (m_config.stateDir.empty() || m_passive)
+        return;
+    const std::string path = sessionPath(m_config.stateDir);
+    const std::lock_guard fileLock(m_sessionFileMutex);
+    const SessionLock fileFlock(m_config.stateDir);
+    SessionState snapshot = sessionState();
+    snapshot.active = active && snapshot.active;
+    if (!snapshot.active)
+        snapshot.nextArmed = false;
+    const SessionState existing = readSessionState(path);
+    snapshot.lastHookEvent = existing.lastHookEvent;
+    snapshot.lastHookAt = existing.lastHookAt;
+    snapshot.sessionId = existing.sessionId;
+    writeSessionState(path, snapshot);
 }
 
 std::string Bot::passiveReason() const
@@ -461,21 +556,25 @@ void Bot::wakeWaiters()
 
 bool Bot::takeOver()
 {
-    const std::lock_guard lock(m_mutex);
-    if (!m_passive)
-        return true;
-    if (!m_waitsForLock || ::flock(m_lockFd, LOCK_EX | LOCK_NB) != 0)
-        return false;
-    m_waitsForLock = false;
-    m_passive = false;
-    loadExtras(); // what the session before saved
-    Log::info(m_config.bot, "the session that held {} ended; this one takes it", m_config.name);
+    {
+        const std::lock_guard lock(m_mutex);
+        if (!m_passive)
+            return true;
+        if (!m_waitsForLock || ::flock(m_lockFd, LOCK_EX | LOCK_NB) != 0)
+            return false;
+        m_waitsForLock = false;
+        m_passive = false;
+        m_sessionActive = true;
+        loadExtras(); // what the session before saved
+        Log::info(m_config.bot, "the session that held {} ended; this one takes it", m_config.name);
+    }
+    saveSessionState(true);
     return true;
 }
 
 void Bot::start()
 {
-    const std::lock_guard guard(m_mutex);
+    std::unique_lock guard(m_mutex);
     if (m_gateway || m_stopTicker)
         return;
     if (m_passive) {
@@ -483,12 +582,16 @@ void Bot::start()
             m_lockWaiter = std::thread([this] {
                 std::unique_lock waitLock(m_mutex);
                 while (!m_stopTicker) {
+                    waitLock.unlock();
                     if (takeOver()) {
                         emit(std::format("The session that held {} ended: this one drives it now.", m_config.name),
                              {{"kind", "notice"}});
                         start();
                         return;
                     }
+                    waitLock.lock();
+                    if (m_stopTicker)
+                        return;
                     m_changed.wait_for(waitLock, LockRetryEvery, [this] {
                         return m_stopTicker;
                     });
@@ -510,7 +613,6 @@ void Bot::start()
     constexpr int EmojiIntent = 1 << 3;
     m_gateway->setIntents(GatewaySession::Intents | GatewaySession::DirectAndReactionIntents | EmojiIntent);
     m_gateway->start();
-    writeLine(true);
     if (!m_ticker.joinable()) {
         m_ticker = std::thread([this] {
             std::unique_lock lock(m_mutex);
@@ -528,22 +630,29 @@ void Bot::start()
             }
         });
     }
+    guard.unlock();
+    writeLine(true);
 }
 
 void Bot::stop()
 {
+    bool wasActive = false;
     {
         const std::lock_guard lock(m_mutex);
         m_stopTicker = true;
+        wasActive = m_sessionActive;
+        m_sessionActive = false;
+        m_nextWaiters = 0;
     }
     m_changed.notify_all();
     if (m_lockWaiter.joinable())
         m_lockWaiter.join();
     if (m_ticker.joinable())
         m_ticker.join();
-    if (!m_passive && !m_config.stateDir.empty()) {
+    if (wasActive && !m_passive && !m_config.stateDir.empty()) {
         std::error_code error; // no running bot: no line
         std::filesystem::remove(m_config.stateDir + "/line", error);
+        saveSessionState(false);
     }
     if (m_gateway)
         m_gateway->stop();
@@ -692,17 +801,32 @@ std::string Bot::clientLabel() const
     return "Claude Code";
 }
 
-void Bot::emit(const std::string& content, std::map<std::string, std::string> meta)
+std::uint64_t Bot::emit(const std::string& content, std::map<std::string, std::string> meta, Snowflake awaitedChannel,
+                        Snowflake awaitedMessage)
 {
+    const bool pushChannel = m_mcp.usesChannel();
+    std::uint64_t seq = 0;
+    bool awaitedChanged = false;
     {
         const std::lock_guard lock(m_mutex);
-        const std::uint64_t seq = ++m_nextEventSeq;
-        m_events.push_back({seq, content, meta});
+        seq = ++m_nextEventSeq;
+        Event ev{seq, content, meta, awaitedChannel, awaitedMessage, m_now(), monotonicNow(), false};
+        if (awaitedChannel && awaitedMessage && pushChannel) {
+            if (!m_answeredMessages.contains(awaitedMessage)) {
+                m_awaited.add(awaitedChannel, awaitedMessage, ev.receivedAt, seq);
+                awaitedChanged = true;
+            }
+            ev.awaitedTracked = true;
+        }
+        m_events.push_back(std::move(ev));
         if (m_events.size() > KeptEvents)
             m_events.pop_front();
     }
+    if (awaitedChanged)
+        saveSessionState(true);
     m_changed.notify_all();
     m_mcp.channel(content, meta);
+    return seq;
 }
 
 void Bot::tell(const std::string& content, std::map<std::string, std::string> meta)
@@ -1127,26 +1251,234 @@ void Bot::message(const Json& data, bool edited)
             cautions += (cautions.empty() ? "" : "; ") + caution;
         meta["caution"] = cautions;
     }
-    emit(content, std::move(meta));
+    if (edited) {
+        const std::lock_guard lock(m_mutex);
+        m_answeredMessages.erase(id);
+    }
+    emit(content, std::move(meta), channel, id);
 }
 
 void Bot::reaction(const Json& data)
 {
     const Snowflake user = idOf(data, "user_id");
     const Snowflake message = idOf(data, "message_id");
+    const Snowflake channel = idOf(data, "channel_id");
+    const bool dm = !data.contains("guild_id");
     const std::string emoji = data.contains("emoji") && data["emoji"].is_object() && data["emoji"]["name"].is_string()
         ? data["emoji"]["name"].get<std::string>()
         : "";
     if (!user || user == m_me.load() || emoji.empty())
         return;
     if (emoji == Approve || emoji == Refuse) {
-        if (answer(user, message, emoji))
+        if (answer(user, message, emoji, channel, dm))
             return;
     }
     heardReaction(data, user, message, emoji);
 }
 
-bool Bot::answer(Snowflake user, Snowflake message, const std::string& emoji)
+void Bot::rememberRecoveredDraft(Snowflake id)
+{
+    if (!id || !m_recoveredDrafts.insert(id).second)
+        return;
+    m_recoveredDraftOrder.push_back(id);
+    while (m_recoveredDraftOrder.size() > KeptRecoveredDrafts) {
+        m_recoveredDrafts.erase(m_recoveredDraftOrder.front());
+        m_recoveredDraftOrder.pop_front();
+    }
+}
+
+bool Bot::recoverDraft(Snowflake dm, Snowflake messageId, bool approved)
+{
+    {
+        const std::lock_guard lock(m_mutex);
+        if (m_drafts.contains(messageId) || m_recoveredDrafts.contains(messageId)
+            || m_recoveringDrafts.contains(messageId))
+            return true;
+        m_recoveringDrafts.insert(messageId);
+    }
+    struct InFlightGuard
+    {
+        std::recursive_mutex& mutex;
+        std::set<Snowflake>& inFlight;
+        Snowflake id;
+        ~InFlightGuard()
+        {
+            const std::lock_guard lock(mutex);
+            inFlight.erase(id);
+        }
+    } guard{m_mutex, m_recoveringDrafts, messageId};
+
+    const DiscordResult fetched = m_discord.message(dm, messageId);
+    if (!fetched.ok() || !fetched.body.is_object())
+        return false;
+    const Snowflake me = m_me.load();
+    const Snowflake authorId = fetched.body.contains("author") ? idOf(fetched.body["author"], "id") : 0;
+    if (!me || authorId != me)
+        return false;
+    if (!fetched.body.contains("embeds") || !fetched.body["embeds"].is_array() || fetched.body["embeds"].empty()
+        || !fetched.body["embeds"][0].is_object())
+        return false;
+
+    const Json& embed = fetched.body["embeds"][0];
+    const std::string title =
+        embed.contains("title") && embed["title"].is_string() ? embed["title"].get<std::string>() : std::string();
+    if (title != Card::PendingDraftTitle) {
+        if (title == "Posted" || title.starts_with("Not sent")) {
+            const std::lock_guard lock(m_mutex);
+            rememberRecoveredDraft(messageId);
+            return true;
+        }
+        return false;
+    }
+
+    const std::string footer = embed.contains("footer") && embed["footer"].is_object()
+            && embed["footer"].contains("text") && embed["footer"]["text"].is_string()
+        ? embed["footer"]["text"].get<std::string>()
+        : std::string();
+    const auto route = Card::parseDraftFooter(footer);
+
+    const auto finish = [&](const Json& card, const std::string& status, Snowflake targetChannel, Snowflake replyTo,
+                            Snowflake posted, const std::string& eventText) {
+        const DiscordResult patched = rest("PATCH", std::format("/channels/{}/messages/{}", dm, messageId),
+                                           Json{{"embeds", Json::array({card})}});
+        if (!patched.ok())
+            Log::info(m_config.bot, "failed to update recovered draft card {} ({})", messageId, patched.status);
+        {
+            const std::lock_guard lock(m_mutex);
+            rememberRecoveredDraft(messageId);
+            if (posted)
+                m_ownMessages.insert(posted);
+        }
+        if (status == "sent" && replyTo)
+            markAnswered(replyTo);
+        m_changed.notify_all();
+        std::map<std::string, std::string> meta = {{"kind", "draft"},
+                                                   {"draft", std::to_string(messageId)},
+                                                   {"status", status},
+                                                   {"by", "owner"},
+                                                   {"recovered", "true"}};
+        if (targetChannel)
+            meta["channel"] = std::to_string(targetChannel);
+        if (posted)
+            meta["message_id"] = std::to_string(posted);
+        std::string textOut = eventText;
+        if (!patched.ok()) {
+            meta["card_update_failed"] = "true";
+            textOut += " (DM card update failed)";
+        }
+        emit(textOut, std::move(meta));
+    };
+
+    if (!route) {
+        const Json card = {
+            {"title", "Not sent: cannot recover draft"},
+            {"color", Brand::Rose},
+            {"description", "The draft routing metadata is missing or invalid. Ask the session to send a new draft."}};
+        finish(card, "not sent", 0, 0, 0, "The draft was not sent (cannot recover draft routing metadata).");
+        return true;
+    }
+
+    if (!approved) {
+        const Json card = {{"title", "Not sent"}, {"color", Brand::Slate}, {"description", "Dropped by the owner."}};
+        finish(card, "not sent", route->channel, route->replyTo, 0, "The draft was not sent (the owner dropped it).");
+        return true;
+    }
+
+    const bool hasAttachments = route->hasFiles
+        || (fetched.body.contains("attachments") && fetched.body["attachments"].is_array()
+            && !fetched.body["attachments"].empty());
+    if (hasAttachments) {
+        const Json card = {{"title", "Not sent: cannot recover draft"},
+                           {"color", Brand::Rose},
+                           {"description",
+                            "The draft carried attachments that cannot be recovered after a restart. Ask the session "
+                            "to send a new draft."}};
+        finish(card, "not sent", route->channel, route->replyTo, 0,
+               "The draft was not sent (attachments cannot be recovered after a restart).");
+        return true;
+    }
+
+    const bool hasUnsupported = fetched.body["embeds"].size() > 1
+        || (fetched.body.contains("sticker_items") && fetched.body["sticker_items"].is_array()
+            && !fetched.body["sticker_items"].empty())
+        || (fetched.body.contains("poll") && !fetched.body["poll"].is_null());
+    if (hasUnsupported) {
+        const Json card = {{"title", "Not sent: cannot recover draft"},
+                           {"color", Brand::Rose},
+                           {"description",
+                            "The draft carried fields that cannot be recovered after a restart. Ask the session to "
+                            "send a new draft."}};
+        finish(card, "not sent", route->channel, route->replyTo, 0,
+               "The draft was not sent (unsupported draft fields cannot be recovered after a restart).");
+        return true;
+    }
+
+    const std::string text = fetched.body.contains("content") && fetched.body["content"].is_string()
+        ? fetched.body["content"].get<std::string>()
+        : std::string();
+    if (text.empty() || text.size() > MaxText) {
+        const Json card = {
+            {"title", "Not sent: cannot recover draft"},
+            {"color", Brand::Rose},
+            {"description",
+             "The draft text is empty or exceeds Discord's limit. Ask the session to send a new draft."}};
+        finish(card, "not sent", route->channel, route->replyTo, 0,
+               "The draft was not sent (draft text is missing or too long).");
+        return true;
+    }
+
+    if (!mayUse(route->channel)) {
+        const Json card = {
+            {"title", "Not sent: channel not allowed"},
+            {"color", Brand::Rose},
+            {"description", std::format("Channel {} is not allowed by NOCTI_CHANNELS.", route->channel)}};
+        finish(card, "not sent", route->channel, route->replyTo, 0,
+               std::format("The draft was not sent (channel {} is not allowed).", route->channel));
+        return true;
+    }
+
+    const char* home = std::getenv("HOME");
+    const auto hits = Outbound::check(text, m_config.token, home ? home : "");
+    if (!hits.empty()) {
+        std::string named;
+        for (const auto& hit : hits)
+            if (named.find(hit.rule) == std::string::npos)
+                named += (named.empty() ? "" : ", ") + hit.rule;
+        const Json card = {{"title", "Not sent: hits outbound rules"},
+                           {"color", Brand::Rose},
+                           {"description",
+                            std::format("The recovered draft hits the outbound rules ({}). Ask the session to send a "
+                                        "new draft.",
+                                        named)}};
+        finish(card, "not sent", route->channel, route->replyTo, 0,
+               std::format("The draft was not sent (recovered draft hits outbound rules: {}).", named));
+        return true;
+    }
+
+    Json body = {{"content", text}, {"allowed_mentions", pingsOf(text)}};
+    if (route->replyTo)
+        body["message_reference"] = {{"message_id", std::to_string(route->replyTo)}, {"fail_if_not_exists", false}};
+    const DiscordResult result = rest("POST", std::format("/channels/{}/messages", route->channel), body);
+    const Snowflake posted = result.ok() ? idOf(result.body, "id") : 0;
+    if (posted) {
+        const auto info = channelInfo(route->channel);
+        const std::string postedLink = link(info ? info->guild : 0, route->channel, posted);
+        const Json card = {{"title", "Posted"},
+                           {"url", postedLink},
+                           {"color", Brand::Purple},
+                           {"description", std::format("In <#{}>. Approved by the owner.", route->channel)}};
+        finish(card, "sent", route->channel, route->replyTo, posted,
+               std::format("the owner approved the draft; it is posted: {}", postedLink));
+    } else {
+        const Json card = {{"title", "Not sent: Discord refused it"},
+                           {"color", Brand::Rose},
+                           {"description", std::format("{} {}", result.status, result.body.dump().substr(0, 300))}};
+        finish(card, "not sent", route->channel, route->replyTo, 0, "The draft was not sent (Discord refused it).");
+    }
+    return true;
+}
+
+bool Bot::answer(Snowflake user, Snowflake message, const std::string& emoji, Snowflake channel, bool dm)
 {
     if (user == m_config.owner) {
         std::string request;
@@ -1161,11 +1493,15 @@ bool Bot::answer(Snowflake user, Snowflake message, const std::string& emoji)
         }
     }
     Snowflake draft = 0;
+    bool knownOwnerDraft = false;
     {
         const std::lock_guard lock(m_mutex);
         if (user == m_config.owner) {
-            if (const auto it = m_drafts.find(message); it != m_drafts.end() && it->second.status == "waiting")
-                draft = message;
+            if (const auto it = m_drafts.find(message); it != m_drafts.end()) {
+                knownOwnerDraft = true;
+                if (it->second.status == "waiting")
+                    draft = message;
+            }
         } else if (user == m_away.approver()) {
             // The approver's answer counts on their own copy, while their time runs.
             if (const auto copy = m_copies.find(message); copy != m_copies.end()) {
@@ -1175,10 +1511,39 @@ bool Bot::answer(Snowflake user, Snowflake message, const std::string& emoji)
             }
         }
     }
-    if (!draft)
-        return false;
-    decide(draft, emoji == Approve, user);
-    return true;
+    if (draft) {
+        decide(draft, emoji == Approve, user);
+        return true;
+    }
+    if (knownOwnerDraft)
+        return true;
+    if (user == m_config.owner && dm && channel && channel == ownerDm()) {
+        // Wait for any in-flight makeDraft() to finish registering its owner DM card before attempting stateless
+        // recovery.
+        Snowflake pendingDraft = 0;
+        bool foundOwnerDraft = false;
+        {
+            std::unique_lock lock(m_mutex);
+            m_changed.wait(lock, [&] {
+                return m_creatingDrafts == 0 || m_drafts.contains(message) || m_stopTicker;
+            });
+            if (m_stopTicker)
+                return false;
+            if (const auto it = m_drafts.find(message); it != m_drafts.end()) {
+                foundOwnerDraft = true;
+                if (it->second.status == "waiting")
+                    pendingDraft = message;
+            }
+        }
+        if (pendingDraft) {
+            decide(pendingDraft, emoji == Approve, user);
+            return true;
+        }
+        if (foundOwnerDraft)
+            return true;
+        return recoverDraft(channel, message, emoji == Approve);
+    }
+    return false;
 }
 
 void Bot::heardReaction(const Json& data, Snowflake user, Snowflake message, const std::string& emoji)
@@ -1288,13 +1653,6 @@ void Bot::decide(Snowflake id, bool approved, Snowflake by)
         rest("PATCH", std::format("/channels/{}/messages/{}", draft.copyDm, draft.copy),
              Json{{"embeds", Json::array({card})}});
     draft.files.clear(); // decided: the bytes are not needed again
-    {
-        const std::lock_guard lock(m_mutex);
-        m_drafts[id] = draft;
-        if (draft.posted)
-            m_ownMessages.insert(draft.posted);
-    }
-    m_changed.notify_all();
     std::map<std::string, std::string> meta = {{"kind", "draft"},
                                                {"draft", std::to_string(id)},
                                                {"status", draft.status},
@@ -1302,10 +1660,34 @@ void Bot::decide(Snowflake id, bool approved, Snowflake by)
                                                {"by", owner ? "owner" : "approver"}};
     if (draft.posted)
         meta["message_id"] = std::to_string(draft.posted);
-    emit(draft.status == "sent"
-             ? std::format("{} approved the draft; it is posted: {}", who, draft.link)
-             : std::format("The draft was not sent ({}).", approved ? "Discord refused it" : who + " dropped it"),
-         std::move(meta));
+    const std::string eventText = draft.status == "sent"
+        ? std::format("{} approved the draft; it is posted: {}", who, draft.link)
+        : std::format("The draft was not sent ({}).", approved ? "Discord refused it" : who + " dropped it");
+    bool suppressEmit = false;
+    {
+        const std::lock_guard lock(m_mutex);
+        const auto it = m_drafts.find(id);
+        if (it != m_drafts.end()) {
+            draft.waiterCancels = std::move(it->second.waiterCancels);
+            draft.deliveredToWaiter = it->second.deliveredToWaiter;
+        }
+        const bool hasLiveWaiter =
+            std::any_of(draft.waiterCancels.begin(), draft.waiterCancels.end(), [](const std::atomic<bool>* flag) {
+                return flag && !flag->load();
+            });
+        if (hasLiveWaiter) {
+            suppressEmit = true;
+            draft.suppressedEmit = true;
+            draft.suppressedContent = eventText;
+            draft.suppressedMeta = meta;
+        }
+        m_drafts[id] = draft;
+        if (draft.posted)
+            m_ownMessages.insert(draft.posted);
+    }
+    m_changed.notify_all();
+    if (!suppressEmit)
+        emit(eventText, std::move(meta));
 }
 
 void Bot::checkDraft(Snowflake id)
@@ -2020,16 +2402,16 @@ Json Bot::wait(const Json& arguments, const std::atomic<bool>& cancelled)
         if (message.value("trust", "") != m_config.name)
             return {{"message", message}};
     }
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+    const auto deadline = monotonicNow() + std::chrono::seconds(seconds);
     std::unique_lock lock(m_mutex);
-    while (std::chrono::steady_clock::now() < deadline && !m_mcp.stopping() && !cancelled) {
+    while (monotonicNow() < deadline && !m_mcp.stopping() && !m_stopTicker && !cancelled) {
         for (const auto& message : m_recent) {
             if (message.value("channel", "") == std::to_string(channel)
                 && parseSnowflake(message.value("id", "")).value_or(0) > after
                 && message.value("trust", "") != m_config.name)
                 return {{"message", message}};
         }
-        m_changed.wait_for(lock, pollInterval);
+        waitChanged(lock, std::min(deadline, monotonicNow() + pollInterval));
     }
     return {{"message", nullptr}, {"waited", seconds}};
 }
@@ -2050,21 +2432,56 @@ Json Bot::next(const Json& arguments, const std::atomic<bool>& cancelled)
             throw ToolError("wait must be an integer (0 to 3600)");
         seconds = std::clamp(arguments["wait"].get<int>(), 0, 3600);
     }
-    const auto deadline = bounded ? std::chrono::steady_clock::now() + std::chrono::seconds(seconds)
-                                  : std::chrono::steady_clock::time_point::max();
+    const auto deadline =
+        bounded ? monotonicNow() + std::chrono::seconds(seconds) : std::chrono::steady_clock::time_point::max();
+
+    struct NextWaiterGuard
+    {
+        Bot& bot;
+        bool armed = false;
+        void releaseUnlocked()
+        {
+            if (!armed)
+                return;
+            armed = false;
+            {
+                const std::lock_guard guard(bot.m_mutex);
+                if (bot.m_nextWaiters > 0)
+                    --bot.m_nextWaiters;
+            }
+            bot.saveSessionState(true);
+        }
+        ~NextWaiterGuard()
+        {
+            releaseUnlocked();
+        }
+    } waiterGuard{*this};
+
     std::unique_lock lock(m_mutex);
     // If the MCP server restarted since the caller's last seq, resync from 0 so new events are not skipped.
     const bool reset = after > m_nextEventSeq;
     const std::uint64_t effectiveAfter = reset ? 0 : after;
+    const auto countPending = [&]() -> std::size_t {
+        std::size_t count = 0;
+        for (const auto& ev : m_events)
+            if (ev.seq > effectiveAfter)
+                ++count;
+        return count;
+    };
     const auto collect = [&]() -> Json {
         Json list = Json::array();
         std::uint64_t lastSeq = effectiveAfter;
         std::uint64_t dropped = 0;
         if (effectiveAfter > 0 && !m_events.empty() && m_events.front().seq > effectiveAfter + 1)
             dropped = m_events.front().seq - effectiveAfter - 1;
-        for (const auto& ev : m_events) {
+        for (auto& ev : m_events) {
             if (ev.seq <= effectiveAfter)
                 continue;
+            if (ev.awaitedChannel && ev.awaitedMessage && !ev.awaitedTracked) {
+                ev.awaitedTracked = true;
+                if (!m_answeredMessages.contains(ev.awaitedMessage))
+                    m_awaited.add(ev.awaitedChannel, ev.awaitedMessage, ev.receivedAt, ev.seq);
+            }
             Json meta = Json::object();
             for (const auto& [key, value] : ev.meta)
                 if (!value.empty())
@@ -2079,31 +2496,122 @@ Json Bot::next(const Json& arguments, const std::atomic<bool>& cancelled)
         }
         if (list.empty())
             lastSeq = std::max(effectiveAfter, m_nextEventSeq);
+        m_lastDeliveredSeq = std::max(m_lastDeliveredSeq, lastSeq);
         Json out = {{"events", std::move(list)}, {"last_seq", lastSeq}, {"dropped", dropped}};
         if (reset)
             out["reset"] = true;
         return out;
     };
-    while (true) {
+
+    const auto stoppingOrCancelled = [&]() {
+        return cancelled || m_mcp.stopping() || m_stopTicker;
+    };
+    const auto cancelledBatch = [&]() -> Json {
+        Json out = {{"events", Json::array()}, {"last_seq", effectiveAfter}, {"dropped", 0}, {"cancelled", true}};
+        if (reset)
+            out["reset"] = true;
+        return out;
+    };
+    const auto arrivalRange =
+        [&]() -> std::pair<std::chrono::steady_clock::time_point, std::chrono::steady_clock::time_point> {
+        bool found = false;
+        std::chrono::steady_clock::time_point first{};
+        std::chrono::steady_clock::time_point last{};
+        for (const auto& ev : m_events) {
+            if (ev.seq <= effectiveAfter)
+                continue;
+            if (!found) {
+                first = ev.arrivedAt;
+                last = ev.arrivedAt;
+                found = true;
+            } else {
+                last = ev.arrivedAt;
+            }
+        }
+        if (!found) {
+            const auto now = monotonicNow();
+            return {now, now};
+        }
+        return {first, last};
+    };
+
+    if (stoppingOrCancelled())
+        return cancelledBatch();
+
+    if (countPending() > 0 || (bounded && seconds == 0)) {
         Json batch = collect();
-        if (!batch["events"].empty())
-            return batch;
-        if (bounded && seconds == 0)
-            return batch;
-        if (cancelled || m_mcp.stopping()) {
-            batch["cancelled"] = true;
-            return batch;
-        }
-        const auto now = std::chrono::steady_clock::now();
-        if (bounded && now >= deadline) {
-            batch["timed_out"] = true;
-            return batch;
-        }
-        if (bounded)
-            m_changed.wait_until(lock, std::min(deadline, now + pollInterval));
-        else
-            m_changed.wait_for(lock, pollInterval);
+        const bool hadEvents = !batch["events"].empty();
+        lock.unlock();
+        if (hadEvents)
+            saveSessionState(true);
+        return batch;
     }
+
+    ++m_nextWaiters;
+    waiterGuard.armed = true;
+    lock.unlock();
+    saveSessionState(true);
+    lock.lock();
+
+    bool gotFirst = false;
+    while (true) {
+        if (stoppingOrCancelled()) {
+            Json batch = cancelledBatch();
+            lock.unlock();
+            waiterGuard.releaseUnlocked();
+            return batch;
+        }
+        if (countPending() > 0) {
+            gotFirst = true;
+            break;
+        }
+        const auto now = monotonicNow();
+        if (bounded && now >= deadline) {
+            Json batch = collect();
+            batch["timed_out"] = true;
+            lock.unlock();
+            waiterGuard.releaseUnlocked();
+            return batch;
+        }
+        waitChanged(lock, bounded ? std::min(deadline, now + pollInterval) : now + pollInterval);
+    }
+
+    // Coalesce a rapid burst arriving within burstQuiet, capped at burstMax so continuous traffic cannot starve
+    // delivery. Arrival times are stamped in emit() so burst windows are deterministic under injected clocks.
+    if (gotFirst && burstQuiet > std::chrono::milliseconds::zero() && !stoppingOrCancelled()) {
+        const auto [firstAt, initialLastAt] = arrivalRange();
+        auto lastAt = initialLastAt;
+        std::uint64_t seenSeq = m_nextEventSeq;
+        const auto cap = burstMax > std::chrono::milliseconds::zero() ? burstMax : burstQuiet;
+        auto maxUntil = firstAt + cap;
+        if (bounded)
+            maxUntil = std::min(maxUntil, deadline);
+        while (!stoppingOrCancelled()) {
+            if (m_nextEventSeq > seenSeq) {
+                seenSeq = m_nextEventSeq;
+                lastAt = arrivalRange().second;
+            }
+            if (countPending() >= KeptEvents - 1)
+                break;
+            const auto now = monotonicNow();
+            const auto quietUntil = std::min(lastAt + burstQuiet, maxUntil);
+            if (now >= quietUntil)
+                break;
+            waitChanged(lock, std::min(quietUntil, now + pollInterval));
+        }
+    }
+
+    if (stoppingOrCancelled()) {
+        Json batch = cancelledBatch();
+        lock.unlock();
+        waiterGuard.releaseUnlocked();
+        return batch;
+    }
+
+    Json batch = collect();
+    lock.unlock();
+    waiterGuard.releaseUnlocked();
+    return batch;
 }
 
 Json Bot::draftAnswer(const Draft& draft) const
@@ -2143,18 +2651,25 @@ Json Bot::post(const Json& arguments)
         throw ToolError(std::format("text has {} bytes; Discord takes {} at most", text.size(), MaxText));
     if (!mayUse(channel))
         throw ToolError(std::format("channel {} is not one {} may post in (NOCTI_CHANNELS)", channel, m_config.name));
-    if (direct)
-        return postDirect(channel, replyTo, text, paths);
+    if (direct) {
+        Json result = postDirect(channel, replyTo, text, paths);
+        markAnswered(replyTo);
+        return result;
+    }
     const auto hold = [&](const std::string& why) -> Json {
-        const std::lock_guard lock(m_mutex);
-        Json out = {{"status", "held"},
-                    {"mark", m_away.hold(channel, replyTo, text, paths)},
-                    {"mode", modeName(m_away.mode())},
-                    {"goes", "a draft once the owner is home"}};
-        if (const std::int64_t until = m_away.modeUntil())
-            out["home_at"] = utcTime(until);
-        if (!why.empty())
-            out["why"] = why;
+        Json out;
+        {
+            const std::lock_guard lock(m_mutex);
+            out = {{"status", "held"},
+                   {"mark", m_away.hold(channel, replyTo, text, paths)},
+                   {"mode", modeName(m_away.mode())},
+                   {"goes", "a draft once the owner is home"}};
+            if (const std::int64_t until = m_away.modeUntil())
+                out["home_at"] = utcTime(until);
+            if (!why.empty())
+                out["why"] = why;
+        }
+        markAnswered(replyTo);
         return out;
     };
     bool away = false;
@@ -2166,13 +2681,16 @@ Json Bot::post(const Json& arguments)
     }
     if (away && !approver)
         return hold({});
-    const Made made = makeDraft(channel, replyTo, text, false, std::move(files));
+    const bool waiting = seconds > 0;
+    const auto waitStart = monotonicNow();
+    const std::atomic<bool> neverCancelled{false};
+    const Made made = makeDraft(channel, replyTo, text, false, std::move(files), waiting ? &neverCancelled : nullptr);
     if (!made.draft) {
         if (away)
             return hold(made.failure);
         throw ToolError(made.failure);
     }
-    return postStatus({{"draft", std::to_string(made.draft)}, {"wait", seconds}});
+    return waitDraft(made.draft, seconds, neverCancelled, waiting, replyTo, waitStart);
 }
 
 Json Bot::postStatus(const Json& arguments)
@@ -2185,27 +2703,113 @@ Json Bot::postStatus(const Json& arguments, const std::atomic<bool>& cancelled)
 {
     const Snowflake id = argumentId(arguments, "draft");
     const int seconds = argumentSeconds(arguments, "wait", 300, 0, 600);
+    return waitDraft(id, seconds, cancelled, false);
+}
+
+Json Bot::waitDraft(Snowflake id, int seconds, const std::atomic<bool>& cancelled, bool alreadyWaiting,
+                    Snowflake markAnsweredReplyTo, std::optional<std::chrono::steady_clock::time_point> waitStart)
+{
+    using DeferredEvent = std::pair<std::string, std::map<std::string, std::string>>;
+    struct WaiterGuard
     {
-        const std::lock_guard lock(m_mutex);
-        if (!m_drafts.contains(id))
-            throw ToolError(std::format("no draft {} in this run of {}", id, m_config.name));
-    }
-    const auto start = std::chrono::steady_clock::now();
+        Bot& bot;
+        Snowflake draftId = 0;
+        const std::atomic<bool>* flag = nullptr;
+        bool active = false;
+        std::optional<DeferredEvent> releaseLocked(bool receivedAnswer)
+        {
+            if (!active)
+                return std::nullopt;
+            active = false;
+            const auto it = bot.m_drafts.find(draftId);
+            if (it == bot.m_drafts.end())
+                return std::nullopt;
+            Draft& draft = it->second;
+            if (const auto pos = std::find(draft.waiterCancels.begin(), draft.waiterCancels.end(), flag);
+                pos != draft.waiterCancels.end())
+                draft.waiterCancels.erase(pos);
+            if (receivedAnswer) {
+                draft.deliveredToWaiter = true;
+                draft.suppressedEmit = false;
+                draft.suppressedContent.clear();
+                draft.suppressedMeta.clear();
+                return std::nullopt;
+            }
+            if (draft.suppressedEmit && !draft.deliveredToWaiter) {
+                const bool otherLive = std::any_of(draft.waiterCancels.begin(), draft.waiterCancels.end(),
+                                                   [](const std::atomic<bool>* other) {
+                                                       return other && !other->load();
+                                                   });
+                if (!otherLive) {
+                    draft.suppressedEmit = false;
+                    return DeferredEvent{std::move(draft.suppressedContent), std::move(draft.suppressedMeta)};
+                }
+            }
+            return std::nullopt;
+        }
+        ~WaiterGuard()
+        {
+            if (!active)
+                return;
+            std::optional<DeferredEvent> deferred;
+            {
+                const std::lock_guard lock(bot.m_mutex);
+                deferred = releaseLocked(false);
+            }
+            if (deferred)
+                bot.emit(deferred->first, std::move(deferred->second));
+        }
+    } waiterGuard{*this, id, &cancelled, alreadyWaiting};
+
+    const auto start = waitStart.value_or(monotonicNow());
     const auto deadline = start + std::chrono::seconds(seconds);
     auto nextCheck = start + DraftRecheck;
+
+    if (markAnsweredReplyTo)
+        markAnswered(markAnsweredReplyTo);
+
+    {
+        const std::lock_guard lock(m_mutex);
+        const auto it = m_drafts.find(id);
+        if (it == m_drafts.end()) {
+            waiterGuard.active = false;
+            throw ToolError(std::format("no draft {} in this run of {}", id, m_config.name));
+        }
+        if (!waiterGuard.active && seconds > 0) {
+            it->second.waiterCancels.push_back(&cancelled);
+            waiterGuard.active = true;
+        }
+    }
     while (true) {
         {
             std::unique_lock lock(m_mutex);
             const Draft& draft = m_drafts.at(id);
-            if (draft.status == "sent" || draft.status == "not sent")
+            if (cancelled || m_mcp.stopping() || m_stopTicker) {
+                auto deferred = waiterGuard.releaseLocked(false);
+                Json ans = draftAnswer(draft);
+                lock.unlock();
+                if (deferred)
+                    emit(deferred->first, std::move(deferred->second));
+                return ans;
+            }
+            if (draft.status == "sent" || draft.status == "not sent") {
+                waiterGuard.releaseLocked(true);
                 return draftAnswer(draft);
-            if (std::chrono::steady_clock::now() >= deadline || m_mcp.stopping() || cancelled)
-                return draftAnswer(draft);
-            m_changed.wait_for(lock, pollInterval);
+            }
+            const auto now = monotonicNow();
+            if (now >= deadline) {
+                auto deferred = waiterGuard.releaseLocked(false);
+                Json ans = draftAnswer(draft);
+                lock.unlock();
+                if (deferred)
+                    emit(deferred->first, std::move(deferred->second));
+                return ans;
+            }
+            waitChanged(lock, std::min(deadline, now + pollInterval));
         }
-        if (std::chrono::steady_clock::now() >= nextCheck) {
+        if (monotonicNow() >= nextCheck) {
             checkDraft(id);
-            nextCheck = std::chrono::steady_clock::now() + DraftRecheck;
+            nextCheck = monotonicNow() + DraftRecheck;
         }
     }
 }
@@ -2334,6 +2938,8 @@ Json Bot::react(const Json& arguments, bool add)
                 rest("DELETE", path(reactionMeanings().at(earlier)));
         }
     }
+    if (add && (meaning == "done" || meaning == "cannot" || meaning == "agreed" || meaning == "unclear"))
+        markAnswered(message);
     return add ? "reacted" : "removed";
 }
 
@@ -2358,6 +2964,7 @@ Json Bot::quick(const Json& arguments)
         const std::lock_guard lock(m_mutex);
         m_ownMessages.insert(posted);
     }
+    markAnswered(replyTo);
     return {{"status", "sent"},
             {"message_id", std::to_string(posted)},
             {"link", link(info ? info->guild : 0, channel, posted)}};
@@ -2576,6 +3183,7 @@ Json Bot::ice(Snowflake channel, Snowflake guild, Snowflake message, Snowflake a
                   {"allowed_mentions", mentions},
                   {"message_reference", {{"message_id", std::to_string(message)}, {"fail_if_not_exists", false}}}});
     Log::info(m_config.bot, "iced {} for {} until {}", author, kind, utcTime(*until));
+    markAnswered(message);
     notice(std::format("{} is iced for {} until {} ({} strikes in 7 days).", author, kind, utcTime(*until), strikes),
            {{"user_id", std::to_string(author)}, {"ice", kind}, {"until", utcTime(*until)}});
     Json out = {{"until", utcTime(*until)}, {"strikes", strikes}};
@@ -2681,7 +3289,7 @@ void Bot::syncInterval()
 }
 
 Bot::Made Bot::makeDraft(Snowflake channel, Snowflake replyTo, const std::string& text, bool silent,
-                         std::vector<Upload> files)
+                         std::vector<Upload> files, const std::atomic<bool>* waiterCancel)
 {
     const auto info = channelInfo(channel);
     if (!info)
@@ -2691,6 +3299,24 @@ Bot::Made Bot::makeDraft(Snowflake channel, Snowflake replyTo, const std::string
         return {
             0,
             std::format("Discord gave no DM channel with the owner (does he share a server with {}?)", m_config.name)};
+    {
+        const std::lock_guard lock(m_mutex);
+        ++m_creatingDrafts;
+    }
+    struct CreatingGuard
+    {
+        Bot& bot;
+        ~CreatingGuard()
+        {
+            {
+                const std::lock_guard lock(bot.m_mutex);
+                if (bot.m_creatingDrafts > 0)
+                    --bot.m_creatingDrafts;
+            }
+            bot.m_changed.notify_all();
+        }
+    } creatingGuard{*this};
+
     Snowflake approver = 0;
     std::int64_t approverUntil = 0;
     bool away = false;
@@ -2703,22 +3329,23 @@ Bot::Made Bot::makeDraft(Snowflake channel, Snowflake replyTo, const std::string
     std::string where = isDm(*info) ? "a DM" : std::format("<#{}>", channel);
     if (replyTo)
         where += std::format(", replying to [this message]({})", link(info->guild, channel, replyTo));
-    // Sends one card with its two reactions; the message's id, or 0 and why not.
-    const auto send = [&](Snowflake to, const Json& card, bool quiet) -> std::pair<Snowflake, long> {
+    const auto postCard = [&](Snowflake to, const Json& card, bool quiet,
+                              const std::vector<Upload>& uploads) -> std::pair<Snowflake, long> {
         Json body = {{"content", text},
                      {"embeds", Json::array({card})},
                      {"allowed_mentions", {{"parse", Json::array()}}}};
         if (quiet)
             body["flags"] = Silent;
         // The files go with the draft: what the owner approves is what posts.
-        const DiscordResult sent = rest("POST", std::format("/channels/{}/messages", to), body, files);
+        const DiscordResult sent = rest("POST", std::format("/channels/{}/messages", to), body, uploads);
         const Snowflake id = sent.ok() ? idOf(sent.body, "id") : 0;
-        if (id)
-            for (const auto& emoji : {Approve, Refuse})
-                rest("PUT", std::format("/channels/{}/messages/{}/reactions/{}/@me", to, id, percentEncode(emoji)));
         return {id, sent.status};
     };
-    const Json copyCard = {{"title", "Draft: react ✅ to post it, ❌ to drop it"},
+    const auto addDraftReactions = [&](Snowflake to, Snowflake id) {
+        for (const auto& emoji : {Approve, Refuse})
+            rest("PUT", std::format("/channels/{}/messages/{}/reactions/{}/@me", to, id, percentEncode(emoji)));
+    };
+    const Json copyCard = {{"title", std::string(Card::PendingDraftTitle)},
                            {"description",
                             std::format("In {}. You approve {}'s drafts for <@{}> until <t:{}:f>; the first answer, "
                                         "theirs or yours, decides.",
@@ -2732,24 +3359,24 @@ Bot::Made Bot::makeDraft(Snowflake channel, Snowflake replyTo, const std::string
         copyDm = dmWith(approver);
         long status = 0;
         if (copyDm)
-            std::tie(copy, status) = send(copyDm, copyCard, false);
+            std::tie(copy, status) = postCard(copyDm, copyCard, false, files);
         if (!copy)
             return {0, std::format("the approver's DMs refused the copy ({})", status)};
+        addDraftReactions(copyDm, copy);
         silent = true;
     }
     std::string description = "In " + where + ".";
     if (approver)
         description +=
             std::format("\n<@{}> has a copy until <t:{}:f>; the first answer decides.", approver, approverUntil);
-    const Json card = {{"title", "Draft: react ✅ to post it, ❌ to drop it"},
+    const std::string baseFooter = m_config.name
+        + (approver ? " · your check mark or the approver's posts it" : " · nothing goes out without your check mark");
+    const Card::DraftRoute route{channel, replyTo, !files.empty()};
+    const Json card = {{"title", std::string(Card::PendingDraftTitle)},
                        {"description", description},
                        {"color", Brand::Blue},
-                       {"footer",
-                        {{"text",
-                          m_config.name
-                              + (approver ? " · your check mark or the approver's posts it"
-                                          : " · nothing goes out without your check mark")}}}};
-    const auto [draftId, status] = send(dm, card, silent);
+                       {"footer", {{"text", Card::draftFooter(baseFooter, route)}}}};
+    const auto [draftId, status] = postCard(dm, card, silent, files);
     if (!draftId) {
         if (copy)
             rest("DELETE", std::format("/channels/{}/messages/{}", copyDm, copy));
@@ -2758,21 +3385,60 @@ Bot::Made Bot::makeDraft(Snowflake channel, Snowflake replyTo, const std::string
                             "let its members send him DMs",
                             status, m_config.name)};
     }
-    if (approver && !away) {
-        copyDm = dmWith(approver);
-        long copyStatus = 0;
-        if (copyDm)
-            std::tie(copy, copyStatus) = send(copyDm, copyCard, false);
-        if (!copy)
-            Log::info(m_config.bot, "the approver's copy of draft {} failed ({})", draftId, copyStatus);
+    const std::vector<Upload> copyFiles = (approver && !away) ? files : std::vector<Upload>{};
+    // Register the draft immediately after owner DM POST so an early reaction never races into stateless recovery.
+    {
+        const std::lock_guard lock(m_mutex);
+        Draft draft;
+        draft.id = draftId;
+        draft.dm = dm;
+        draft.channel = channel;
+        draft.replyTo = replyTo;
+        draft.text = text;
+        draft.status = "waiting";
+        draft.copyDm = copyDm;
+        draft.copy = copy;
+        draft.approver = copy ? approver : 0;
+        draft.files = std::move(files);
+        if (waiterCancel)
+            draft.waiterCancels.push_back(waiterCancel);
+        m_drafts[draftId] = std::move(draft);
+        m_ownMessages.insert(draftId);
+        if (copy) {
+            m_copies[copy] = draftId;
+            m_ownMessages.insert(copy);
+        }
     }
-    const std::lock_guard lock(m_mutex);
-    m_drafts[draftId] = {
-        draftId, dm, channel, replyTo, text, "waiting", 0, {}, copyDm, copy, copy ? approver : 0, std::move(files)};
-    m_ownMessages.insert(draftId);
-    if (copy) {
-        m_copies[copy] = draftId;
-        m_ownMessages.insert(copy);
+    m_changed.notify_all();
+    addDraftReactions(dm, draftId);
+    if (approver && !away) {
+        bool stillWaiting = false;
+        {
+            const std::lock_guard lock(m_mutex);
+            const auto it = m_drafts.find(draftId);
+            stillWaiting = it != m_drafts.end() && it->second.status == "waiting";
+        }
+        if (stillWaiting) {
+            copyDm = dmWith(approver);
+            long copyStatus = 0;
+            if (copyDm)
+                std::tie(copy, copyStatus) = postCard(copyDm, copyCard, false, copyFiles);
+            if (copy) {
+                {
+                    const std::lock_guard lock(m_mutex);
+                    if (const auto it = m_drafts.find(draftId); it != m_drafts.end()) {
+                        it->second.copyDm = copyDm;
+                        it->second.copy = copy;
+                        it->second.approver = approver;
+                    }
+                    m_copies[copy] = draftId;
+                    m_ownMessages.insert(copy);
+                }
+                addDraftReactions(copyDm, copy);
+            } else {
+                Log::info(m_config.bot, "the approver's copy of draft {} failed ({})", draftId, copyStatus);
+            }
+        }
     }
     return {draftId, {}};
 }
@@ -3102,6 +3768,7 @@ void Bot::writeLine(bool force)
         m_lineWritten = now;
     }
     writeFileAtomically(m_config.stateDir + "/line", line, m_config.bot.c_str());
+    saveSessionState(true);
 }
 
 Json Bot::allowed(const Json&)

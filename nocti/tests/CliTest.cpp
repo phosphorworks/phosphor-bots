@@ -4,6 +4,7 @@
 #include "Cli.h"
 
 #include "Rows.h"
+#include "Session.h"
 #include "Tasks.h"
 #include "TestDir.h"
 #include "TestSandbox.h"
@@ -22,7 +23,6 @@
 #include <tuple>
 
 using namespace Nocti;
-using Json = nlohmann::json;
 
 namespace {
 
@@ -1432,4 +1432,118 @@ TEST(Cli, TasksWorkerUmbrellaFlagsAndDispatchReady)
     const Json dispatched = Json::parse(shell.run({"fleet", "dispatch-ready"}).out);
     EXPECT_TRUE(dispatched.contains("spawn"));
     EXPECT_TRUE(dispatched["spawn"].is_array());
+}
+
+TEST(Cli, HookLifecycleUpdatesSessionStateAndChecksOwedAnswers)
+{
+    Shell shell;
+    const std::string stateRoot = shell.file("state");
+    const std::string asterDir = stateRoot + "/aster";
+    const std::string sessFile = sessionPath(asterDir);
+
+    // --help reads no stdin and prints usage.
+    {
+        std::istringstream in(R"({"terminationReason":"NO_TOOL_CALL","fullyIdle":true})");
+        std::ostringstream out;
+        std::ostringstream err;
+        EXPECT_EQ(runCli({"--hook", "--help"}, in, out, err), 0);
+        EXPECT_TRUE(out.str().starts_with("usage: nocti --hook ")) << out.str();
+        EXPECT_EQ(in.peek(), '{');
+    }
+
+    // Invalid bot id returns usage error (2).
+    {
+        std::istringstream in("{}");
+        std::ostringstream out;
+        std::ostringstream err;
+        EXPECT_EQ(runCli({"--hook", "--bot", "Bad Bot", "--state", stateRoot}, in, out, err), 2);
+        EXPECT_NE(err.str().find("--bot"), std::string::npos);
+    }
+
+    // Invalid JSON on stdin fails safe with {}.
+    {
+        std::istringstream in("not json");
+        std::ostringstream out;
+        std::ostringstream err;
+        EXPECT_EQ(runCli({"--hook", "--bot", "aster", "--state", stateRoot}, in, out, err), 0);
+        EXPECT_EQ(out.str(), "{}\n");
+    }
+
+    // Seed an active session with one owed message and discord_next unarmed.
+    SessionState state;
+    state.bot = "aster";
+    state.harness = "agy";
+    state.active = true;
+    state.lastSeq = 9;
+    state.nextArmed = false;
+    state.updatedAt = Now - 30;
+    state.awaited = {{50, 10001, Now - 20, 9}};
+    ASSERT_TRUE(writeSessionState(sessFile, state));
+
+    const std::string idleStop =
+        R"({"terminationReason":"NO_TOOL_CALL","fullyIdle":true,"continuationActive":false,"session_id":"agy-42"})";
+
+    // Stop hook with owed answer -> continues and names the owed message + discord_next(after=9).
+    Outcome res = shell.run({"--bot", "aster", "--hook", "--event", "Stop", "--state", stateRoot}, idleStop);
+    EXPECT_EQ(res.status, 0) << res.err;
+    Json decision = Json::parse(res.out);
+    EXPECT_EQ(decision["decision"], "continue");
+    EXPECT_NE(decision["reason"].get<std::string>().find("channel 50 message 10001"), std::string::npos);
+    EXPECT_NE(decision["reason"].get<std::string>().find("discord_next(after=9)"), std::string::npos);
+    SessionState persisted = readSessionState(sessFile);
+    EXPECT_EQ(persisted.lastHookEvent, "Stop");
+    EXPECT_EQ(persisted.sessionId, "agy-42");
+    EXPECT_EQ(persisted.lastHookAt, Now);
+
+    // Clear owed answers and mark discord_next armed -> Stop hook prints {}.
+    persisted.awaited.clear();
+    persisted.nextArmed = true;
+    ASSERT_TRUE(writeSessionState(sessFile, persisted));
+    res = shell.run({"--hook", "--bot", "aster", "--state", stateRoot}, idleStop);
+    EXPECT_EQ(res.status, 0) << res.err;
+    EXPECT_EQ(Json::parse(res.out), Json::object());
+
+    // SessionEnd hook clears next_armed and records lifecycle event.
+    res = shell.run({"--hook", "--bot", "aster", "--state", stateRoot},
+                    R"({"hook_event_name":"SessionEnd","session_id":"agy-42"})");
+    EXPECT_EQ(res.status, 0) << res.err;
+    EXPECT_EQ(Json::parse(res.out), Json::object());
+    persisted = readSessionState(sessFile);
+    EXPECT_EQ(persisted.lastHookEvent, "SessionEnd");
+    EXPECT_FALSE(persisted.nextArmed);
+
+    // Without session.json, a fresh line file still allows fallback Stop reminders across repeated calls.
+    const std::string legacyDir = stateRoot + "/phee";
+    std::filesystem::create_directories(legacyDir);
+    const std::string lineFilePath = legacyDir + "/line";
+    {
+        std::ofstream lineFile(lineFilePath);
+        lineFile << "phee: home\n";
+    }
+    res = shell.run({"--hook", "--bot", "phee", "--event", "Stop", "--state", stateRoot}, idleStop);
+    EXPECT_EQ(res.status, 0) << res.err;
+    decision = Json::parse(res.out);
+    EXPECT_EQ(decision["decision"], "continue");
+
+    // Second Stop hook call against the legacy bot (now that session.json was written by hook 1) still continues.
+    res = shell.run({"--hook", "--bot", "phee", "--event", "Stop", "--state", stateRoot}, idleStop);
+    EXPECT_EQ(res.status, 0) << res.err;
+    decision = Json::parse(res.out);
+    EXPECT_EQ(decision["decision"], "continue");
+
+    // Once the legacy line file becomes stale (> 600s old), Stop hook stops continuing.
+    const auto staleTime = std::filesystem::file_time_type::clock::now() - std::chrono::seconds(900);
+    std::filesystem::last_write_time(lineFilePath, staleTime);
+    res = shell.run({"--hook", "--bot", "phee", "--event", "Stop", "--state", stateRoot}, idleStop);
+    EXPECT_EQ(res.status, 0) << res.err;
+    EXPECT_EQ(Json::parse(res.out), Json::object());
+
+    // Stray positional words on --hook return exit status 2.
+    {
+        std::istringstream in("{}");
+        std::ostringstream out;
+        std::ostringstream err;
+        EXPECT_EQ(runCli({"--hook", "stray", "--state", stateRoot}, in, out, err), 2);
+        EXPECT_NE(err.str().find("no words"), std::string::npos);
+    }
 }

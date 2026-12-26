@@ -35,7 +35,7 @@ int main(int argc, char** argv)
 {
     using namespace Nocti;
     const std::vector<std::string> args(argv + 1, argv + argc);
-    // The command modes (tasks, status, check, ask-hook, usage, cooldown) are no bot: no env file, no session.
+    // The command modes (tasks, status, check, ask-hook, usage, cooldown, --hook) are no bot: no env file, no session.
     if (const auto status = runCli(args, std::cin, std::cout, std::cerr))
         return *status;
     // --help, --version and a wrong command line end here, before the bot reads its settings or starts a server.
