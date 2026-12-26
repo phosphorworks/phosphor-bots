@@ -93,6 +93,8 @@ struct Row
     /// Joins the open permission request of the linked pane, as one card ("merge": "request"). Only the row of a
     /// call that an ask rule stopped does: a question of the same pane is a card of its own.
     bool mergeRequest = false;
+    std::string liveness = {}; ///< works, waits, quiet or gone; empty: omitted
+    bool ended = false; ///< true when the backing session has ended
     std::vector<Action> actions;
 };
 
@@ -202,8 +204,11 @@ nlohmann::json taskListJson(const std::vector<Task>& tasks, const std::vector<Bo
 /// `worktrees` (the worktrees of the change sets under @p facts.root, each with `path` and `title`).
 nlohmann::json spawnJson(const FleetFacts& facts);
 
-/// Atomically selects and leases open tasks ready for fresh worker auto-spawning, checking `auto-spawn`,
-/// `max-workers`, build slots, bot quota/cooldowns and umbrella-aware `checkDirectory()`.
-nlohmann::json dispatchReadyJson(TaskList& list, const FleetFacts& facts, const std::string& root = {});
+/// Atomically selects and leases open tasks ready for fresh worker auto-spawning, after expiring stale
+/// `spawning` leases and reconciling active workers against @p live (when provided or when `facts.status["sessions"]`
+/// is present), checking `auto-spawn`, `max-workers`, build slots, bot quota/cooldowns and umbrella-aware
+/// `checkDirectory()`.
+nlohmann::json dispatchReadyJson(TaskList& list, const FleetFacts& facts, const std::string& root = {},
+                                 const LiveInventory* live = nullptr);
 
 } // namespace Nocti

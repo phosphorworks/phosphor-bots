@@ -4,13 +4,16 @@
 #include "Status.h"
 
 #include "Needs.h"
+#include "Session.h"
 #include "Usage.h"
 
 #include <charconv>
 #include <cmath>
+#include <cstddef>
 #include <ctime>
 #include <format>
 #include <sstream>
+#include <utility>
 
 #ifdef __linux__
 #include "Files.h"
@@ -291,26 +294,58 @@ Json gatherStatus(TaskList& tasks, const StatusSources& sources)
 {
     Json status;
     const auto active = tasks.list("active");
+    const Json needs = needsOwner(tasks);
     status["bots"] = Json::array();
     for (const auto& bot : tasks.bots()) {
         Json row = toJson(bot);
-        row["session"] =
+        const bool lockHeld =
             !bot.stateDir.empty() && sources.locked && sources.locked(bot.stateDir + "/" + bot.bot + ".lock");
+        const bool coolingDown = bot.cooldownUntil > sources.now;
+        row["session"] = lockHeld;
         row["usage"] = bot.stateDir.empty() ? toJson(Usage{}, sources.now)
                                             : toJson(readUsage(usagePath(bot.stateDir)), sources.now);
-        row["cooling_down"] = bot.cooldownUntil > sources.now;
+        row["cooling_down"] = coolingDown;
         row["task"] = nullptr;
         row["tasks"] = Json::array();
         // A router: the tasks that it opened today.
         if (bot.agent == "router")
             row["routed_today"] = tasks.countOpenedBy(bot.bot, sources.dayStart);
+        bool hasWorkingTask = false;
+        bool botNeedsOwner = false;
         for (const auto& task : active)
             if (task.bot == bot.bot && task.state != "open") {
+                hasWorkingTask = hasWorkingTask || task.state == "working" || task.state == "claimed";
+                botNeedsOwner = botNeedsOwner || task.needsOwner;
                 Json card = taskCard(tasks, task);
                 if (row["task"].is_null())
                     row["task"] = card;
                 row["tasks"].push_back(std::move(card));
             }
+        if (needs.is_array())
+            for (const auto& item : needs) {
+                const std::string kind = text(item, "kind");
+                if ((kind == "ask" || kind == "question" || kind == "verify") && text(item, "bot") == bot.bot)
+                    botNeedsOwner = true;
+            }
+        std::optional<SessionState> sessState;
+        if (!bot.stateDir.empty())
+            sessState = loadSessionState(sessionPath(bot.stateDir));
+        BotLivenessInput liveInput;
+        liveInput.lockHeld = lockHeld;
+        liveInput.hasSessionFile = sessState.has_value();
+        if (sessState)
+            liveInput.session = *sessState;
+        liveInput.hasWorkingTask = hasWorkingTask;
+        liveInput.needsOwner = botNeedsOwner;
+        liveInput.coolingDown = coolingDown;
+        liveInput.isRouter = bot.agent == "router";
+        liveInput.now = sources.now;
+        const BotLiveness live = classifyBotLiveness(liveInput);
+        row["liveness"] = live.state;
+        row["ended"] = live.ended;
+        row["owed"] = sessState ? sessState->awaited.size() : std::size_t(0);
+        row["next_armed"] = sessState ? sessState->nextArmed : false;
+        row["updated_at"] = sessState ? sessState->updatedAt : std::int64_t(0);
         status["bots"].push_back(std::move(row));
     }
     status["tasks"] = Json::array();
@@ -336,7 +371,7 @@ Json gatherStatus(TaskList& tasks, const StatusSources& sources)
     status["notices"] = Json::array();
     for (const auto& notice : tasks.notices(20))
         status["notices"].push_back(toJson(notice));
-    status["needs"] = needsOwner(tasks);
+    status["needs"] = needs;
     return status;
 }
 
@@ -365,9 +400,10 @@ std::string statusText(const Json& status, std::int64_t now)
     for (const auto& bot : status["bots"]) {
         const std::string name = pad(text(bot, "bot"), nameWidth);
         if (text(bot, "agent") == "router") {
-            bots.push_back(std::format(
-                "◆ {}  {} · {} · {} routed today", name, flag(bot, "session") ? "running" : "no session",
-                text(bot, "models").empty() ? "no model" : text(bot, "models"), number(bot, "routed_today")));
+            const bool live = flag(bot, "session") && !flag(bot, "ended");
+            bots.push_back(std::format("◆ {}  {} · {} · {} routed today", name, live ? "running" : "no session",
+                                       text(bot, "models").empty() ? "no model" : text(bot, "models"),
+                                       number(bot, "routed_today")));
             continue;
         }
         const Json& task = bot["task"];
@@ -388,10 +424,11 @@ std::string statusText(const Json& status, std::int64_t now)
             for (const auto& item : needs)
                 asks = asks || (text(item, "task") == primaryId && text(item, "kind") == "question");
         }
-        std::string state = !flag(bot, "session") ? "no session"
-            : !task.is_object()                   ? "idle"
-            : anyNeedsOwner || asks               ? "needs you"
-                                                  : text(task, "state");
+        const bool live = flag(bot, "session") && !flag(bot, "ended");
+        std::string state = !live   ? "no session"
+            : !task.is_object()     ? "idle"
+            : anyNeedsOwner || asks ? "needs you"
+                                    : text(task, "state");
         const std::string mark = flag(bot, "cooling_down") ? "✕"
             : state == "needs you"                         ? "▲"
             : state == "no session" || state == "idle"     ? "○"

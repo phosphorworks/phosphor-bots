@@ -3738,4 +3738,39 @@ TEST(NoctiAwaited, ChannelModeTracksViaUsesChannelEditRetracksAndStopPersistsIna
     const SessionState stopped = readSessionState(sessFile);
     EXPECT_FALSE(stopped.active);
     EXPECT_FALSE(stopped.nextArmed);
+
+    // Same-second restart clears stale SessionEnd hook metadata so liveness is not misclassified as gone.
+    const std::int64_t restartAt = stopped.updatedAt;
+    SessionState ended = stopped;
+    ended.lastHookEvent = "SessionEnd";
+    ended.lastHookAt = restartAt;
+    ASSERT_TRUE(writeSessionState(sessFile, ended));
+    w.bot.reset();
+    Config restartCfg;
+    restartCfg.token = "t";
+    restartCfg.owner = Owner;
+    restartCfg.trusted = {Trusted};
+    restartCfg.stateDir = (w.state / "state").string();
+    restartCfg.cacheDir = (w.state / "cache").string();
+    w.bot = std::make_unique<Bot>(
+        restartCfg,
+        [&](const HttpRequest& r) {
+            return w.discord(r);
+        },
+        w.mcp,
+        [restartAt] {
+            return restartAt;
+        });
+    const SessionState restarted = readSessionState(sessFile);
+    EXPECT_TRUE(restarted.active);
+    EXPECT_TRUE(restarted.lastHookEvent.empty());
+    EXPECT_EQ(restarted.lastHookAt, 0);
+    BotLivenessInput liveIn;
+    liveIn.lockHeld = true;
+    liveIn.hasSessionFile = true;
+    liveIn.session = restarted;
+    liveIn.now = restartAt;
+    const BotLiveness live = classifyBotLiveness(liveIn);
+    EXPECT_EQ(live.state, "works");
+    EXPECT_FALSE(live.ended);
 }

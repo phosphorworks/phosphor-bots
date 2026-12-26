@@ -444,6 +444,8 @@ stays the same.
 | `nocti tasks verify T-N [on\|off]` | `on` opts the task in to the verifier, and `off` takes it out. With no word, it runs the verifier now and waits for it (see [The verifier](#the-verifier)) |
 | `nocti tasks add [--dir DIR] [--umbrella NAME] [--bot BOT] [--big\|--small] [--verify] REQUEST...` | opens a task. The options stand before the request: after its first word, every word is text |
 | `nocti tasks worker T-N [--pane ID] [--session NAME] [--state STATE] [--reason TEXT]` | records the worker pane, mux session, spawn state or reason for an active task |
+| `nocti tasks worker T-N --release [--bot ID] [--state pending\|failed] [--reason TEXT]` | releases an active `spawning` lease on `T-N` to `pending` (the default) or `failed`. Changes nothing when `T-N` is not open and `spawning`, or belongs to another bot than `--bot ID` |
+| `nocti tasks worker --pane ID --state exited [--reason TEXT]` | marks every active worker task on pane `ID` as `exited` and frees its worker slot |
 | `nocti tasks route T-N big\|small` | sets the size. An open task loses its bot, so that its route is decided again |
 | `nocti tasks give T-N BOT` | gives the task to a bot. It is open again, for that bot only |
 | `nocti tasks cancel T-N` | ends the task as failed, with the reason `canceled` |

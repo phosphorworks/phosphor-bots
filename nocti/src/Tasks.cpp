@@ -5,13 +5,14 @@
 
 #include "Time.h"
 
+#include <algorithm>
 #include <charconv>
 #include <cstdlib>
 #include <filesystem>
-#include <algorithm>
 #include <format>
 #include <iterator>
 #include <mutex>
+#include <utility>
 
 #include <sqlite3.h>
 
@@ -136,6 +137,8 @@ CREATE TABLE IF NOT EXISTS asks (
     "",
     // 5: umbrella, worker auto-spawn state, worker pane/session and attempt counter on tasks.
     "",
+    // 6: explicit dispatch_assigned flag on tasks so dispatch-chosen bots stay distinct from owner assignments.
+    "",
 };
 constexpr int SchemaVersion = 1 + int(std::size(Migrations));
 
@@ -161,13 +164,14 @@ constexpr NewColumn NewColumns[] = {
     {5, "tasks", "worker_pane", "INTEGER NOT NULL DEFAULT 0"},
     {5, "tasks", "worker_session", "TEXT NOT NULL DEFAULT ''"},
     {5, "tasks", "spawn_attempts", "INTEGER NOT NULL DEFAULT 0"},
+    {6, "tasks", "dispatch_assigned", "INTEGER NOT NULL DEFAULT 0"},
 };
 
 constexpr const char* TaskColumns =
     "id, request, directory, state, bot, account, size, route_step, route_probability, source, origin, prs, "
     "progress, reason, verify, not_met_streak, needs_owner, created, updated, claimed, finished, verify_run, "
     "verify_state, verify_reason, verify_bot, verify_at, umbrella, spawn_state, worker_pane, worker_session, "
-    "spawn_attempts";
+    "spawn_attempts, dispatch_assigned";
 
 std::vector<std::string> stringList(const std::string& text)
 {
@@ -375,6 +379,7 @@ Task readTask(const auto& row)
     task.workerPane = row.number(28);
     task.workerSession = row.text(29);
     task.spawnAttempts = int(row.number(30));
+    task.dispatchAssigned = row.number(31) != 0;
     return task;
 }
 
@@ -583,7 +588,7 @@ bool TaskList::claim(std::int64_t id, const std::string& bot, const std::string&
     // Only an open task that is for this bot, or for any bot, takes the claim: of two bots, one wins.
     const int changed =
         Statement(*this,
-                  "UPDATE tasks SET state = 'claimed', bot = ?1, account = ?2, "
+                  "UPDATE tasks SET state = 'claimed', bot = ?1, account = ?2, dispatch_assigned = 0, "
                   "directory = CASE WHEN ?3 = '' THEN directory ELSE ?3 END, reason = '', claimed = ?4, updated = ?4 "
                   "WHERE id = ?5 AND state = 'open' AND (bot = '' OR bot = ?1)")
             .bind(bot)
@@ -698,8 +703,8 @@ Task TaskList::handOff(std::int64_t id, const std::string& bot, const std::strin
     if (other.step())
         throw TaskError(std::format("{} has T-{}", bot, other.number(0)));
     Statement(*this,
-              "UPDATE tasks SET bot = ?, directory = ?, reason = '', updated = ? WHERE id = ? AND "
-              "state = 'open' AND bot = ''")
+              "UPDATE tasks SET bot = ?, dispatch_assigned = 0, directory = ?, reason = '', updated = ? WHERE id = ? "
+              "AND state = 'open' AND bot = ''")
         .bind(bot)
         .bind(directory)
         .bind(now())
@@ -714,15 +719,16 @@ Task TaskList::handOff(std::int64_t id, const std::string& bot, const std::strin
 bool TaskList::takeBack(std::int64_t id, const std::string& bot, const std::string& reason)
 {
     Transaction transaction(*this);
-    const int changed = Statement(*this,
-                                  "UPDATE tasks SET bot = '', reason = ?, spawn_state = '', worker_pane = 0, "
-                                  "worker_session = '', spawn_attempts = 0, updated = ? WHERE id = ? AND "
-                                  "state = 'open' AND bot = ? AND bot <> ''")
-                            .bind(reason)
-                            .bind(now())
-                            .bind(id)
-                            .bind(bot)
-                            .run();
+    const int changed =
+        Statement(*this,
+                  "UPDATE tasks SET bot = '', dispatch_assigned = 0, reason = ?, spawn_state = '', worker_pane = 0, "
+                  "worker_session = '', spawn_attempts = 0, updated = ? WHERE id = ? AND "
+                  "state = 'open' AND bot = ? AND bot <> ''")
+            .bind(reason)
+            .bind(now())
+            .bind(id)
+            .bind(bot)
+            .run();
     if (changed == 1)
         log(id, bot, "taken back", reason);
     transaction.commit();
@@ -759,6 +765,7 @@ Task TaskList::route(std::int64_t id, const std::string& size)
     Statement(*this,
               "UPDATE tasks SET size = ?, route_step = 'owner', route_probability = NULL, "
               "bot = CASE WHEN state = 'open' THEN '' ELSE bot END, "
+              "dispatch_assigned = CASE WHEN state = 'open' THEN 0 ELSE dispatch_assigned END, "
               "spawn_state = CASE WHEN state = 'open' THEN '' ELSE spawn_state END, "
               "worker_pane = CASE WHEN state = 'open' THEN 0 ELSE worker_pane END, "
               "worker_session = CASE WHEN state = 'open' THEN '' ELSE worker_session END, "
@@ -781,18 +788,18 @@ Task TaskList::give(std::int64_t id, const std::string& bot)
     const Task before = require(id);
     if (!before.active())
         throw TaskError(std::format("{} is {}", before.name(), before.state));
-    // A repeat changes nothing. An open task that the router handed to this bot is not yet the owner's choice:
-    // the give is written, so that the router does not take the task back.
-    if (before.bot == bot && (before.state != "open" || before.routeStep == "owner"))
+    // A repeat changes nothing. An open task that the router or dispatcher handed to this bot is not yet the
+    // owner's choice: the give is written, so that the router or dispatcher does not take the task back.
+    if (before.bot == bot && (before.state != "open" || (before.routeStep == "owner" && !before.dispatchAssigned)))
         return before;
     Statement(*this,
               // The verdicts were of the work of the bot before: the new bot starts with none, and its report
               // gets a run of its own.
-              "UPDATE tasks SET state = 'open', bot = ?1, account = '', reason = '', route_step = 'owner', "
-              "route_probability = NULL, claimed = 0, updated = ?2, not_met_streak = 0, verify_run = '', "
-              "verify_state = '', verify_reason = '', verify_bot = '', verify_at = 0, verify_told = 1, "
-              "verify_report = 0, spawn_state = '', worker_pane = 0, worker_session = '', spawn_attempts = 0, "
-              "needs_owner = EXISTS (SELECT 1 FROM questions WHERE task = ?3 AND answer IS NULL) "
+              "UPDATE tasks SET state = 'open', bot = ?1, dispatch_assigned = 0, account = '', reason = '', "
+              "route_step = 'owner', route_probability = NULL, claimed = 0, updated = ?2, not_met_streak = 0, "
+              "verify_run = '', verify_state = '', verify_reason = '', verify_bot = '', verify_at = 0, "
+              "verify_told = 1, verify_report = 0, spawn_state = '', worker_pane = 0, worker_session = '', "
+              "spawn_attempts = 0, needs_owner = EXISTS (SELECT 1 FROM questions WHERE task = ?3 AND answer IS NULL) "
               "WHERE id = ?3")
         .bind(bot)
         .bind(now())
@@ -1523,11 +1530,12 @@ bool TaskList::leaseForDispatch(std::int64_t id, const std::string& bot, const s
     const int changed =
         Statement(
             *this,
-            "UPDATE tasks SET bot = ?1, umbrella = CASE WHEN ?2 <> '' THEN ?2 ELSE umbrella END, "
+            "UPDATE tasks SET bot = ?1, dispatch_assigned = CASE WHEN bot = '' THEN 1 ELSE dispatch_assigned END, "
+            "worker_pane = 0, worker_session = '', umbrella = CASE WHEN ?2 <> '' THEN ?2 ELSE umbrella END, "
             "directory = CASE WHEN ?3 <> '' THEN ?3 ELSE directory END, spawn_state = 'spawning', "
             "spawn_attempts = spawn_attempts + 1, reason = '', updated = ?4 "
             "WHERE id = ?5 AND state = 'open' AND "
-            "(bot = '' OR bot = ?1 OR (spawn_state = 'spawning' AND updated <= ?6 AND route_step <> 'owner')) AND "
+            "(bot = '' OR bot = ?1 OR (spawn_state = 'spawning' AND updated <= ?6 AND dispatch_assigned = 1)) AND "
             "(spawn_state IN ('', 'pending', 'blocked_quota', 'blocked_slots') OR "
             "(spawn_state = 'spawning' AND updated <= ?6))")
             .bind(bot)
@@ -1543,6 +1551,72 @@ bool TaskList::leaseForDispatch(std::int64_t id, const std::string& bot, const s
     return changed == 1;
 }
 
+bool TaskList::releaseSpawnLease(std::int64_t id, const std::string& nextState, const std::string& reason,
+                                 const std::string& expectedBot)
+{
+    if (!nextState.empty() && nextState != "pending" && nextState != "failed")
+        throw TaskError(std::format("\"{}\" is not pending or failed", nextState));
+    Transaction transaction(*this);
+    const Task before = require(id);
+    if (before.state != "open" || before.spawnState != "spawning")
+        return false;
+    if (!expectedBot.empty() && !before.bot.empty() && before.bot != expectedBot)
+        return false;
+    const bool clearBot = nextState != "failed" && before.dispatchAssigned;
+    const std::string nextBot = clearBot ? std::string() : before.bot;
+    const std::int64_t nextDispatchAssigned = clearBot ? 0 : std::int64_t(before.dispatchAssigned);
+    const std::string nextReason = !reason.empty() ? reason : before.reason;
+    const std::int64_t stamp = now();
+    Statement(*this,
+              "UPDATE tasks SET bot = ?1, dispatch_assigned = ?2, worker_pane = 0, worker_session = '', "
+              "spawn_state = ?3, reason = ?4, updated = ?5 WHERE id = ?6 AND state = 'open' AND "
+              "spawn_state = 'spawning'")
+        .bind(nextBot)
+        .bind(nextDispatchAssigned)
+        .bind(nextState)
+        .bind(nextReason)
+        .bind(stamp)
+        .bind(id)
+        .run();
+    const std::string detail = nextState.empty() ? nextReason
+        : nextReason.empty()                     ? nextState
+                                                 : nextState + ": " + nextReason;
+    log(id, before.bot, "dispatch_release", detail);
+    transaction.commit();
+    return true;
+}
+
+int TaskList::expireStaleSpawningLeases(std::int64_t leaseSeconds)
+{
+    Transaction transaction(*this);
+    const std::int64_t stamp = now();
+    const std::int64_t staleBefore = stamp - std::max<std::int64_t>(1, leaseSeconds);
+    std::vector<std::pair<std::int64_t, std::string>> expired;
+    {
+        Statement read(*this,
+                       "SELECT id, bot FROM tasks WHERE state = 'open' AND spawn_state = 'spawning' AND "
+                       "updated <= ?1 ORDER BY id");
+        read.bind(staleBefore);
+        while (read.step())
+            expired.emplace_back(read.number(0), read.text(1));
+    }
+    if (expired.empty())
+        return 0;
+    for (const auto& [taskId, bot] : expired) {
+        Statement(*this,
+                  "UPDATE tasks SET spawn_state = 'pending', worker_pane = 0, worker_session = '', "
+                  "bot = CASE WHEN dispatch_assigned = 1 THEN '' ELSE bot END, dispatch_assigned = 0, "
+                  "reason = 'spawn lease expired', updated = ?1 WHERE id = ?2 AND state = 'open' AND "
+                  "spawn_state = 'spawning'")
+            .bind(stamp)
+            .bind(taskId)
+            .run();
+        log(taskId, bot, "dispatch_expired", "spawn lease expired");
+    }
+    transaction.commit();
+    return int(expired.size());
+}
+
 Task TaskList::recordWorker(std::int64_t id, std::int64_t pane, const std::string& session,
                             const std::string& spawnState, const std::string& reason)
 {
@@ -1553,18 +1627,24 @@ Task TaskList::recordWorker(std::int64_t id, std::int64_t pane, const std::strin
     if (!before.active())
         throw TaskError(std::format("{} is {}", before.name(), before.state));
     const std::string nextState = spawnState.empty() ? before.spawnState : spawnState;
-    const bool clearing = nextState == "exited" || nextState == "failed";
+    const bool clearing = nextState == "exited" || nextState == "failed" || nextState == "pending";
     const std::int64_t nextPane = clearing ? 0 : (pane > 0 ? pane : before.workerPane);
     const std::string nextSession = clearing ? std::string() : (!session.empty() ? session : before.workerSession);
     const std::string nextReason = !reason.empty() ? reason : before.reason;
+    const bool clearBot =
+        before.state == "open" && before.spawnState == "spawning" && nextState == "pending" && before.dispatchAssigned;
+    const std::string nextBot = clearBot ? std::string() : before.bot;
+    const bool nextDispatchAssigned = clearBot ? false : before.dispatchAssigned;
     if (nextPane == before.workerPane && nextSession == before.workerSession && nextState == before.spawnState
-        && nextReason == before.reason) {
+        && nextReason == before.reason && nextBot == before.bot && nextDispatchAssigned == before.dispatchAssigned) {
         transaction.commit();
         return before;
     }
     Statement(*this,
-              "UPDATE tasks SET worker_pane = ?1, worker_session = ?2, spawn_state = ?3, reason = ?4, updated = ?5 "
-              "WHERE id = ?6")
+              "UPDATE tasks SET bot = ?1, dispatch_assigned = ?2, worker_pane = ?3, worker_session = ?4, "
+              "spawn_state = ?5, reason = ?6, updated = ?7 WHERE id = ?8")
+        .bind(nextBot)
+        .bind(std::int64_t(nextDispatchAssigned))
         .bind(nextPane)
         .bind(nextSession)
         .bind(nextState)
@@ -1572,9 +1652,92 @@ Task TaskList::recordWorker(std::int64_t id, std::int64_t pane, const std::strin
         .bind(now())
         .bind(id)
         .run();
-    log(id, "", "worker", nextState.empty() ? std::to_string(nextPane) : nextState);
+    log(id, before.bot, "worker", nextState.empty() ? std::to_string(nextPane) : nextState);
     transaction.commit();
     return require(id);
+}
+
+std::vector<Task> TaskList::markWorkerPaneExited(std::int64_t pane, const std::string& reason)
+{
+    if (pane <= 0)
+        return {};
+    Transaction transaction(*this);
+    std::vector<Task> matched;
+    {
+        Statement read(*this,
+                       std::format("SELECT {} FROM tasks WHERE state IN ('open', 'claimed', 'working', 'review') "
+                                   "AND worker_pane = ?1 AND spawn_state NOT IN ('exited', 'failed') ORDER BY id",
+                                   TaskColumns));
+        read.bind(pane);
+        while (read.step())
+            matched.push_back(readTask(read));
+    }
+    if (matched.empty())
+        return {};
+    const std::int64_t stamp = now();
+    std::vector<Task> out;
+    out.reserve(matched.size());
+    for (const auto& task : matched) {
+        const std::string nextReason = !reason.empty() ? reason : task.reason;
+        Statement(*this,
+                  "UPDATE tasks SET worker_pane = 0, worker_session = '', spawn_state = 'exited', reason = ?1, "
+                  "updated = ?2 WHERE id = ?3")
+            .bind(nextReason)
+            .bind(stamp)
+            .bind(task.id)
+            .run();
+        log(task.id, task.bot, "worker", "exited");
+        out.push_back(require(task.id));
+    }
+    transaction.commit();
+    return out;
+}
+
+std::vector<Task> TaskList::reconcileWorkers(const LiveInventory& live, std::int64_t graceSeconds)
+{
+    if (!live.panesKnown && !live.sessionsKnown)
+        return {};
+    Transaction transaction(*this);
+    const std::int64_t stamp = now();
+    const std::int64_t cutoff = stamp - std::max<std::int64_t>(0, graceSeconds);
+    std::vector<Task> candidates;
+    {
+        Statement read(*this,
+                       std::format("SELECT {} FROM tasks WHERE state IN ('open', 'claimed', 'working', 'review') "
+                                   "AND spawn_state NOT IN ('exited', 'failed') "
+                                   "AND (worker_pane > 0 OR worker_session <> '') ORDER BY id",
+                                   TaskColumns));
+        while (read.step())
+            candidates.push_back(readTask(read));
+    }
+    std::vector<Task> exited;
+    for (const auto& task : candidates) {
+        if (task.updated > cutoff)
+            continue;
+        const bool hasPane = task.workerPane > 0;
+        const bool hasSession = !task.workerSession.empty();
+        if (hasPane && live.panesKnown && live.panes.contains(task.workerPane))
+            continue;
+        if (hasSession && live.sessionsKnown && live.sessions.contains(task.workerSession))
+            continue;
+        const bool paneConfirmedGone = !hasPane || live.panesKnown;
+        const bool sessionConfirmedGone = !hasSession || live.sessionsKnown;
+        if (!paneConfirmedGone || !sessionConfirmedGone)
+            continue;
+        const std::string nextReason = task.reason.empty() ? std::string("worker exited") : task.reason;
+        Statement(*this,
+                  "UPDATE tasks SET worker_pane = 0, worker_session = '', spawn_state = 'exited', reason = ?1, "
+                  "updated = ?2 WHERE id = ?3")
+            .bind(nextReason)
+            .bind(stamp)
+            .bind(task.id)
+            .run();
+        log(task.id, task.bot, "worker", "exited");
+        exited.push_back(require(task.id));
+    }
+    if (!exited.empty())
+        transaction.commit();
+    return exited;
 }
 
 void TaskList::markSpawnBlocked(std::int64_t id, const std::string& spawnState, const std::string& reason)
@@ -1583,7 +1746,7 @@ void TaskList::markSpawnBlocked(std::int64_t id, const std::string& spawnState, 
         throw TaskError(std::format("\"{}\" is not a valid worker state", spawnState));
     Transaction transaction(*this);
     const std::int64_t stamp = now();
-    const std::int64_t freshLeaseAfter = stamp - 60;
+    const std::int64_t freshLeaseAfter = stamp - SpawnLeaseSeconds;
     Statement(*this,
               "UPDATE tasks SET spawn_state = ?1, reason = CASE WHEN ?2 <> '' THEN ?2 ELSE reason END, "
               "updated = ?3 WHERE id = ?4 AND state = 'open' AND spawn_state <> 'running' AND "

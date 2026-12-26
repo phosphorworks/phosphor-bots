@@ -48,6 +48,8 @@ struct Shell : TestDir
     std::vector<ProcessRequest> verifierRuns; ///< what `tasks verify` started: no real program starts
     ProcessResult verifierAnswer;
     std::map<std::string, std::string> variables; ///< the process variables that `check --bot` reads
+    std::function<bool(const std::string&)> locked; ///< injected bot lock check
+    CommandRunner customRun; ///< overrides answers map when set
 
     Shell()
         : TestDir("cli")
@@ -65,9 +67,12 @@ struct Shell : TestDir
         CliEnv env;
         env.run = [this](const std::vector<std::string>& argv) -> std::optional<std::string> {
             started.push_back(argv);
+            if (customRun)
+                return customRun(argv);
             const auto answer = answers.find(std::filesystem::path(argv[0]).filename().string());
             return answer == answers.end() ? std::nullopt : std::optional<std::string>(answer->second);
         };
+        env.locked = locked;
         env.now = [this] {
             return clock;
         };
@@ -1546,4 +1551,212 @@ TEST(Cli, HookLifecycleUpdatesSessionStateAndChecksOwedAnswers)
         EXPECT_EQ(runCli({"--hook", "stray", "--state", stateRoot}, in, out, err), 2);
         EXPECT_NE(err.str().find("no words"), std::string::npos);
     }
+}
+
+TEST(Cli, TasksWorkerPaneExitedAndLeaseRelease)
+{
+    Shell shell;
+    // Usage validation for --release and pane-exited forms.
+    EXPECT_EQ(shell.run({"tasks", "list", "--release"}).status, 2);
+    EXPECT_EQ(shell.run({"tasks", "worker", "--pane", "0", "--state", "exited"}).status, 2);
+    EXPECT_EQ(shell.run({"tasks", "worker", "--pane", "19", "--state", "running"}).status, 2);
+
+    const Json added = Json::parse(shell.run({"tasks", "add", "--json", "fix worker pane"}).out);
+    const std::string tid = added["id"];
+
+    // Record running worker on pane 19, then close pane 19 via --pane 19 --state exited.
+    ASSERT_EQ(shell.run({"tasks", "worker", tid, "--pane", "19", "--state", "running"}).status, 0);
+    shell.started.clear();
+    const Outcome closed =
+        shell.run({"tasks", "worker", "--pane", "19", "--state", "exited", "--reason", "worker pane closed", "--json"});
+    ASSERT_EQ(closed.status, 0) << closed.err;
+    const Json exitedRows = Json::parse(closed.out);
+    ASSERT_EQ(exitedRows.size(), 1U);
+    EXPECT_EQ(exitedRows[0]["id"], tid);
+    EXPECT_EQ(exitedRows[0]["spawn_state"], "exited");
+    EXPECT_EQ(exitedRows[0]["worker_pane"], 0);
+    EXPECT_EQ(exitedRows[0]["reason"], "worker pane closed");
+    EXPECT_FALSE(shell.started.empty()); // refreshed Agent Fleet
+
+    // Repeated call is idempotent and does not spam Agent Fleet refresh.
+    shell.started.clear();
+    const Outcome repeat = shell.run({"tasks", "worker", "--pane", "19", "--state", "exited", "--json"});
+    ASSERT_EQ(repeat.status, 0);
+    EXPECT_EQ(Json::parse(repeat.out), Json::array());
+    EXPECT_TRUE(shell.started.empty());
+
+    // Lease a task, then release its spawning lease idempotently via --release.
+    {
+        TaskList list(shell.file("tasks.db"), [&shell] {
+            return shell.clock;
+        });
+        const Task t2 = list.add({"leased task", "/tmp/d", "", "", "", {}, "cli", "", false});
+        ASSERT_TRUE(list.leaseForDispatch(t2.id, "nocti", "pw", "/tmp/d", 60));
+    }
+    EXPECT_EQ(shell.run({"tasks", "worker", "T-2", "--bot", "nocti", "--state", "failed"}).status, 2);
+    EXPECT_EQ(shell.run({"tasks", "worker", "T-2", "--release", "--pane", "5"}).status, 2);
+    EXPECT_EQ(shell.run({"tasks", "worker", "T-2", "--release", "--state", "running"}).status, 2);
+    // --release --bot mismatch is an idempotent no-op.
+    shell.started.clear();
+    const Outcome wrongBot = shell.run({"tasks", "worker", "T-2", "--release", "--bot", "aster", "--json"});
+    ASSERT_EQ(wrongBot.status, 0) << wrongBot.err;
+    EXPECT_EQ(Json::parse(wrongBot.out)["spawn_state"], "spawning");
+    EXPECT_TRUE(shell.started.empty());
+
+    // Default --release (omitting --state) releases matching bot to pending and clears dispatch-assigned bot.
+    const Outcome releasedDefault = shell.run({"tasks", "worker", "T-2", "--release", "--bot", "nocti", "--json"});
+    ASSERT_EQ(releasedDefault.status, 0) << releasedDefault.err;
+    EXPECT_EQ(Json::parse(releasedDefault.out)["spawn_state"], "pending");
+    EXPECT_EQ(Json::parse(releasedDefault.out)["bot"], "");
+
+    // Re-lease and test explicit --state failed.
+    {
+        TaskList list(shell.file("tasks.db"), [&shell] {
+            return shell.clock;
+        });
+        ASSERT_TRUE(list.leaseForDispatch(2, "nocti", "pw", "/tmp/d", 60));
+    }
+    const Outcome released = shell.run({"tasks", "worker", "T-2", "--release", "--bot", "nocti", "--state", "failed",
+                                        "--reason", "spawn failed", "--json"});
+    ASSERT_EQ(released.status, 0) << released.err;
+    const Json relJson = Json::parse(released.out);
+    EXPECT_EQ(relJson["spawn_state"], "failed");
+    EXPECT_EQ(relJson["reason"], "spawn failed");
+
+    // Second --release is a no-op (no refresh).
+    shell.started.clear();
+    const Outcome relRepeat = shell.run({"tasks", "worker", "T-2", "--release", "--state", "pending", "--json"});
+    ASSERT_EQ(relRepeat.status, 0);
+    EXPECT_EQ(Json::parse(relRepeat.out)["spawn_state"], "failed");
+    EXPECT_TRUE(shell.started.empty());
+}
+
+TEST(Cli, FleetDispatchReadyReconcilesLivePanesAndSessions)
+{
+    Shell shell;
+    // Flag gating and validation.
+    EXPECT_EQ(shell.run({"fleet", "panel", "--live-panes", "1,2"}).status, 2);
+    EXPECT_EQ(shell.run({"fleet", "dispatch-ready", "--live-panes", "abc"}).status, 2);
+    EXPECT_EQ(shell.run({"fleet", "dispatch-ready", "--live-panes", "0"}).status, 2);
+
+    shell.write("root/.claude/settings.json", "{}");
+    shell.write("root/example-org/.nocti-umbrella.json", R"({"name":"example-org","work_policy":"git-repo"})");
+    shell.dir("root/example-org/app/.git");
+    const std::string appDir = shell.file("root/example-org/app");
+
+    {
+        TaskList list(shell.file("tasks.db"), [&shell] {
+            return shell.clock;
+        });
+        list.setSetting("max-workers", "1");
+        list.registerBot({"nocti", "claude-1", "claude", "worker", "", shell.dir("state/nocti"), 0, {}, 0, {}});
+        const Task t1 = list.add({"dead worker", appDir, "", "", "", {}, "cli", "", false});
+        list.recordWorker(t1.id, 19, "", "running");
+        list.add({"queued task", appDir, "", "", "", {}, "cli", "", false});
+    }
+
+    // Advance past 30s grace window.
+    shell.clock += 35;
+
+    // Supply whitespace-padded --live-panes and --live-sessions: afterglow must NOT be called!
+    shell.started.clear();
+    const Outcome byFlags =
+        shell.run({"fleet", "dispatch-ready", "--live-panes", " \t 1 , 2 \t ", "--live-sessions", " \t "});
+    ASSERT_EQ(byFlags.status, 0) << byFlags.err;
+    for (const auto& cmd : shell.started)
+        EXPECT_NE(cmd.front(), "afterglow");
+    const Json resp = Json::parse(byFlags.out);
+    ASSERT_EQ(resp["reconciled"].size(), 1U) << resp.dump(2);
+    EXPECT_EQ(resp["reconciled"][0], "T-1");
+    ASSERT_EQ(resp["spawn"].size(), 1U) << resp.dump(2);
+    EXPECT_EQ(resp["spawn"][0]["task"], "T-2");
+
+    // Malformed afterglow ctl ls JSON array must NOT mark panesKnown=true or reap active pane worker.
+    {
+        TaskList list(shell.file("tasks.db"), [&shell] {
+            return shell.clock;
+        });
+        list.recordWorker(2, 22, "", "running");
+        list.add({"third task", appDir, "", "", "", {}, "cli", "", false});
+    }
+    shell.clock += 35;
+    shell.customRun = [](const std::vector<std::string>& argv) -> std::optional<std::string> {
+        if (argv.size() >= 3 && argv[0] == "afterglow" && argv[1] == "ctl" && argv[2] == "ls")
+            return R"([{"id": "not-a-number"}])";
+        if (argv.size() >= 3 && argv[0] == "afterglow" && argv[1] == "mux" && argv[2] == "ls")
+            return R"([])";
+        return std::nullopt;
+    };
+    const Outcome malformed = shell.run({"fleet", "dispatch-ready"});
+    ASSERT_EQ(malformed.status, 0) << malformed.err;
+    const Json malformedJson = Json::parse(malformed.out);
+    EXPECT_TRUE(malformedJson["reconciled"].empty()) << malformedJson.dump(2);
+    EXPECT_TRUE(malformedJson["spawn"].empty()) << malformedJson.dump(2);
+
+    // Verify automatic afterglow ctl ls / mux ls querying when live flags are omitted and JSON is valid.
+    {
+        TaskList list(shell.file("tasks.db"), [&shell] {
+            return shell.clock;
+        });
+        list.recordWorker(2, 0, "worker-T-2", "running");
+    }
+    shell.clock += 35;
+    shell.customRun = [](const std::vector<std::string>& argv) -> std::optional<std::string> {
+        if (argv.size() >= 3 && argv[0] == "afterglow" && argv[1] == "ctl" && argv[2] == "ls")
+            return R"([{"id": 5}])";
+        if (argv.size() >= 3 && argv[0] == "afterglow" && argv[1] == "mux" && argv[2] == "ls")
+            return R"([{"name": "other-session"}])";
+        return std::nullopt;
+    };
+    const Outcome byRunner = shell.run({"fleet", "dispatch-ready"});
+    ASSERT_EQ(byRunner.status, 0) << byRunner.err;
+    const Json resp2 = Json::parse(byRunner.out);
+    ASSERT_EQ(resp2["reconciled"].size(), 1U) << resp2.dump(2);
+    EXPECT_EQ(resp2["reconciled"][0], "T-2");
+    ASSERT_EQ(resp2["spawn"].size(), 1U) << resp2.dump(2);
+    EXPECT_EQ(resp2["spawn"][0]["task"], "T-3");
+}
+
+TEST(Cli, FleetPanelAndBotsExposeLivenessFromLockAndSessionJson)
+{
+    Shell shell;
+    const std::string asterDir = shell.dir("state/aster");
+    const std::string pheeDir = shell.dir("state/phee");
+    {
+        TaskList list(shell.file("tasks.db"), [&shell] {
+            return shell.clock;
+        });
+        list.registerBot({"aster", "agy-1", "agy", "worker", "", asterDir, 0, {}, 0, {}});
+        list.registerBot({"phee", "claude-2", "claude", "worker", "", pheeDir, 0, {}, 0, {}});
+    }
+    SessionState asterSess;
+    asterSess.bot = "aster";
+    asterSess.active = true;
+    asterSess.nextArmed = true;
+    asterSess.updatedAt = shell.clock - 10;
+    ASSERT_TRUE(writeSessionState(sessionPath(asterDir), asterSess));
+
+    shell.locked = [&](const std::string& lock) {
+        return lock == asterDir + "/aster.lock";
+    };
+
+    const Outcome panelOut = shell.run({"fleet", "panel"});
+    ASSERT_EQ(panelOut.status, 0) << panelOut.err;
+    const Json panel = Json::parse(panelOut.out);
+    ASSERT_EQ(panel["bots"].size(), 2U);
+    EXPECT_EQ(panel["bots"][0]["bot"], "aster");
+    EXPECT_EQ(panel["bots"][0]["liveness"], "quiet");
+    EXPECT_FALSE(panel["bots"][0]["ended"]);
+    EXPECT_EQ(panel["bots"][1]["bot"], "phee");
+    EXPECT_EQ(panel["bots"][1]["liveness"], "gone");
+    EXPECT_TRUE(panel["bots"][1]["ended"]);
+
+    const Outcome botsOut = shell.run({"fleet", "bots"});
+    ASSERT_EQ(botsOut.status, 0) << botsOut.err;
+    const Json bots = Json::parse(botsOut.out);
+    ASSERT_EQ(bots["rows"].size(), 2U);
+    EXPECT_EQ(bots["rows"][0]["liveness"], "quiet");
+    EXPECT_FALSE(bots["rows"][0]["ended"]);
+    EXPECT_EQ(bots["rows"][1]["liveness"], "gone");
+    EXPECT_TRUE(bots["rows"][1]["ended"]);
 }

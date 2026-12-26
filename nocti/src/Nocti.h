@@ -247,7 +247,7 @@ private:
     std::chrono::steady_clock::time_point monotonicNow() const;
     void waitChanged(std::unique_lock<std::recursive_mutex>& lock, std::chrono::steady_clock::time_point until);
     void markAnswered(Snowflake message);
-    void saveSessionState(bool active = true);
+    void saveSessionState(bool active = true, bool starting = false);
     std::string clientLabel() const;
     void notice(const std::string& text, std::map<std::string, std::string> meta);
     void greet(const nlohmann::json& message);

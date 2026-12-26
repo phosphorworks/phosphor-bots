@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -108,10 +109,38 @@ private:
 nlohmann::json toJson(const SessionState& state);
 SessionState sessionStateFromJson(const nlohmann::json& json);
 
+/// Reads <stateDir>/session.json. Returns std::nullopt when missing or invalid JSON.
+std::optional<SessionState> loadSessionState(const std::string& path);
 /// Reads <stateDir>/session.json. Returns default state when missing or invalid.
 SessionState readSessionState(const std::string& path);
 /// Writes @p state atomically (mode 600) to @p path.
 bool writeSessionState(const std::string& path, const SessionState& state);
+
+/// Inputs for ground-truth bot liveness classification (never probes live processes directly).
+struct BotLivenessInput
+{
+    bool lockHeld = false; ///< ground-truth flock held on <stateDir>/<bot>.lock
+    bool hasSessionFile = false; ///< true when <stateDir>/session.json exists and parsed
+    SessionState session = {}; ///< contents of <stateDir>/session.json
+    bool hasWorkingTask = false; ///< bot holds an active claimed or working task
+    bool needsOwner = false; ///< bot waits on the owner (question, ask rule or verifier streak)
+    bool coolingDown = false; ///< bot is in a rate-limit cooldown
+    bool isRouter = false; ///< bot runs the router daemon
+    std::int64_t now = 0;
+};
+
+/// Ground-truth bot liveness classification matching Agent Fleet's contract.
+struct BotLiveness
+{
+    std::string state; ///< works, waits, quiet or gone
+    bool ended = false; ///< true when state is gone
+};
+
+/// Active activity window (seconds) for an unarmed active session before it settles to quiet.
+constexpr std::int64_t ActiveLivenessWindowSeconds = 120;
+
+/// Classifies a bot into ground-truth liveness ("works", "waits", "quiet", "gone") and ended flag.
+BotLiveness classifyBotLiveness(const BotLivenessInput& input);
 
 /// Evaluates an Antigravity lifecycle hook event against @p state and the hook
 /// payload @p hookJson, updates @p state's lifecycle fields, and returns the

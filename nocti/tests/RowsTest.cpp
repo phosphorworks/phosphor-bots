@@ -3,6 +3,7 @@
 
 #include "Rows.h"
 
+#include "Session.h"
 #include "TestDir.h"
 #include "Usage.h"
 
@@ -11,7 +12,6 @@
 #include <format>
 
 using namespace Nocti;
-using Json = nlohmann::json;
 
 namespace {
 
@@ -956,7 +956,10 @@ TEST(Rows, TheSpawnStepsGetTheBotsTheOpenTasksAndTheWorktrees)
     EXPECT_NE(spawn["bots"][1]["title"].get<std::string>().find("cooldown until"), std::string::npos);
     EXPECT_EQ(spawn["bots"][1]["tone"], "error");
     EXPECT_EQ(spawn["tasks"],
-              (Json{{{"id", "T-2"}, {"bot", ""}, {"title", "T-2 · a task that waits · no .claude setup"}}}));
+              (Json{{{"id", "T-2"},
+                     {"bot", ""},
+                     {"spawn_state", ""},
+                     {"title", "T-2 · a task that waits · no .claude setup"}}}));
     EXPECT_EQ(spawn["router"], "Tavi");
     EXPECT_EQ(spawn["usage_stop"], 95);
     EXPECT_EQ(spawn["root"], world.file("pw"));
@@ -1197,4 +1200,153 @@ TEST(Rows, DispatchReadyFailsOverAcrossAgentsAndIgnoresExitedWorkers)
     EXPECT_EQ(resp["spawn"][0]["task"], t.name());
     EXPECT_EQ(resp["spawn"][0]["bot"], "nocti");
     EXPECT_EQ(resp["spawn"][0]["agent"], "claude");
+}
+
+TEST(Rows, DispatchReadyReconcilesDeadWorkersAndExpiresStaleLeases)
+{
+    const TestDir dir("dispatch-reconcile");
+    dir.write("root/.claude/settings.json", "{}");
+    dir.write("root/example-org/.nocti-umbrella.json", R"({"name":"example-org","work_policy":"git-repo"})");
+    dir.dir("root/example-org/app/.git");
+
+    std::int64_t clock = Now;
+    TaskList list(dir.file("tasks.db"), [&clock] {
+        return clock;
+    });
+    list.setSetting("max-workers", "2");
+    list.registerBot({"nocti", "claude-1", "claude", "worker", "", dir.dir("state/nocti"), 0, {}, 0, {}});
+
+    NewTask nt;
+    nt.directory = dir.file("root/example-org/app");
+    nt.source = "cli";
+
+    // T-1: dead worker pane past grace window -> should be reaped.
+    nt.request = "dead pane worker";
+    const Task deadPane = list.add(nt);
+    list.recordWorker(deadPane.id, 42, "", "running");
+
+    // T-2: detached live mux session worker -> must stay intact.
+    nt.request = "live detached session worker";
+    const Task liveDetached = list.add(nt);
+    list.recordWorker(liveDetached.id, 0, "worker-T-2", "running");
+
+    // T-3: crashed spawning lease past TTL -> should expire and be re-dispatched.
+    nt.request = "crashed lease task";
+    const Task staleLease = list.add(nt);
+    ASSERT_TRUE(list.leaseForDispatch(staleLease.id, "nocti", "example-org", nt.directory, 60, 4));
+
+    clock += 65;
+
+    // T-4: fresh worker recorded inside 30s grace window -> must NOT be reaped yet and occupies 1 slot.
+    nt.request = "fresh grace worker";
+    const Task inGrace = list.add(nt);
+    list.recordWorker(inGrace.id, 88, "", "running");
+
+    // T-5: queued task.
+    nt.request = "queued task";
+    const Task queued = list.add(nt);
+
+    list.setSetting("max-workers", "3");
+
+    StatusSources sources;
+    sources.now = clock;
+    sources.slots = false;
+    sources.prWaits = false;
+    sources.sessions = false;
+
+    LiveInventory live;
+    live.panesKnown = true;
+    live.panes = {99}; // pane 42 and 88 are absent; 42 is past grace, 88 is inside grace
+    live.sessionsKnown = true;
+    live.sessions = {"worker-T-2"}; // detached worker-T-2 is alive
+
+    const Json resp = dispatchReadyJson(list, gatherFleet(list, sources), {}, &live);
+    EXPECT_EQ(resp["expired_leases"], 1) << resp.dump(2);
+    ASSERT_EQ(resp["reconciled"].size(), 1U) << resp.dump(2);
+    EXPECT_EQ(resp["reconciled"][0], deadPane.name());
+    EXPECT_EQ(list.get(deadPane.id)->spawnState, "exited");
+    EXPECT_EQ(list.get(liveDetached.id)->spawnState, "running");
+    EXPECT_EQ(list.get(inGrace.id)->spawnState, "running");
+    // max-workers=3, liveDetached + inGrace hold 2 slots -> exactly 1 more task (staleLease) dispatches!
+    ASSERT_EQ(resp["spawn"].size(), 1U) << resp.dump(2);
+    EXPECT_EQ(resp["spawn"][0]["task"], staleLease.name());
+    EXPECT_EQ(resp["active_workers"], 3);
+    EXPECT_EQ(list.get(queued.id)->spawnState, "");
+
+    // Malformed facts.status["sessions"] array must NOT reap active detached workers.
+    FleetFacts malformedFacts = gatherFleet(list, sources);
+    malformedFacts.status["sessions"] = Json::array({"not-an-object"});
+    const Json safeResp = dispatchReadyJson(list, malformedFacts);
+    EXPECT_TRUE(safeResp["reconciled"].empty()) << safeResp.dump(2);
+    EXPECT_EQ(list.get(liveDetached.id)->spawnState, "running");
+}
+
+TEST(Rows, PanelAndBotRowsExposeGroundTruthLivenessAndEnded)
+{
+    World world;
+    // Write session.json for nocti (active, discord_next armed -> quiet when no working task, works with working task).
+    SessionState noctiSess;
+    noctiSess.bot = "nocti";
+    noctiSess.active = true;
+    noctiSess.nextArmed = true;
+    noctiSess.updatedAt = Now - 15;
+    ASSERT_TRUE(writeSessionState(sessionPath(world.file("state/nocti")), noctiSess));
+
+    const Json lead = rowsJson(leadRows(world.facts()))["rows"];
+    ASSERT_EQ(lead.size(), 1U);
+    EXPECT_EQ(lead[0]["liveness"], "works");
+    EXPECT_FALSE(lead[0]["ended"]);
+
+    const Json panel = panelJson(world.facts());
+    ASSERT_EQ(panel["bots"].size(), 2U) << panel.dump(2);
+    // Nocti: locked + working task T-1 -> works, ended=false, session=true.
+    EXPECT_EQ(panel["bots"][0]["bot"], "nocti");
+    EXPECT_TRUE(panel["bots"][0]["session"]);
+    EXPECT_EQ(panel["bots"][0]["liveness"], "works");
+    EXPECT_FALSE(panel["bots"][0]["ended"]);
+    EXPECT_TRUE(panel["bots"][0]["next_armed"]);
+    EXPECT_EQ(panel["bots"][0]["owed"], 0);
+    EXPECT_EQ(panel["bots"][0]["updated_at"], Now - 15);
+    // Phee: unlocked -> gone, ended=true, session=false.
+    EXPECT_EQ(panel["bots"][1]["bot"], "phee");
+    EXPECT_FALSE(panel["bots"][1]["session"]);
+    EXPECT_EQ(panel["bots"][1]["liveness"], "gone");
+    EXPECT_TRUE(panel["bots"][1]["ended"]);
+
+    // spawnJson exposes bot and spawn_state on open tasks.
+    const Json spawned = spawnJson(world.facts());
+    ASSERT_EQ(spawned["tasks"].size(), 1U);
+    EXPECT_EQ(spawned["tasks"][0]["id"], "T-2");
+    EXPECT_TRUE(spawned["tasks"][0].contains("bot"));
+    EXPECT_TRUE(spawned["tasks"][0].contains("spawn_state"));
+
+    const Json bots = rowsJson(botRows(world.facts()))["rows"];
+    ASSERT_EQ(bots.size(), 2U);
+    EXPECT_EQ(bots[0]["liveness"], "works");
+    EXPECT_FALSE(bots[0]["ended"]);
+    EXPECT_EQ(bots[1]["liveness"], "gone");
+    EXPECT_TRUE(bots[1]["ended"]);
+
+    // When nocti's session.json flips to active=false (shutting down), panel emits session=false and ended=true.
+    noctiSess.active = false;
+    noctiSess.nextArmed = false;
+    ASSERT_TRUE(writeSessionState(sessionPath(world.file("state/nocti")), noctiSess));
+    const Json panelEnded = panelJson(world.facts());
+    EXPECT_FALSE(panelEnded["bots"][0]["session"]);
+    EXPECT_EQ(panelEnded["bots"][0]["liveness"], "gone");
+    EXPECT_TRUE(panelEnded["bots"][0]["ended"]);
+    const Json rowsEnded = rowsJson(botRows(world.facts()))["rows"];
+    EXPECT_EQ(rowsEnded[0]["liveness"], "gone");
+    EXPECT_TRUE(rowsEnded[0]["ended"]);
+    EXPECT_EQ(rowsEnded[0]["state"], "idle");
+
+    // Fallback when status JSON lacks liveness/ended on an unlocked bot resolves to gone/ended=true.
+    FleetFacts synthetic = world.facts();
+    synthetic.status["bots"][2].erase("liveness");
+    synthetic.status["bots"][2].erase("ended");
+    synthetic.status["bots"][2]["session"] = false;
+    const Json panelFallback = panelJson(synthetic);
+    EXPECT_EQ(panelFallback["bots"][1]["liveness"], "gone");
+    EXPECT_TRUE(panelFallback["bots"][1]["ended"]);
+    EXPECT_FALSE(panelFallback["bots"][1]["session"]);
 }
