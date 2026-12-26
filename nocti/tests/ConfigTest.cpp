@@ -264,6 +264,7 @@ TEST(NoctiConfig, TheTaskListKeys)
     values["NOCTI_IPC_DIR"] = "/tmp/x/ipc";
     values["NOCTI_WORK_ROOT"] = "/home/me/Projects/phosphor-works";
     values["NOCTI_CLAUDE_CONFIG_DIR"] = "/home/me/.claude-phee";
+    values["NOCTI_PREHARNESS_RULES"] = "/etc/nocti/preharness-rules.json";
     values["NOCTI_FLEET_REFRESH"] = "0";
     const Config config = parseConfig(values, "phee");
     EXPECT_EQ(config.account, "claude-2");
@@ -274,10 +275,12 @@ TEST(NoctiConfig, TheTaskListKeys)
     EXPECT_EQ(config.ipcDir, "/tmp/x/ipc");
     EXPECT_EQ(config.workRoot, "/home/me/Projects/phosphor-works");
     EXPECT_EQ(config.claudeConfigDir, "/home/me/.claude-phee");
+    EXPECT_EQ(config.preharnessRules, "/etc/nocti/preharness-rules.json");
     EXPECT_FALSE(config.fleetRefresh);
     // The defaults.
     const Config plain = parseConfig(base);
     EXPECT_EQ(plain.account, "");
+    EXPECT_EQ(plain.preharnessRules, "");
     EXPECT_TRUE(plain.models.empty());
     EXPECT_TRUE(plain.fleetRefresh);
     const auto refused = [&](const char* key, const char* value) {
@@ -296,5 +299,6 @@ TEST(NoctiConfig, TheTaskListKeys)
     EXPECT_NE(refused("NOCTI_IPC_DIR", "ipc").find("absolute"), std::string::npos);
     EXPECT_NE(refused("NOCTI_WORK_ROOT", "~/Projects").find("absolute"), std::string::npos);
     EXPECT_NE(refused("NOCTI_CLAUDE_CONFIG_DIR", "~/.claude-phee").find("absolute"), std::string::npos);
+    EXPECT_NE(refused("NOCTI_PREHARNESS_RULES", "preharness-rules.json").find("absolute"), std::string::npos);
     EXPECT_NE(refused("NOCTI_FLEET_REFRESH", "yes").find("NOCTI_FLEET_REFRESH"), std::string::npos);
 }

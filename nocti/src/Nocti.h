@@ -11,6 +11,7 @@
 #include "GatewaySession.h"
 #include "McpServer.h"
 #include "People.h"
+#include "Preharness.h"
 #include "Session.h"
 
 #include <atomic>
@@ -294,8 +295,12 @@ private:
     void unregisterPeerSelf();
     void loadExtras();
     void saveExtras();
+    const Preharness::RuleSet* preharnessRules() const;
+    void flushStartupNotices();
 
     Config m_config;
+    std::optional<Preharness::RuleSet> m_preharnessRules;
+    std::string m_preharnessError;
     Discord m_discord;
     HttpTransport m_fetch;
     McpServer& m_mcp;

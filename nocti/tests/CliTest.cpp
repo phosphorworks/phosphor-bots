@@ -964,9 +964,14 @@ TEST(Cli, UsageRecordAndTheCooldown)
     EXPECT_EQ(kept.fiveHour->at, Now + 70);
     shell.clock = Now + 70 + 120;
     EXPECT_EQ(shell.run({"usage", "show", "--bot", "phee"}).out,
-              "phee: 5h 96% (2m old), 7d 50% (2m old), context 40% (2m old)\n");
-    EXPECT_EQ(Json::parse(shell.run({"usage", "show", "--bot", "phee", "--json"}).out)["five_hour"]["used"], 96);
+              "phee: 5h 96% (2m old), 7d 50% (2m old), context 40% (2m old)\n"
+              "pacing: pause (max 0 subagents): 5h quota at 96%\n");
+    const Json shownJson = Json::parse(shell.run({"usage", "show", "--bot", "phee", "--json"}).out);
+    EXPECT_EQ(shownJson["five_hour"]["used"], 96);
+    EXPECT_EQ(shownJson["pacing"]["level"], "pause");
+    EXPECT_EQ(shownJson["pacing"]["max_subagents"], 0);
     EXPECT_EQ(shell.run({"usage", "show", "--bot", "nobody"}).out, "nobody: 5h unknown, 7d unknown, context unknown\n");
+    EXPECT_EQ(Json::parse(shell.run({"usage", "show", "--bot", "nobody", "--json"}).out)["pacing"]["level"], "normal");
     EXPECT_EQ(shell.run({"usage", "record", "--bot", "Bad Id"}, line).status, 2);
 
     // The StopFailure hook: the cooldown lasts until the full window resets.
@@ -1306,8 +1311,8 @@ TEST(Cli, HelpOfEachModePrintsItsUsage)
 {
     // --help and -h print the usage of the mode on the standard output, with the exit status 0. They open no
     // task list and start no program.
-    for (const std::string mode :
-         {"tasks", "status", "fleet", "check", "config", "ask-hook", "usage", "cooldown", "mail", "systems"})
+    for (const std::string mode : {"tasks", "status", "fleet", "check", "config", "ask-hook", "usage", "cooldown",
+                                   "mail", "systems", "preharness"})
         for (const std::string help : {"--help", "-h"}) {
             Shell shell;
             const Outcome outcome = shell.run({mode, help});
@@ -1875,4 +1880,108 @@ TEST(Cli, SystemsAddListStatusRemoveAndHelp)
     Shell fresh;
     EXPECT_EQ(fresh.run({"systems", "bogus"}).status, 2);
     EXPECT_FALSE(std::filesystem::exists(fresh.file("tasks.db")));
+}
+
+TEST(Cli, PreharnessTestValidatesBuiltInsFilesAndUsageErrors)
+{
+    Shell shell;
+    const Outcome help = shell.run({"preharness", "--help"});
+    EXPECT_EQ(help.status, 0);
+    EXPECT_TRUE(help.out.starts_with("usage: nocti preharness "));
+
+    // Built-in rules pass in text and JSON modes.
+    const Outcome builtInText = shell.run({"preharness", "test"});
+    EXPECT_EQ(builtInText.status, 0) << builtInText.err;
+    EXPECT_NE(builtInText.out.find("ok: 4 rules"), std::string::npos) << builtInText.out;
+
+    const Outcome builtInJson = shell.run({"preharness", "test", "--json"});
+    EXPECT_EQ(builtInJson.status, 0) << builtInJson.err;
+    const Json builtInDoc = Json::parse(builtInJson.out);
+    EXPECT_TRUE(builtInDoc["ok"].get<bool>());
+    EXPECT_EQ(builtInDoc["rules"], 4);
+    EXPECT_GE(builtInDoc["cases"].get<int>(), 24);
+    EXPECT_TRUE(builtInDoc["errors"].empty());
+
+    // Valid custom rule file passes.
+    const std::string distFile = std::string(NOCTI_DIST_DIR) + "/preharness-rules.json";
+    const Outcome distOut = shell.run({"preharness", "test", distFile, "--json"});
+    EXPECT_EQ(distOut.status, 0) << distOut.err;
+    EXPECT_TRUE(Json::parse(distOut.out)["ok"].get<bool>());
+
+    // Failing rule file returns exit status 1 with errors.
+    shell.write("failing.json", R"({
+        "version": 1,
+        "rules": [{
+            "name": "bad",
+            "action": "caution",
+            "why": "test failure",
+            "pattern": "needle",
+            "tests": {"should_match": ["haystack"], "should_not_match": ["other"]}
+        }]
+    })");
+    const Outcome failText = shell.run({"preharness", "test", shell.file("failing.json")});
+    EXPECT_EQ(failText.status, 1);
+    EXPECT_NE(failText.out.find("failed:"), std::string::npos) << failText.out;
+    EXPECT_NE(failText.out.find("should_match"), std::string::npos) << failText.out;
+
+    const Outcome failJson = shell.run({"preharness", "test", shell.file("failing.json"), "--json"});
+    EXPECT_EQ(failJson.status, 1);
+    const Json failDoc = Json::parse(failJson.out);
+    EXPECT_FALSE(failDoc["ok"].get<bool>());
+    EXPECT_FALSE(failDoc["errors"].empty());
+
+    // Missing file returns exit status 1 in text and JSON modes.
+    const Outcome missText = shell.run({"preharness", "test", shell.file("missing.json")});
+    EXPECT_EQ(missText.status, 1);
+    EXPECT_NE(missText.out.find("no such file"), std::string::npos) << missText.out;
+
+    const Outcome missJson = shell.run({"preharness", "test", shell.file("missing.json"), "--json"});
+    EXPECT_EQ(missJson.status, 1);
+    const Json missDoc = Json::parse(missJson.out);
+    EXPECT_FALSE(missDoc["ok"].get<bool>());
+    EXPECT_FALSE(missDoc["errors"].empty());
+
+    // Usage errors return exit status 2 before any file I/O.
+    EXPECT_EQ(shell.run({"preharness"}).status, 2);
+    EXPECT_EQ(shell.run({"preharness", "bogus"}).status, 2);
+    EXPECT_EQ(shell.run({"preharness", "test", "--bad-flag"}).status, 2);
+    EXPECT_EQ(shell.run({"preharness", "test", ""}).status, 2);
+    EXPECT_EQ(shell.run({"preharness", "test", "a.json", "b.json"}).status, 2);
+}
+
+TEST(Cli, UsageShowPrintsSlowPacingLineAndHonorsCooldown)
+{
+    Shell shell;
+    const std::string line =
+        Json{{"context_window", {{"used_percentage", 70}}},
+             {"rate_limits", {{"five_hour", {{"used_percentage", 30}, {"resets_at", Now + 3600}}}}}}
+            .dump();
+    ASSERT_EQ(shell.run({"usage", "record", "--bot", "aster"}, line).status, 0);
+    // usage show does not create a missing task list DB.
+    EXPECT_FALSE(std::filesystem::exists(shell.file("tasks.db")));
+    const Outcome text = shell.run({"usage", "show", "--bot", "aster"});
+    EXPECT_EQ(text.status, 0);
+    EXPECT_FALSE(std::filesystem::exists(shell.file("tasks.db")));
+    EXPECT_NE(text.out.find("pacing: slow (max 1 subagent): context at 70%\n"), std::string::npos) << text.out;
+    const Outcome jsonOut = shell.run({"usage", "show", "--bot", "aster", "--json"});
+    EXPECT_EQ(jsonOut.status, 0);
+    const Json parsed = Json::parse(jsonOut.out);
+    EXPECT_EQ(parsed["pacing"]["level"], "slow");
+    EXPECT_EQ(parsed["pacing"]["max_subagents"], 1);
+
+    // When an active cooldown exists in the task list DB, usage show reports pause pacing.
+    {
+        TaskList list(shell.file("tasks.db"), [&shell] {
+            return shell.clock;
+        });
+        list.registerBot({"aster", "agy-1", "agy", "worker", "", shell.dir("state/aster"), 0, {}, 0, {}});
+        list.setCooldown("aster", shell.clock + 1800, "a rate limit");
+    }
+    const Outcome cdText = shell.run({"usage", "show", "--bot", "aster"});
+    EXPECT_EQ(cdText.status, 0);
+    EXPECT_NE(cdText.out.find("pacing: pause (max 0 subagents): cooldown active\n"), std::string::npos) << cdText.out;
+    const Outcome cdJson = shell.run({"usage", "show", "--bot", "aster", "--json"});
+    EXPECT_EQ(cdJson.status, 0);
+    EXPECT_EQ(Json::parse(cdJson.out)["pacing"]["level"], "pause");
+    EXPECT_EQ(Json::parse(cdJson.out)["pacing"]["max_subagents"], 0);
 }

@@ -297,16 +297,39 @@ Json gatherStatus(TaskList& tasks, const StatusSources& sources)
     Json status;
     const auto active = tasks.list("active");
     const Json needs = needsOwner(tasks);
+    Json slots = nullptr;
+    if (!sources.root.empty() && sources.slots)
+        slots = jsonOf(sources.run, {sources.root + "/workspace/tools/run-slot", "--status", "--json"});
+    Json slotEntries = slots.is_object() && slots.contains("slots") ? slots["slots"] : Json(nullptr);
+    int heldSlots = 0;
+    int totalSlots = 0;
+    if (slotEntries.is_array()) {
+        for (auto& entry : slotEntries) {
+            if (!entry.is_object())
+                continue;
+            entry["bot"] = slotHolderBot(text(entry, "holder"));
+            ++totalSlots;
+            if (text(entry, "state") != "free")
+                ++heldSlots;
+        }
+    }
+    Json waiterEntries = slots.is_object() && slots.contains("waiters") ? slots["waiters"] : Json(nullptr);
+    if (waiterEntries.is_array())
+        for (auto& entry : waiterEntries)
+            if (entry.is_object())
+                entry["bot"] = slotHolderBot(text(entry, "holder"));
+
     status["bots"] = Json::array();
     for (const auto& bot : tasks.bots()) {
         Json row = toJson(bot);
         const bool lockHeld =
             !bot.stateDir.empty() && sources.locked && sources.locked(bot.stateDir + "/" + bot.bot + ".lock");
         const bool coolingDown = bot.cooldownUntil > sources.now;
+        const Usage usage = bot.stateDir.empty() ? Usage{} : readUsage(usagePath(bot.stateDir));
         row["session"] = lockHeld;
-        row["usage"] = bot.stateDir.empty() ? toJson(Usage{}, sources.now)
-                                            : toJson(readUsage(usagePath(bot.stateDir)), sources.now);
+        row["usage"] = toJson(usage, sources.now);
         row["cooling_down"] = coolingDown;
+        row["pacing"] = toJson(computePacing(usage, sources.now, coolingDown, heldSlots, totalSlots));
         row["task"] = nullptr;
         row["tasks"] = Json::array();
         // A router: the tasks that it opened today.
@@ -359,22 +382,9 @@ Json gatherStatus(TaskList& tasks, const StatusSources& sources)
     status["counts"] = {{"open", open},
                         {"active", active.size()},
                         {"done_today", tasks.list("today", sources.dayStart).size()}};
-    Json slots = nullptr;
     Json waits = nullptr;
-    if (!sources.root.empty() && sources.slots)
-        slots = jsonOf(sources.run, {sources.root + "/workspace/tools/run-slot", "--status", "--json"});
     if (!sources.root.empty() && sources.prWaits)
         waits = jsonOf(sources.run, {sources.root + "/workspace/tools/pr-wait", "--status", "--json"});
-    Json slotEntries = slots.is_object() && slots.contains("slots") ? slots["slots"] : Json(nullptr);
-    if (slotEntries.is_array())
-        for (auto& entry : slotEntries)
-            if (entry.is_object())
-                entry["bot"] = slotHolderBot(text(entry, "holder"));
-    Json waiterEntries = slots.is_object() && slots.contains("waiters") ? slots["waiters"] : Json(nullptr);
-    if (waiterEntries.is_array())
-        for (auto& entry : waiterEntries)
-            if (entry.is_object())
-                entry["bot"] = slotHolderBot(text(entry, "holder"));
     status["slots"] = std::move(slotEntries);
     status["waiters"] = std::move(waiterEntries);
     status["pr_waits"] = waits.is_object() && waits.contains("runs") ? waits["runs"] : Json(nullptr);
@@ -460,6 +470,24 @@ std::string statusText(const Json& status, std::int64_t now)
         if (flag(bot, "cooling_down"))
             bots.push_back(std::format("  cooldown until {} ({})", dayClockText(number(bot, "cooldown_until"), now),
                                        text(bot, "cooldown_reason")));
+        if (bot.contains("pacing") && bot["pacing"].is_object()) {
+            const std::string level = text(bot["pacing"], "level");
+            if (level == "pause" || level == "slow") {
+                const std::int64_t levelCap = level == "pause" ? 0 : 1;
+                const std::int64_t rawMaxSub =
+                    bot["pacing"].contains("max_subagents") && bot["pacing"]["max_subagents"].is_number()
+                    ? number(bot["pacing"], "max_subagents")
+                    : levelCap;
+                const int maxSub = int(std::clamp<std::int64_t>(rawMaxSub, 0, levelCap));
+                const std::string reason = text(bot["pacing"], "reason");
+                std::string note = level == "pause"
+                    ? std::string("  pacing pause")
+                    : std::format("  pacing {} ({} {})", level, maxSub, maxSub == 1 ? "subagent" : "subagents");
+                if (!reason.empty())
+                    note += " (" + cutLine(reason, 80) + ")";
+                bots.push_back(std::move(note));
+            }
+        }
     }
     if (bots.empty())
         bots.push_back("none: a bot is in the list after its first session");

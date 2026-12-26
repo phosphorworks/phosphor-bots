@@ -1428,3 +1428,141 @@ TEST(Rows, AttributesWorktreeSlotHoldersAndSurfacesSanitizedSystemsInPanel)
     EXPECT_EQ(panel["systems"][0]["notes"].get<std::string>().find('\x1b'), std::string::npos);
     EXPECT_EQ(panel["systems"][0]["notes"].get<std::string>().find('\n'), std::string::npos);
 }
+
+TEST(Rows, PanelExposesSanitizedPacingAndDispatchHonorsSlowAndPause)
+{
+    const TestDir dir("dispatch-pacing");
+    dir.write("root/.claude/settings.json", "{}");
+    dir.write("root/example-org/.nocti-umbrella.json", R"({"name":"example-org","work_policy":"git-repo"})");
+    dir.dir("root/example-org/app/.git");
+    const std::string appDir = dir.file("root/example-org/app");
+
+    TaskList list(dir.file("tasks.db"), [] {
+        return Now;
+    });
+    list.setSetting("max-workers", "4");
+    const std::string slowDir = dir.dir("state/nocti");
+    const std::string pauseDir = dir.dir("state/phee");
+    list.registerBot({"nocti", "claude-1", "claude", "worker", "", slowDir, 0, {}, 0, {}});
+    list.registerBot({"phee", "claude-2", "claude", "worker", "", pauseDir, 0, {}, 0, {}});
+
+    // nocti: 5h at 80% -> slow (max 1 spawn per pass).
+    Usage slowUsage;
+    slowUsage.fiveHour = UsageWindow{80.0, Now + 3600, Now - 60};
+    ASSERT_TRUE(writeUsage(usagePath(slowDir), slowUsage));
+
+    // phee: context at 90% -> pause (ineligible for dispatch).
+    Usage pauseUsage;
+    pauseUsage.context = UsageWindow{90.0, 0, Now - 30};
+    ASSERT_TRUE(writeUsage(usagePath(pauseDir), pauseUsage));
+
+    // Open two unassigned tasks and one task pinned to paused phee.
+    const Task t1 = list.add({"first slow task", appDir, "", "", "", {}, "cli", "", false});
+    const Task t2 = list.add({"second slow task", appDir, "", "", "", {}, "cli", "", false});
+    const Task t3 = list.add({"pinned to paused phee", appDir, "phee", "", "", {}, "cli", "", false});
+
+    StatusSources sources;
+    sources.now = Now;
+    sources.slots = false;
+    sources.prWaits = false;
+    sources.sessions = false;
+    FleetFacts facts = gatherFleet(list, sources);
+
+    // panelJson exposes sanitized pacing on each bot entry, enforcing level ceilings and 64-bit clamping.
+    FleetFacts dirtyFacts = facts;
+    dirtyFacts.status["bots"][0]["pacing"]["reason"] = "5h quota\x1b[31m\nat 80%";
+    dirtyFacts.status["bots"][0]["pacing"]["max_subagents"] = 1000000000000LL; // 64-bit overflow -> clamped to 1
+    dirtyFacts.status["bots"][1]["pacing"]["max_subagents"] = 3; // pause ceiling -> clamped to 0
+    const Json panel = panelJson(dirtyFacts);
+    ASSERT_EQ(panel["bots"].size(), 2U);
+    EXPECT_EQ(panel["bots"][0]["pacing"]["level"], "slow");
+    EXPECT_EQ(panel["bots"][0]["pacing"]["max_subagents"], 1);
+    EXPECT_EQ(panel["bots"][0]["pacing"]["reason"].get<std::string>().find('\x1b'), std::string::npos);
+    EXPECT_EQ(panel["bots"][0]["pacing"]["reason"].get<std::string>().find('\n'), std::string::npos);
+    EXPECT_EQ(panel["bots"][1]["pacing"]["level"], "pause");
+    EXPECT_EQ(panel["bots"][1]["pacing"]["max_subagents"], 0);
+
+    // dispatchReadyJson: slow nocti takes at most 1 spawn in this pass; paused phee is ineligible (blocked_quota).
+    const Json dispatched = dispatchReadyJson(list, facts);
+    ASSERT_EQ(dispatched["spawn"].size(), 1U) << dispatched.dump(2);
+    EXPECT_EQ(dispatched["spawn"][0]["task"], t1.name());
+    EXPECT_EQ(dispatched["spawn"][0]["bot"], "nocti");
+    EXPECT_EQ(dispatched["spawn"][0]["pacing"]["level"], "slow");
+    EXPECT_EQ(dispatched["spawn"][0]["pacing"]["max_subagents"], 1);
+    EXPECT_FALSE(dispatched["spawn"][0]["pacing"]["reason"].get<std::string>().empty());
+
+    // t2 was skipped due to slow cap (not marked blocked_quota); t3 was marked blocked_quota because phee is paused.
+    EXPECT_EQ(list.get(t2.id)->spawnState, "");
+    EXPECT_EQ(list.get(t3.id)->spawnState, "blocked_quota");
+    bool sawSlowSkip = false;
+    for (const auto& skip : dispatched["skipped"])
+        if (skip["task"] == t2.name() && skip["reason"] == "pacing slow cap reached")
+            sawSlowSkip = true;
+    EXPECT_TRUE(sawSlowSkip) << dispatched.dump(2);
+
+    // Across consecutive passes, slow nocti already has 1 running/spawning worker and stays capped at 1.
+    const Json secondPass = dispatchReadyJson(list, gatherFleet(list, sources));
+    EXPECT_TRUE(secondPass["spawn"].empty()) << secondPass.dump(2);
+    EXPECT_EQ(list.get(t2.id)->spawnState, "");
+}
+
+TEST(Rows, DispatchReadyFailsOverFromPausedPrefersNormalAndPreservesSlowSkippedTasks)
+{
+    const TestDir dir("dispatch-pacing-edge");
+    // Only .claude setup exists (no .agents), so agy fails checkDirectory while claude passes.
+    dir.write("root/.claude/settings.json", "{}");
+    dir.write("root/example-org/.nocti-umbrella.json", R"({"name":"example-org","work_policy":"git-repo"})");
+    dir.dir("root/example-org/app/.git");
+    const std::string appDir = dir.file("root/example-org/app");
+
+    TaskList list(dir.file("tasks.db"), [] {
+        return Now;
+    });
+    list.setSetting("max-workers", "4");
+    const std::string pausedDir = dir.dir("state/alpha");
+    const std::string slowDir = dir.dir("state/beta");
+    const std::string normalDir = dir.dir("state/gamma");
+    const std::string agyDir = dir.dir("state/delta");
+    list.registerBot({"alpha", "claude-1", "claude", "worker", "", pausedDir, 0, {}, 0, {}});
+    list.registerBot({"beta", "claude-2", "claude", "worker", "", slowDir, 0, {}, 0, {}});
+    list.registerBot({"gamma", "claude-3", "claude", "worker", "", normalDir, 0, {}, 0, {}});
+
+    Usage pausedUsage;
+    pausedUsage.fiveHour = UsageWindow{92.0, Now + 3600, Now - 60};
+    ASSERT_TRUE(writeUsage(usagePath(pausedDir), pausedUsage));
+
+    Usage slowUsage;
+    slowUsage.fiveHour = UsageWindow{80.0, Now + 3600, Now - 60};
+    ASSERT_TRUE(writeUsage(usagePath(slowDir), slowUsage));
+
+    // Pause failover + healthy-bot tie-break: alpha is paused, beta is slow, gamma is normal -> gamma wins!
+    const Task t1 = list.add({"prefer healthy normal bot", appDir, "", "", "", {}, "cli", "", false});
+    StatusSources sources;
+    sources.now = Now;
+    sources.slots = false;
+    sources.prWaits = false;
+    sources.sessions = false;
+    const Json first = dispatchReadyJson(list, gatherFleet(list, sources));
+    ASSERT_EQ(first["spawn"].size(), 1U) << first.dump(2);
+    EXPECT_EQ(first["spawn"][0]["task"], t1.name());
+    EXPECT_EQ(first["spawn"][0]["bot"], "gamma");
+    EXPECT_EQ(first["spawn"][0]["pacing"]["level"], "normal");
+
+    // Now test: slow claude bot already has a running worker (skipped by slow cap), while an agy bot fails
+    // checkDirectory -> task must be skipped ("pacing slow cap reached"), NOT permanently marked "failed".
+    TaskList list2(dir.file("tasks2.db"), [] {
+        return Now;
+    });
+    list2.setSetting("max-workers", "4");
+    list2.registerBot({"beta", "claude-2", "claude", "worker", "", slowDir, 0, {}, 0, {}});
+    list2.registerBot({"delta", "agy-1", "agy", "worker", "", agyDir, 0, {}, 0, {}});
+    const Task active = list2.add({"existing slow worker", appDir, "beta", "", "", {}, "cli", "", false});
+    list2.recordWorker(active.id, 11, "", "running");
+    const Task queued = list2.add({"must not fail permanently", appDir, "", "", "", {}, "cli", "", false});
+
+    const Json second = dispatchReadyJson(list2, gatherFleet(list2, sources));
+    EXPECT_TRUE(second["spawn"].empty()) << second.dump(2);
+    EXPECT_EQ(list2.get(queued.id)->spawnState, "");
+    ASSERT_EQ(second["skipped"].size(), 1U) << second.dump(2);
+    EXPECT_EQ(second["skipped"][0]["reason"], "pacing slow cap reached");
+}

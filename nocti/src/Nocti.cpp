@@ -22,6 +22,7 @@
 #include <format>
 #include <regex>
 #include <sstream>
+#include <utility>
 
 #include <fcntl.h>
 #include <sys/file.h>
@@ -436,6 +437,37 @@ Bot::Bot(Config config, HttpTransport transport, McpServer& mcp, People::Now now
         }
         saveSessionState(true, true);
     }
+    if (!m_config.preharnessRules.empty()) {
+        Preharness::SelfTestResult report;
+        if (auto loaded = Preharness::loadRuleSetFile(m_config.preharnessRules, report)) {
+            m_preharnessRules = std::move(loaded);
+            Log::info(m_config.bot, "loaded {} pre-harness rules from {} ({} self-tests passed)",
+                      m_preharnessRules->rules.size(), m_config.preharnessRules, report.casesChecked);
+        } else {
+            const std::string detail = report.errors.empty() ? std::string("self-test failed") : report.errors.front();
+            Log::info(m_config.bot, "pre-harness rules {} failed ({}), using built-in rules", m_config.preharnessRules,
+                      detail);
+            m_preharnessError = std::format("Pre-harness rules {} failed ({}). Using built-in rules.",
+                                            m_config.preharnessRules, detail);
+        }
+    }
+}
+
+const Preharness::RuleSet* Bot::preharnessRules() const
+{
+    return m_preharnessRules ? &*m_preharnessRules : nullptr;
+}
+
+void Bot::flushStartupNotices()
+{
+    std::string error;
+    {
+        const std::lock_guard lock(m_mutex);
+        if (m_passive || m_preharnessError.empty())
+            return;
+        error = std::exchange(m_preharnessError, {});
+    }
+    notice(error, {{"kind", "error"}, {"rule", "preharness-rules"}});
 }
 
 Bot::~Bot()
@@ -577,6 +609,7 @@ bool Bot::takeOver()
     }
     saveSessionState(true, true);
     registerPeerSelf();
+    flushStartupNotices();
     return true;
 }
 
@@ -641,6 +674,7 @@ void Bot::start()
     guard.unlock();
     writeLine(true);
     registerPeerSelf();
+    flushStartupNotices();
 }
 
 void Bot::stop()
@@ -887,7 +921,7 @@ std::optional<Json> Bot::visible(const Json& message)
     if (own) {
         out["trust"] = m_config.name;
     } else {
-        const auto verdict = Preharness::inbound(text, level == Level::Owner);
+        const auto verdict = Preharness::inbound(text, level == Level::Owner, preharnessRules());
         if (!verdict.reject.empty())
             return std::nullopt;
         const std::lock_guard lock(m_mutex);
@@ -915,8 +949,12 @@ void Bot::handle(const GatewayEvent& event)
         const Snowflake app = idOf(event.data.contains("application") ? event.data["application"] : Json(), "id");
         m_me = me;
         m_application = app ? app : me;
-        const std::lock_guard lock(m_mutex);
-        Log::info(m_config.bot, "up as {} for the owner {}; {} trusted", me, m_config.owner, m_people.trusted().size());
+        {
+            const std::lock_guard lock(m_mutex);
+            Log::info(m_config.bot, "up as {} for the owner {}; {} trusted", me, m_config.owner,
+                      m_people.trusted().size());
+        }
+        flushStartupNotices();
     } else if (event.type == "GUILD_CREATE") {
         if (const Snowflake guild = idOf(event.data, "id"))
             keepEmojis(guild, event.data.contains("emojis") ? event.data["emojis"] : Json());
@@ -1154,9 +1192,9 @@ void Bot::message(const Json& data, bool edited)
         return;
     }
 
-    const auto verdict = Preharness::inbound(text, level == Level::Owner);
+    const auto verdict = Preharness::inbound(text, level == Level::Owner, preharnessRules());
     if (!verdict.reject.empty()) {
-        if ((level == Level::Allowed || level == Level::Agent) && verdict.reject.starts_with("hidden-letter"))
+        if ((level == Level::Allowed || level == Level::Agent) && verdict.hiddenLetter)
             ice(channel, idOf(data, "guild_id"), id, authorId, "injection");
         notice(std::format("A message of {} ({}) in channel {} was rejected: {}. Its text does not reach you.",
                            displayName(author), authorId, channel, verdict.reject),
@@ -1218,7 +1256,7 @@ void Bot::message(const Json& data, bool edited)
     std::string letThrough;
     if (mentioned && referenced.is_object() && referencedAuthor != me
         && (level == Level::Owner || level == Level::Trusted)) {
-        const auto quoted = Preharness::inbound(referenced.value("content", ""), false);
+        const auto quoted = Preharness::inbound(referenced.value("content", ""), false, preharnessRules());
         if (quoted.reject.empty()) {
             content += std::format("\n\n[It replies to {} ({}):]\n{}",
                                    displayName(referenced.contains("author") ? referenced["author"] : Json()),
@@ -3089,8 +3127,9 @@ std::optional<Target> Bot::target(Snowflake channel, Snowflake message)
         const std::lock_guard lock(m_mutex);
         out.level = m_people.level(author);
     }
-    out.caution =
-        !out.own && !Preharness::inbound(result.body.value("content", ""), out.level == Level::Owner).cautions.empty();
+    const auto verdict =
+        Preharness::inbound(result.body.value("content", ""), out.level == Level::Owner, preharnessRules());
+    out.caution = !out.own && (!verdict.cautions.empty() || !verdict.reject.empty());
     out.ownerDm = channel == ownerDm();
     // A message of the REST API carries no guild_id: the channel's type says
     // whether it is a DM. One Nocti cannot see counts as one, so its post is a draft.

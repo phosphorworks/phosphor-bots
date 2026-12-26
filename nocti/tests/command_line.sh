@@ -61,7 +61,7 @@ expect_help "usage: nocti [--bot" --active -h
 expect_help "usage: nocti --hook " --hook --help
 expect_help "usage: nocti --hook " --hook -h
 expect_help "usage: nocti --hook " --bot phee --hook --help
-for mode in tasks status fleet check config ask-hook usage cooldown route mail systems; do
+for mode in tasks status fleet check config ask-hook usage cooldown route mail systems preharness; do
     expect_help "usage: nocti $mode " "$mode" --help
     expect_help "usage: nocti $mode " "$mode" -h
 done
@@ -70,6 +70,7 @@ expect_error "-x is no option" -x
 expect_error "--env needs a value" --env
 expect_error "--bot needs a value" --bot
 expect_error "\"stray\" is no mode" stray
+expect_error "\"bogus\" is not test" preharness bogus
 
 if [ -s "$BOTS_TEST_STUBS/calls.log" ]; then
     echo "FAIL: a stub program was started" >&2

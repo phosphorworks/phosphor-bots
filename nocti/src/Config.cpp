@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <format>
 #include <stdexcept>
+#include <utility>
 
 #include <sys/stat.h>
 
@@ -51,6 +52,7 @@ const Bots::KnownKeys KnownKeys = {"NOCTI_TOKEN",
                                    "NOCTI_ROUTE_URL",
                                    "NOCTI_ROUTE_ROLES",
                                    "NOCTI_CLAUDE_CONFIG_DIR",
+                                   "NOCTI_PREHARNESS_RULES",
                                    "NOCTI_ROUTE_SCORE"};
 
 /// The roles a bot can take in a task (NOCTI_TASK_ROLES, and the names of NOCTI_MODELS).
@@ -230,10 +232,12 @@ Config parseConfig(const std::map<std::string, std::string>& values, const std::
     config.ipcDir = get("NOCTI_IPC_DIR");
     config.workRoot = get("NOCTI_WORK_ROOT");
     config.claudeConfigDir = get("NOCTI_CLAUDE_CONFIG_DIR");
+    config.preharnessRules = get("NOCTI_PREHARNESS_RULES");
     for (const auto& [key, path] : {std::pair{"NOCTI_TASKS_DB", config.tasksDb},
                                     {"NOCTI_IPC_DIR", config.ipcDir},
                                     {"NOCTI_WORK_ROOT", config.workRoot},
-                                    {"NOCTI_CLAUDE_CONFIG_DIR", config.claudeConfigDir}})
+                                    {"NOCTI_CLAUDE_CONFIG_DIR", config.claudeConfigDir},
+                                    {"NOCTI_PREHARNESS_RULES", config.preharnessRules}})
         if (!path.empty() && path.front() != '/')
             settingError(key, std::format("\"{}\" is not an absolute path", path));
     if (const auto refresh = get("NOCTI_FLEET_REFRESH"); !refresh.empty())

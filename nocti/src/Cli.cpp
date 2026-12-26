@@ -9,6 +9,7 @@
 #include "Files.h"
 #include "Mailbox.h"
 #include "Needs.h"
+#include "Preharness.h"
 #include "Route.h"
 #include "Rows.h"
 #include "Session.h"
@@ -94,7 +95,7 @@ const std::map<std::string, std::string>& modeUsages()
          "The hook reads the Antigravity hook JSON on the standard input and prints the decision.\n"},
         {"usage",
          "usage: nocti usage record --bot ID [--agy] [--state DIR] [--db FILE]\n"
-         "       nocti usage show --bot ID [--state DIR] [--json]\n"
+         "       nocti usage show --bot ID [--state DIR] [--db FILE] [--json]\n"
          "record reads the status line JSON on the standard input.\n"},
         {"cooldown", "usage: nocti cooldown --bot ID [--clear] [--seconds N] [--state DIR] [--db FILE]\n"},
         {"mail",
@@ -108,6 +109,9 @@ const std::map<std::string, std::string>& modeUsages()
          "[--tags LIST] [--status STATUS] [--notes TEXT] [--db FILE] [--json]\n"
          "       nocti systems status NAME online|offline|busy [--notes TEXT] [--db FILE] [--json]\n"
          "       nocti systems remove NAME [--db FILE] [--json]\n"},
+        {"preharness",
+         "usage: nocti preharness test [FILE] [--json]\n"
+         "Validates and self-tests the built-in pre-harness rules, or a JSON rule file.\n"},
     };
     return usages;
 }
@@ -1435,12 +1439,39 @@ int usageMode(const std::vector<std::string>& args, std::istream& in, std::ostre
     }
     if (verb == "show") {
         const Usage usage = readUsage(path);
-        if (arguments.has("--json"))
-            out << toJson(usage, now).dump(2) << "\n";
-        else
+        bool inCooldown = false;
+        try {
+            const std::string db = dbPath(arguments);
+            std::error_code ec;
+            if (std::filesystem::exists(db, ec)) {
+                TaskList list(db, env.now);
+                for (const auto& row : list.bots()) {
+                    if (row.bot == bot) {
+                        inCooldown = row.cooldownUntil > now;
+                        break;
+                    }
+                }
+            }
+        } catch (const std::exception&) {
+            // Unreadable task list leaves cooldown false.
+        }
+        const Pacing pacing = computePacing(usage, now, inCooldown);
+        if (arguments.has("--json")) {
+            Json body = toJson(usage, now);
+            body["pacing"] = toJson(pacing);
+            out << body.dump(2) << "\n";
+        } else {
             out << std::format("{}: 5h {}, 7d {}, context {}\n", bot, windowText(usage.fiveHour, now, FiveHourMaxAge),
                                windowText(usage.sevenDay, now, SevenDayMaxAge),
                                windowText(usage.context, now, ContextMaxAge));
+            if (pacing.level != "normal") {
+                out << std::format("pacing: {} (max {} {})", pacing.level, pacing.maxSubagents,
+                                   pacing.maxSubagents == 1 ? "subagent" : "subagents");
+                if (!pacing.reason.empty())
+                    out << ": " << pacing.reason;
+                out << "\n";
+            }
+        }
         return 0;
     }
     throw UsageError("usage needs record or show");
@@ -1821,13 +1852,51 @@ int systemsMode(const std::vector<std::string>& args, std::ostream& out, const C
     return 0;
 }
 
+int preharnessMode(const std::vector<std::string>& args, std::ostream& out)
+{
+    const Arguments arguments(args, 1, {"--json"}, {});
+    if (arguments.words.empty())
+        throw UsageError("preharness needs test");
+    const std::string& verb = arguments.words[0];
+    if (verb != "test")
+        throw UsageError(std::format("\"{}\" is not test", verb));
+    if (arguments.words.size() > 2)
+        throw UsageError("test takes at most one FILE");
+    const bool json = arguments.has("--json");
+    Preharness::SelfTestResult report;
+    if (arguments.words.size() == 2) {
+        const std::string& file = arguments.words[1];
+        if (file.empty())
+            throw UsageError("FILE must not be empty");
+        Preharness::loadRuleSetFile(file, report);
+    } else {
+        report = Preharness::selfTestBuiltIns();
+    }
+    if (json) {
+        out << Json{{"ok", report.ok},
+                    {"rules", report.rulesChecked},
+                    {"cases", report.casesChecked},
+                    {"errors", report.errors}}
+                   .dump(2, ' ', false, Json::error_handler_t::replace)
+            << "\n";
+    } else if (report.ok) {
+        out << std::format("ok: {} rules, {} test cases passed\n", report.rulesChecked, report.casesChecked);
+    } else {
+        out << std::format("failed: {} rules, {} test cases, {} {}\n", report.rulesChecked, report.casesChecked,
+                           report.errors.size(), report.errors.size() == 1 ? "error" : "errors");
+        for (const auto& error : report.errors)
+            out << "  " << error << "\n";
+    }
+    return report.ok ? 0 : 1;
+}
+
 } // namespace
 
 std::optional<int> runCli(const std::vector<std::string>& args, std::istream& in, std::ostream& out, std::ostream& err,
                           const CliEnv& given)
 {
-    static const std::set<std::string> modes = {"tasks", "status", "check",  "ask-hook", "usage",  "cooldown",
-                                                "route", "fleet",  "config", "mail",     "systems"};
+    static const std::set<std::string> modes = {"tasks", "status", "check",  "ask-hook", "usage",   "cooldown",
+                                                "route", "fleet",  "config", "mail",     "systems", "preharness"};
     if (args.empty())
         return std::nullopt;
     const bool isMode = modes.contains(args[0]);
@@ -1874,6 +1943,8 @@ std::optional<int> runCli(const std::vector<std::string>& args, std::istream& in
             return mailMode(args, out, env, now);
         if (args[0] == "systems")
             return systemsMode(args, out, env);
+        if (args[0] == "preharness")
+            return preharnessMode(args, out);
         return cooldownMode(args, out, env, now);
     } catch (const HelpWanted&) {
         out << modeUsages().at(label);
@@ -1901,8 +1972,8 @@ std::optional<int> readBotArgs(const std::vector<std::string>& args, BotArgs& in
                    "       nocti --hook [--bot ID] [--event EVENT] [--state DIR]  an Antigravity lifecycle hook\n"
                    "       nocti --version | --help | -h\n"
                    "       nocti MODE [ARG...]                        a command that is no bot\n"
-                   "The modes are tasks, status, fleet, check, config, ask-hook, usage, cooldown, route, mail and "
-                   "systems.\n"
+                   "The modes are tasks, status, fleet, check, config, ask-hook, usage, cooldown, route, mail, "
+                   "systems and preharness.\n"
                    "nocti MODE --help prints the usage of a mode.\n";
             return 0;
         }
