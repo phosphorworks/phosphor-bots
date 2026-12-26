@@ -10,6 +10,7 @@
 #include "Needs.h"
 #include "Route.h"
 #include "Rows.h"
+#include "Session.h"
 #include "Status.h"
 #include "Tasks.h"
 #include "Time.h"
@@ -28,6 +29,8 @@
 #include <map>
 #include <set>
 #include <stdexcept>
+
+#include <sys/stat.h>
 
 namespace Nocti {
 
@@ -77,6 +80,9 @@ const std::map<std::string, std::string>& modeUsages()
         {"ask-hook",
          "usage: nocti ask-hook [--rules FILE] [--bot ID] [--db FILE]\n"
          "The hook reads the call on the standard input.\n"},
+        {"--hook",
+         "usage: nocti --hook [--bot ID] [--event EVENT] [--state DIR]\n"
+         "The hook reads the Antigravity hook JSON on the standard input and prints the decision.\n"},
         {"usage",
          "usage: nocti usage record --bot ID [--agy] [--state DIR] [--db FILE]\n"
          "       nocti usage show --bot ID [--state DIR] [--json]\n"
@@ -1300,6 +1306,47 @@ int cooldownMode(const std::vector<std::string>& args, std::ostream& out, const 
     return 0;
 }
 
+int hookMode(const std::vector<std::string>& args, std::istream& in, std::ostream& out, std::int64_t now)
+{
+    const Arguments arguments(args, 0, {"--hook"}, {"--bot", "--event", "--state"});
+    if (!arguments.words.empty())
+        throw UsageError("--hook takes no words");
+    const std::string bot = arguments.has("--bot") ? botOf(arguments) : DefaultBot;
+    const std::string stateDir = stateDirOf(arguments, bot);
+    const std::string path = sessionPath(stateDir);
+    // Read stdin after arguments, so --help reads nothing.
+    const Json hook = Json::parse(readAll(in), nullptr, false);
+    if (!hook.is_object()) {
+        out << "{}\n";
+        return 0;
+    }
+    std::error_code error;
+    const bool persistState = std::filesystem::exists(path, error) || std::filesystem::is_directory(stateDir, error)
+        || arguments.has("--state");
+    std::optional<SessionLock> fileFlock;
+    if (persistState)
+        fileFlock.emplace(stateDir);
+    const bool hasSessionFile = std::filesystem::exists(path, error);
+    SessionState state = hasSessionFile ? readSessionState(path) : SessionState{};
+    if (state.bot.empty())
+        state.bot = bot;
+    bool lineFresh = false;
+    if (!hasSessionFile || (!state.active && state.updatedAt == 0)) {
+        struct stat st{};
+        const std::string linePath = stateDir + "/line";
+        if (::stat(linePath.c_str(), &st) == 0) {
+            const std::int64_t mtime = static_cast<std::int64_t>(st.st_mtime);
+            const std::int64_t wallNow = Bots::unixNow();
+            lineFresh = (wallNow - mtime < 600);
+        }
+    }
+    const Json decision = handleSessionHook(state, hook, arguments.value("--event"), now, lineFresh);
+    if (persistState)
+        writeSessionState(path, state);
+    out << decision.dump() << "\n";
+    return 0;
+}
+
 } // namespace
 
 std::optional<int> runCli(const std::vector<std::string>& args, std::istream& in, std::ostream& out, std::ostream& err,
@@ -1307,16 +1354,20 @@ std::optional<int> runCli(const std::vector<std::string>& args, std::istream& in
 {
     static const std::set<std::string> modes = {"tasks",    "status", "check", "ask-hook", "usage",
                                                 "cooldown", "route",  "fleet", "config"};
-    if (args.empty() || !modes.contains(args[0]))
+    if (args.empty())
         return std::nullopt;
-    if (args[0] == "route")
+    const bool isMode = modes.contains(args[0]);
+    const bool isHook = !isMode && args[0].starts_with("-") && std::ranges::contains(args, std::string("--hook"));
+    if (!isMode && !isHook)
+        return std::nullopt;
+    if (isMode && args[0] == "route")
         return runRouteCli(std::vector<std::string>(args.begin() + 1, args.end()), out, err);
     CliEnv env = given;
     if (!env.run) {
         // The rows of `fleet` are for Agent Fleet, which stops a command after 5 seconds. Most `fleet` modes start
         // at most two tools (`panel` starts up to three: `run-slot`, `pr-wait`, and `afterglow mux ls`), so each
         // tool gets 2 seconds.
-        const int seconds = args[0] == "fleet" ? 2 : 5;
+        const int seconds = isMode && args[0] == "fleet" ? 2 : 5;
         env.run = [seconds](const std::vector<std::string>& argv) {
             return runCommand(argv, seconds);
         };
@@ -1327,7 +1378,10 @@ std::optional<int> runCli(const std::vector<std::string>& args, std::istream& in
         env.fleetRefresh = !(refresh && std::string(refresh) == "0");
     }
     const std::int64_t now = env.now ? env.now() : Bots::unixNow();
+    const std::string label = isHook ? std::string("--hook") : args[0];
     try {
+        if (isHook)
+            return hookMode(args, in, out, now);
         if (args[0] == "tasks")
             return tasksMode(args, out, env, now);
         if (args[0] == "status")
@@ -1344,14 +1398,14 @@ std::optional<int> runCli(const std::vector<std::string>& args, std::istream& in
             return usageMode(args, in, out, env, now);
         return cooldownMode(args, out, env, now);
     } catch (const HelpWanted&) {
-        out << modeUsages().at(args[0]);
+        out << modeUsages().at(label);
         return 0;
     } catch (const UsageError& error) {
-        err << "nocti " << args[0] << ": " << error.what() << "\n";
+        err << "nocti " << label << ": " << error.what() << "\n";
         return 2;
     } catch (const std::exception& error) {
         // A refusal of the task list, or a file that is not what it should be.
-        err << "nocti " << args[0] << ": " << error.what() << "\n";
+        err << "nocti " << label << ": " << error.what() << "\n";
         return 1;
     }
 }
@@ -1366,6 +1420,7 @@ std::optional<int> readBotArgs(const std::vector<std::string>& args, BotArgs& in
         if (argument == "--help" || argument == "-h") {
             out << "usage: nocti [--bot ID] [--env FILE] [--active]   the bot, an MCP server on stdio for a session\n"
                    "       nocti [--bot ID] [--env FILE] --daemon     a router bot, with no session\n"
+                   "       nocti --hook [--bot ID] [--event EVENT] [--state DIR]  an Antigravity lifecycle hook\n"
                    "       nocti --version | --help | -h\n"
                    "       nocti MODE [ARG...]                        a command that is no bot\n"
                    "The modes are tasks, status, fleet, check, config, ask-hook, usage, cooldown and route.\n"

@@ -3,12 +3,21 @@
 
 #include "Nocti.h"
 
+#include "Card.h"
+#include "Cli.h"
+#include "Session.h"
+
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <chrono>
+#include <cstdint>
 #include <filesystem>
-#include <fstream>
 #include <format>
+#include <fstream>
+#include <functional>
+#include <future>
+#include <mutex>
 #include <sstream>
 #include <thread>
 
@@ -172,12 +181,26 @@ struct World
                                 {"author", {{"id", std::to_string(Me)}, {"username", "Nocti"}}},
                                 {"content", body.value("content", "")},
                                 {"timestamp", "2026-11-25T10:00:00+00:00"}};
+                if (body.contains("embeds"))
+                    message["embeds"] = body["embeds"];
+                if (body.contains("_files") && body["_files"].is_array() && !body["_files"].empty()) {
+                    Json attachments = Json::array();
+                    for (const auto& f : body["_files"])
+                        attachments.push_back({{"filename", f.value("name", "file")}});
+                    message["attachments"] = std::move(attachments);
+                }
                 messages[channel].push_back(message);
                 posted.emplace_back(channel, body);
                 return json(message);
             }
             if (r.method == "PATCH") {
                 edits.push_back(body);
+                if (parts.size() == 4) {
+                    for (auto& message : messages[channel]) {
+                        if (message["id"] == parts[3] && body.contains("embeds"))
+                            message["embeds"] = body["embeds"];
+                    }
+                }
                 return json(body);
             }
             if (parts.size() == 4) {
@@ -867,7 +890,7 @@ TEST(Nocti, ADraftPostsOnlyOnTheOwnersCheckMark)
     bool told = false;
     for (const auto& event : w.events())
         told = told || (event["meta"]["kind"] == "draft" && event["meta"]["status"] == "sent");
-    EXPECT_TRUE(told);
+    EXPECT_FALSE(told) << "synchronous waiter already received the answer; no duplicate draft event";
 }
 
 TEST(Nocti, ACrossDropsTheDraft)
@@ -2618,4 +2641,1101 @@ TEST(NoctiHardening, RawMentionScanIgnoresInlineCodeAndFencedBlocks)
     w.say(mixed);
     ASSERT_EQ(w.events().size(), 1u);
     EXPECT_EQ(w.events()[0]["content"], "skip `code` and ping <@1234>");
+}
+
+namespace {
+
+/// Simulates the owner reacting on a message inside their DM channel.
+void ownerReactsInDm(Bot& bot, Snowflake dmMessage, const char* emoji, Snowflake who = Owner)
+{
+    bot.handle({"MESSAGE_REACTION_ADD",
+                {{"user_id", std::to_string(who)},
+                 {"channel_id", std::to_string(OwnerDm)},
+                 {"message_id", std::to_string(dmMessage)},
+                 {"emoji", {{"name", emoji}}}}});
+}
+
+/// Helper that waits deterministically for a condition to become true (bounded to avoid hangs).
+bool waitUntil(const std::function<bool()>& pred, std::chrono::milliseconds timeout = std::chrono::milliseconds(2000))
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (!pred()) {
+        if (std::chrono::steady_clock::now() >= deadline)
+            return false;
+        std::this_thread::yield();
+    }
+    return true;
+}
+
+} // namespace
+
+TEST(NoctiDraftRecovery, ApprovesAndDropsPendingDraftAcrossRestart)
+{
+    World w;
+    const Json question = w.say(w.messageOf(Owner, "<@900> status?", General, true));
+    const Json d1 =
+        w.bot->post({{"channel", std::to_string(General)}, {"text", "Recovered reply."}, {"reply_to", question["id"]}});
+    const Json d2 = w.bot->post({{"channel", std::to_string(General)}, {"text", "Drop me after restart."}});
+    const Snowflake id1 = std::stoull(d1["draft"].get<std::string>());
+    const Snowflake id2 = std::stoull(d2["draft"].get<std::string>());
+    ASSERT_EQ(w.count(General), 1u);
+
+    // Restart the bot (fresh Bot instance with empty m_drafts) backed by the same Discord world.
+    w.bot.reset();
+    w.out.str("");
+    Config config;
+    config.token = "t";
+    config.owner = Owner;
+    config.trusted = {Trusted};
+    config.stateDir = (w.state / "state").string();
+    config.cacheDir = (w.state / "cache").string();
+    w.bot = std::make_unique<Bot>(
+        config,
+        [&](const HttpRequest& r) {
+            return w.discord(r);
+        },
+        w.mcp);
+    w.bot->pollInterval = std::chrono::milliseconds(10);
+    w.bot->handle({"READY", {{"user", {{"id", std::to_string(Me)}}}, {"application", {{"id", std::to_string(Me)}}}}});
+
+    // Approve draft 1 across restart -> posts with reply_to and updates DM card to Posted.
+    ownerReactsInDm(*w.bot, id1, "✅");
+    ASSERT_EQ(w.count(General), 2u);
+    {
+        const std::lock_guard lock(w.mutex);
+        EXPECT_EQ(w.posted.back().first, General);
+        EXPECT_EQ(w.posted.back().second["content"], "Recovered reply.");
+        EXPECT_EQ(w.posted.back().second["message_reference"]["message_id"], question["id"]);
+        EXPECT_EQ(w.edits.back()["embeds"][0]["title"], "Posted");
+    }
+    auto events = w.events();
+    ASSERT_EQ(events.size(), 1u);
+    EXPECT_EQ(events[0]["meta"]["kind"], "draft");
+    EXPECT_EQ(events[0]["meta"]["status"], "sent");
+    EXPECT_EQ(events[0]["meta"]["recovered"], "true");
+
+    // Drop draft 2 across restart -> does NOT post and updates DM card to Not sent.
+    w.out.str("");
+    ownerReactsInDm(*w.bot, id2, "❌");
+    EXPECT_EQ(w.count(General), 2u);
+    {
+        const std::lock_guard lock(w.mutex);
+        EXPECT_EQ(w.edits.back()["embeds"][0]["title"], "Not sent");
+    }
+    events = w.events();
+    ASSERT_EQ(events.size(), 1u);
+    EXPECT_EQ(events[0]["meta"]["kind"], "draft");
+    EXPECT_EQ(events[0]["meta"]["status"], "not sent");
+    EXPECT_EQ(events[0]["meta"]["recovered"], "true");
+}
+
+TEST(NoctiDraftRecovery, DoubleReactionIsIdempotentAndAlreadyResolvedIsRejected)
+{
+    World w;
+    const Json d = w.bot->post({{"channel", std::to_string(General)}, {"text", "Once only."}});
+    const Snowflake id = std::stoull(d["draft"].get<std::string>());
+
+    // First restart: approve twice -> posts only once and second click skips REST fetch.
+    w.bot.reset();
+    Config config;
+    config.token = "t";
+    config.owner = Owner;
+    config.stateDir = (w.state / "state").string();
+    config.cacheDir = (w.state / "cache").string();
+    w.bot = std::make_unique<Bot>(
+        config,
+        [&](const HttpRequest& r) {
+            return w.discord(r);
+        },
+        w.mcp);
+    w.bot->handle({"READY", {{"user", {{"id", std::to_string(Me)}}}, {"application", {{"id", std::to_string(Me)}}}}});
+    w.getMessagePaths.clear();
+
+    ownerReactsInDm(*w.bot, id, "✅");
+    ASSERT_EQ(w.count(General), 1u);
+    EXPECT_EQ(w.getMessagePaths.size(), 1u);
+
+    ownerReactsInDm(*w.bot, id, "✅");
+    EXPECT_EQ(w.count(General), 1u) << "second reaction must never double-post";
+    EXPECT_EQ(w.getMessagePaths.size(), 1u) << "already-recovered set short-circuits repeat reaction";
+
+    // Second restart (in-memory recovered set is empty again): DM embed title is now "Posted", so rejected!
+    w.bot.reset();
+    w.bot = std::make_unique<Bot>(
+        config,
+        [&](const HttpRequest& r) {
+            return w.discord(r);
+        },
+        w.mcp);
+    w.bot->handle({"READY", {{"user", {{"id", std::to_string(Me)}}}, {"application", {{"id", std::to_string(Me)}}}}});
+    ownerReactsInDm(*w.bot, id, "✅");
+    EXPECT_EQ(w.count(General), 1u) << "already-resolved Posted card must not re-post after another restart";
+}
+
+TEST(NoctiDraftRecovery, RejectsNonBotAuthorMalformedFooterAttachmentsMissingTextAndUnsupportedFields)
+{
+    World w;
+    const auto plantDm = [&](Snowflake msgId, Snowflake author, const std::string& content, const Json& embeds,
+                             const Json& attachments = Json::array(), const Json& extra = Json::object()) {
+        Json m = {{"id", std::to_string(msgId)},
+                  {"channel_id", std::to_string(OwnerDm)},
+                  {"author", {{"id", std::to_string(author)}, {"username", "u"}}},
+                  {"content", content},
+                  {"embeds", embeds},
+                  {"timestamp", "2026-11-25T10:00:00+00:00"}};
+        if (!attachments.empty())
+            m["attachments"] = attachments;
+        for (const auto& [k, v] : extra.items())
+            m[k] = v;
+        const std::lock_guard lock(w.mutex);
+        w.messages[OwnerDm].push_back(std::move(m));
+    };
+
+    const std::string validFooter = Card::draftFooter("Nocti", Card::DraftRoute{General, 0, false});
+    const std::string filesFooter = Card::draftFooter("Nocti", Card::DraftRoute{General, 0, true});
+    const Json pendingEmbed = {{"title", std::string(Card::PendingDraftTitle)}, {"footer", {{"text", validFooter}}}};
+
+    // 1. Non-bot author: must be ignored completely (not posted, not edited).
+    plantDm(20001, Owner, "spoofed", Json::array({pendingEmbed}));
+    ownerReactsInDm(*w.bot, 20001, "✅");
+    EXPECT_EQ(w.count(General), 0u);
+    EXPECT_TRUE(w.edits.empty());
+
+    // 2. Malformed footer on pending draft: fail closed and mark DM card not sent.
+    plantDm(
+        20002, Me, "bad footer text",
+        Json::array({{{"title", std::string(Card::PendingDraftTitle)}, {"footer", {{"text", "Nocti · draft:bad"}}}}}));
+    ownerReactsInDm(*w.bot, 20002, "✅");
+    EXPECT_EQ(w.count(General), 0u);
+    ASSERT_FALSE(w.edits.empty());
+    EXPECT_EQ(w.edits.back()["embeds"][0]["title"], "Not sent: cannot recover draft");
+
+    // 3. Attachments (both via files=1 footer and via Discord attachments array): fail closed on approve.
+    plantDm(20003, Me, "text with file",
+            Json::array({{{"title", std::string(Card::PendingDraftTitle)}, {"footer", {{"text", filesFooter}}}}}));
+    ownerReactsInDm(*w.bot, 20003, "✅");
+    EXPECT_EQ(w.count(General), 0u);
+    EXPECT_EQ(w.edits.back()["embeds"][0]["title"], "Not sent: cannot recover draft");
+
+    plantDm(20004, Me, "text with attachment array", Json::array({pendingEmbed}),
+            Json::array({{{"filename", "report.txt"}}}));
+    ownerReactsInDm(*w.bot, 20004, "✅");
+    EXPECT_EQ(w.count(General), 0u);
+    EXPECT_EQ(w.edits.back()["embeds"][0]["title"], "Not sent: cannot recover draft");
+
+    // Dropping an attachment draft on ❌ still succeeds cleanly.
+    plantDm(20005, Me, "drop attachment draft",
+            Json::array({{{"title", std::string(Card::PendingDraftTitle)}, {"footer", {{"text", filesFooter}}}}}));
+    ownerReactsInDm(*w.bot, 20005, "❌");
+    EXPECT_EQ(w.count(General), 0u);
+    EXPECT_EQ(w.edits.back()["embeds"][0]["title"], "Not sent");
+
+    // 4. Empty text: fail closed.
+    plantDm(20006, Me, "", Json::array({pendingEmbed}));
+    ownerReactsInDm(*w.bot, 20006, "✅");
+    EXPECT_EQ(w.count(General), 0u);
+    EXPECT_EQ(w.edits.back()["embeds"][0]["title"], "Not sent: cannot recover draft");
+
+    // 5. Unsupported extra embed / poll: fail closed.
+    plantDm(20007, Me, "with extra embed", Json::array({pendingEmbed, {{"title", "Extra"}}}));
+    ownerReactsInDm(*w.bot, 20007, "✅");
+    EXPECT_EQ(w.count(General), 0u);
+    EXPECT_EQ(w.edits.back()["embeds"][0]["title"], "Not sent: cannot recover draft");
+
+    plantDm(20008, Me, "with poll", Json::array({pendingEmbed}), Json::array(), {{"poll", {{"question", "q"}}}});
+    ownerReactsInDm(*w.bot, 20008, "✅");
+    EXPECT_EQ(w.count(General), 0u);
+    EXPECT_EQ(w.edits.back()["embeds"][0]["title"], "Not sent: cannot recover draft");
+}
+
+TEST(NoctiDraftRecovery, EnforcesMayUseAndOutboundRulesOnRecoveredDraft)
+{
+    World w({General}); // Elsewhere is NOT allowed
+    const auto plantDm = [&](Snowflake msgId, Snowflake targetCh, const std::string& content) {
+        const std::string footer = Card::draftFooter("Nocti", Card::DraftRoute{targetCh, 0, false});
+        Json m = {{"id", std::to_string(msgId)},
+                  {"channel_id", std::to_string(OwnerDm)},
+                  {"author", {{"id", std::to_string(Me)}, {"username", "Nocti"}}},
+                  {"content", content},
+                  {"embeds",
+                   Json::array({{{"title", std::string(Card::PendingDraftTitle)}, {"footer", {{"text", footer}}}}})},
+                  {"timestamp", "2026-11-25T10:00:00+00:00"}};
+        const std::lock_guard lock(w.mutex);
+        w.messages[OwnerDm].push_back(std::move(m));
+    };
+
+    // 1. Disallowed channel fails closed.
+    plantDm(21001, Elsewhere, "should not go to disallowed channel");
+    ownerReactsInDm(*w.bot, 21001, "✅");
+    EXPECT_EQ(w.count(Elsewhere), 0u);
+    ASSERT_FALSE(w.edits.empty());
+    EXPECT_EQ(w.edits.back()["embeds"][0]["title"], "Not sent: channel not allowed");
+
+    // 2. Outbound secret fails closed and never leaks the secret text.
+    const std::string secret = "ghp_1234567890abcdef1234567890abcdef1234";
+    plantDm(21002, General, "token is " + secret);
+    w.out.str("");
+    ownerReactsInDm(*w.bot, 21002, "✅");
+    EXPECT_EQ(w.count(General), 0u);
+    EXPECT_EQ(w.edits.back()["embeds"][0]["title"], "Not sent: hits outbound rules");
+    EXPECT_EQ(w.edits.back().dump().find(secret), std::string::npos);
+    EXPECT_EQ(w.out.str().find(secret), std::string::npos);
+}
+
+TEST(NoctiDraftDedup, SynchronousWaitSuppressesDuplicateDraftEventForPostAndPostStatus)
+{
+    World w;
+    const auto baseTime = std::chrono::steady_clock::now();
+    std::atomic<std::int64_t> fakeMs{0};
+    w.bot->steadyNow = [&] {
+        return baseTime + std::chrono::milliseconds(fakeMs.load());
+    };
+    const std::uint64_t baseline = w.bot->next({{"after", 0}, {"wait", 0}})["last_seq"].get<std::uint64_t>();
+
+    // 1. discord_post(wait > 0): synchronous waiter receives answer directly -> no duplicate kind="draft" in
+    // discord_next.
+    {
+        std::future<Json> posting = std::async(std::launch::async, [&] {
+            return w.bot->post({{"channel", std::to_string(General)}, {"text", "Sync post."}, {"wait", 30}});
+        });
+        struct WakeGuard
+        {
+            std::atomic<std::int64_t>& fakeMs;
+            Bot& bot;
+            ~WakeGuard()
+            {
+                fakeMs.store(60'000);
+                bot.wakeWaiters();
+            }
+        } guard{fakeMs, *w.bot};
+
+        Snowflake draft = 0;
+        ASSERT_TRUE(waitUntil([&] {
+            if (const auto id = w.draftId()) {
+                draft = *id;
+                return w.bot->hasDraftWaiter(draft);
+            }
+            return false;
+        }));
+        ownerReacts(w, draft, "✅");
+        ASSERT_EQ(posting.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+        const Json ans = posting.get();
+        EXPECT_EQ(ans["status"], "sent");
+    }
+
+    const Json drained1 = w.bot->next({{"after", baseline}, {"wait", 0}});
+    for (const auto& ev : drained1["events"])
+        EXPECT_NE(ev["kind"], "draft") << "discord_post(wait>0) must not queue duplicate draft event";
+    const std::uint64_t seq1 = drained1["last_seq"].get<std::uint64_t>();
+
+    // 2. discord_post_status(wait > 0): synchronous waiter receives answer directly -> no duplicate kind="draft".
+    fakeMs.store(0);
+    const Json pending = w.bot->post({{"channel", std::to_string(General)}, {"text", "Status wait."}, {"wait", 0}});
+    ASSERT_EQ(pending["status"], "waiting");
+    const Snowflake draft2 = std::stoull(pending["draft"].get<std::string>());
+    {
+        std::atomic<bool> cancelled{false};
+        std::future<Json> waiting = std::async(std::launch::async, [&] {
+            return w.bot->postStatus({{"draft", pending["draft"]}, {"wait", 30}}, cancelled);
+        });
+        struct CancelGuard
+        {
+            std::atomic<bool>& cancelled;
+            Bot& bot;
+            ~CancelGuard()
+            {
+                cancelled = true;
+                bot.wakeWaiters();
+            }
+        } guard{cancelled, *w.bot};
+
+        ASSERT_TRUE(waitUntil([&] {
+            return w.bot->hasDraftWaiter(draft2);
+        }));
+        ownerReacts(w, draft2, "❌");
+        ASSERT_EQ(waiting.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+        const Json ans = waiting.get();
+        EXPECT_EQ(ans["status"], "not sent");
+    }
+
+    const Json drained2 = w.bot->next({{"after", seq1}, {"wait", 0}});
+    for (const auto& ev : drained2["events"])
+        EXPECT_NE(ev["kind"], "draft") << "discord_post_status(wait>0) must not queue duplicate draft event";
+}
+
+TEST(NoctiDraftDedup, WaitZeroAndTimedOutWaitPreserveDraftEventInDiscordNext)
+{
+    World w;
+    const auto baseTime = std::chrono::steady_clock::now();
+    std::atomic<std::int64_t> fakeMs{0};
+    w.bot->steadyNow = [&] {
+        return baseTime + std::chrono::milliseconds(fakeMs.load());
+    };
+    const std::uint64_t baseline = w.bot->next({{"after", 0}, {"wait", 0}})["last_seq"].get<std::uint64_t>();
+
+    // 1. wait == 0 -> kind="draft" MUST be queued in discord_next when owner reacts.
+    const Json d1 = w.bot->post({{"channel", std::to_string(General)}, {"text", "Async draft."}, {"wait", 0}});
+    ASSERT_EQ(d1["status"], "waiting");
+    ownerReacts(w, std::stoull(d1["draft"].get<std::string>()), "✅");
+
+    const Json drained1 = w.bot->next({{"after", baseline}, {"wait", 0}});
+    ASSERT_EQ(drained1["events"].size(), 1u);
+    EXPECT_EQ(drained1["events"][0]["kind"], "draft");
+    EXPECT_EQ(drained1["events"][0]["meta"]["status"], "sent");
+    const std::uint64_t seq1 = drained1["last_seq"].get<std::uint64_t>();
+
+    // 2. discord_post_status(wait > 0) timing out BEFORE owner reacts -> kind="draft" MUST be queued later.
+    const Json d2 = w.bot->post({{"channel", std::to_string(General)}, {"text", "Timeout draft."}, {"wait", 0}});
+    const Snowflake draft2 = std::stoull(d2["draft"].get<std::string>());
+    {
+        std::atomic<bool> cancelled{false};
+        std::future<Json> waiting = std::async(std::launch::async, [&] {
+            return w.bot->postStatus({{"draft", d2["draft"]}, {"wait", 5}}, cancelled);
+        });
+        struct CancelGuard
+        {
+            std::atomic<bool>& cancelled;
+            Bot& bot;
+            ~CancelGuard()
+            {
+                cancelled = true;
+                bot.wakeWaiters();
+            }
+        } guard{cancelled, *w.bot};
+
+        ASSERT_TRUE(waitUntil([&] {
+            return w.bot->hasDraftWaiter(draft2);
+        }));
+        fakeMs.store(6000); // past the 5s wait deadline
+        w.bot->wakeWaiters();
+        ASSERT_EQ(waiting.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+        const Json timedOut = waiting.get();
+        EXPECT_EQ(timedOut["status"], "waiting");
+    }
+    EXPECT_FALSE(w.bot->hasDraftWaiter(draft2));
+
+    ownerReacts(w, draft2, "✅");
+    const Json drained2 = w.bot->next({{"after", seq1}, {"wait", 0}});
+    ASSERT_EQ(drained2["events"].size(), 1u);
+    EXPECT_EQ(drained2["events"][0]["kind"], "draft");
+    EXPECT_EQ(drained2["events"][0]["meta"]["draft"], d2["draft"]);
+    EXPECT_EQ(drained2["events"][0]["meta"]["status"], "sent");
+    const std::uint64_t seq2 = drained2["last_seq"].get<std::uint64_t>();
+
+    // 3. discord_post(wait > 0) timing out BEFORE owner reacts -> kind="draft" MUST be queued later.
+    fakeMs.store(0);
+    Snowflake draft3 = 0;
+    {
+        std::future<Json> posting = std::async(std::launch::async, [&] {
+            return w.bot->post({{"channel", std::to_string(General)}, {"text", "Post timeout."}, {"wait", 5}});
+        });
+        struct WakeGuard
+        {
+            std::atomic<std::int64_t>& fakeMs;
+            Bot& bot;
+            ~WakeGuard()
+            {
+                fakeMs.store(60'000);
+                bot.wakeWaiters();
+            }
+        } guard{fakeMs, *w.bot};
+
+        ASSERT_TRUE(waitUntil([&] {
+            const std::lock_guard lock(w.mutex);
+            if (w.messages[OwnerDm].size() < 3)
+                return false;
+            draft3 = std::stoull(w.messages[OwnerDm].back()["id"].get<std::string>());
+            return w.bot->hasDraftWaiter(draft3);
+        }));
+        fakeMs.store(6000);
+        w.bot->wakeWaiters();
+        ASSERT_EQ(posting.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+        const Json timedOut = posting.get();
+        EXPECT_EQ(timedOut["status"], "waiting");
+    }
+    EXPECT_FALSE(w.bot->hasDraftWaiter(draft3));
+    ownerReacts(w, draft3, "✅");
+    const Json drained3 = w.bot->next({{"after", seq2}, {"wait", 0}});
+    ASSERT_EQ(drained3["events"].size(), 1u);
+    EXPECT_EQ(drained3["events"][0]["kind"], "draft");
+    EXPECT_EQ(drained3["events"][0]["meta"]["draft"], std::to_string(draft3));
+    EXPECT_EQ(drained3["events"][0]["meta"]["status"], "sent");
+    const std::uint64_t seq3 = drained3["last_seq"].get<std::uint64_t>();
+
+    // 4. Cancelled postStatus waiter must NOT drop kind="draft".
+    fakeMs.store(0);
+    const Json d4 = w.bot->post({{"channel", std::to_string(General)}, {"text", "Cancel waiter."}, {"wait", 0}});
+    const Snowflake draft4 = std::stoull(d4["draft"].get<std::string>());
+    {
+        std::atomic<bool> cancelled{false};
+        std::future<Json> waiting = std::async(std::launch::async, [&] {
+            return w.bot->postStatus({{"draft", d4["draft"]}, {"wait", 30}}, cancelled);
+        });
+        struct CancelGuard
+        {
+            std::atomic<bool>& cancelled;
+            Bot& bot;
+            ~CancelGuard()
+            {
+                cancelled = true;
+                bot.wakeWaiters();
+            }
+        } guard{cancelled, *w.bot};
+
+        ASSERT_TRUE(waitUntil([&] {
+            return w.bot->hasDraftWaiter(draft4);
+        }));
+        cancelled = true;
+        ownerReacts(w, draft4, "✅");
+        w.bot->wakeWaiters();
+        ASSERT_EQ(waiting.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+        (void)waiting.get();
+    }
+    const Json drained4 = w.bot->next({{"after", seq3}, {"wait", 0}});
+    ASSERT_EQ(drained4["events"].size(), 1u);
+    EXPECT_EQ(drained4["events"][0]["kind"], "draft");
+    EXPECT_EQ(drained4["events"][0]["meta"]["draft"], d4["draft"]);
+    EXPECT_EQ(drained4["events"][0]["meta"]["status"], "sent");
+}
+
+TEST(NoctiNextBurst, CoalescesRapidBurstWithinQuietWindowAndCapsAtMaxWindow)
+{
+    World w;
+    const auto baseTime = std::chrono::steady_clock::now();
+    std::atomic<std::int64_t> fakeMs{0};
+    w.bot->steadyNow = [&] {
+        return baseTime + std::chrono::milliseconds(fakeMs.load());
+    };
+    w.bot->burstQuiet = std::chrono::milliseconds(250);
+    w.bot->burstMax = std::chrono::milliseconds(1000);
+
+    const std::uint64_t baseline = w.bot->next({{"after", 0}, {"wait", 0}})["last_seq"].get<std::uint64_t>();
+
+    // 1. Rapid burst within 250ms quiet window coalesces into a single batch deterministically via Event::arrivedAt.
+    std::uint64_t afterBurst1 = baseline;
+    {
+        std::atomic<bool> cancelled{false};
+        std::future<Json> waiter = std::async(std::launch::async, [&] {
+            return w.bot->next({{"after", baseline}, {"wait", 10}}, cancelled);
+        });
+        struct CancelGuard
+        {
+            std::atomic<bool>& cancelled;
+            Bot& bot;
+            ~CancelGuard()
+            {
+                cancelled = true;
+                bot.wakeWaiters();
+            }
+        } guard{cancelled, *w.bot};
+
+        ASSERT_TRUE(waitUntil([&] {
+            return w.bot->nextArmed();
+        }));
+
+        // Event 1 at t=100ms, Event 2 at t=250ms (+150ms < 250ms), Event 3 at t=400ms (+150ms < 250ms).
+        fakeMs.store(100);
+        w.say(w.messageOf(Owner, "<@900> burst 1", General, true));
+        EXPECT_TRUE(w.bot->nextArmed());
+
+        fakeMs.store(250);
+        w.say(w.messageOf(Owner, "<@900> burst 2", General, true));
+        EXPECT_TRUE(w.bot->nextArmed());
+
+        fakeMs.store(400);
+        w.say(w.messageOf(Owner, "<@900> burst 3", General, true));
+        EXPECT_TRUE(w.bot->nextArmed());
+
+        // Advance past quiet window (400 + 250 = 650ms) and wake deterministically.
+        fakeMs.store(650);
+        w.bot->wakeWaiters();
+        ASSERT_EQ(waiter.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+        const Json batch = waiter.get();
+        ASSERT_EQ(batch["events"].size(), 3u);
+        EXPECT_EQ(batch["events"][0]["content"], "<@900> burst 1");
+        EXPECT_EQ(batch["events"][1]["content"], "<@900> burst 2");
+        EXPECT_EQ(batch["events"][2]["content"], "<@900> burst 3");
+        afterBurst1 = batch["last_seq"].get<std::uint64_t>();
+    }
+
+    // 2. Continuous traffic every 200ms (< 250ms quiet window) MUST return once burstMax (1000ms) elapses.
+    fakeMs.store(2000);
+    {
+        std::atomic<bool> cancelled{false};
+        std::future<Json> waiter = std::async(std::launch::async, [&] {
+            return w.bot->next({{"after", afterBurst1}, {"wait", 10}}, cancelled);
+        });
+        struct CancelGuard
+        {
+            std::atomic<bool>& cancelled;
+            Bot& bot;
+            ~CancelGuard()
+            {
+                cancelled = true;
+                bot.wakeWaiters();
+            }
+        } guard{cancelled, *w.bot};
+
+        ASSERT_TRUE(waitUntil([&] {
+            return w.bot->nextArmed();
+        }));
+
+        // Deliver events at 2000, 2200, 2400, 2600, 2800 (each < 250ms apart), then hit 3000ms cap.
+        for (int i = 0; i < 5; ++i) {
+            fakeMs.store(2000 + i * 200);
+            w.say(w.messageOf(Owner, std::format("<@900> stream {}", i), General, true));
+            EXPECT_TRUE(w.bot->nextArmed()) << "must stay in burst window before burstMax at i=" << i;
+        }
+        fakeMs.store(3000); // 2000 + 1000ms burstMax reached despite recent event at 2800ms
+        w.bot->wakeWaiters();
+        ASSERT_EQ(waiter.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+        const Json batch = waiter.get();
+        ASSERT_EQ(batch["events"].size(), 5u);
+        EXPECT_EQ(batch["events"][0]["content"], "<@900> stream 0");
+        EXPECT_EQ(batch["events"][4]["content"], "<@900> stream 4");
+    }
+}
+
+TEST(NoctiNextBurst, WaitZeroAndAlreadyQueuedReturnImmediatelyWithoutBurstDelay)
+{
+    World w;
+    // Freeze fake clock at t=0: any attempt to wait for burstQuiet (250ms) would block forever unless bypassed!
+    const auto baseTime = std::chrono::steady_clock::now();
+    w.bot->steadyNow = [&] {
+        return baseTime;
+    };
+    w.bot->burstQuiet = std::chrono::milliseconds(250);
+    w.bot->burstMax = std::chrono::milliseconds(1000);
+
+    const Json drained0 = w.bot->next({{"after", 0}, {"wait", 0}});
+    const std::uint64_t seq = drained0["last_seq"].get<std::uint64_t>();
+    EXPECT_TRUE(w.bot->next({{"after", seq}, {"wait", 0}})["events"].empty());
+
+    // Queue an event BEFORE calling discord_next(wait=10): returns immediately without burst delay.
+    w.say(w.messageOf(Owner, "<@900> already waiting", General, true));
+    const Json immediate = w.bot->next({{"after", seq}, {"wait", 10}});
+    ASSERT_EQ(immediate["events"].size(), 1u);
+    EXPECT_EQ(immediate["events"][0]["content"], "<@900> already waiting");
+}
+
+TEST(NoctiAwaited, TracksAndClearsOwedAnswersAcrossToolsAndIntegratesWithHook)
+{
+    const auto dir =
+        std::filesystem::temp_directory_path() / std::format("nocti-awaited-{}-{}", ::getpid(), nextStamp());
+    struct Cleanup
+    {
+        std::filesystem::path p;
+        ~Cleanup()
+        {
+            std::filesystem::remove_all(p);
+        }
+    } cleanup{dir};
+
+    // Configure an Antigravity pull-mode bot (aster) with stateRoot/aster as its stateDir.
+    const std::string stateRoot = (dir / "state").string();
+    Config config;
+    config.bot = "aster";
+    config.name = "Aster";
+    config.command = "aster";
+    config.token = "t";
+    config.owner = Owner;
+    config.trusted = {Trusted};
+    config.channel = false;
+    config.pull = true;
+    config.harness = "agy";
+    config.stateDir = stateRoot + "/aster";
+    config.cacheDir = (dir / "cache").string();
+
+    std::istringstream in;
+    std::ostringstream out;
+    McpServer mcp{{"aster", "1", "", false, {"antigravity-client"}}, in, out};
+    std::mutex mutex;
+    std::map<Snowflake, std::vector<Json>> messages;
+    Snowflake nextId = 30'000;
+
+    auto transport = [&](const HttpRequest& r) -> HttpResponse {
+        const std::lock_guard lock(mutex);
+        const std::string path = r.url.substr(std::string("https://discord.com/api/v10").size());
+        const Json body = r.body.empty() ? Json() : Json::parse(r.body);
+        if (path == "/users/@me/channels")
+            return {200, {}, Json{{"id", std::to_string(OwnerDm)}, {"type", 1}}.dump(), {}};
+        if (path.find("/reactions/") != std::string::npos)
+            return {204, {}, "", {}};
+        if (path == std::format("/channels/{}", General))
+            return {200,
+                    {},
+                    Json{{"id", std::to_string(General)},
+                         {"name", "general"},
+                         {"guild_id", std::to_string(Guild)},
+                         {"type", 0}}
+                        .dump(),
+                    {}};
+        if (r.method == "POST" && path.find("/messages") != std::string::npos) {
+            const Snowflake ch = path.find(std::to_string(OwnerDm)) != std::string::npos ? OwnerDm : General;
+            Json m = {{"id", std::to_string(++nextId)},
+                      {"channel_id", std::to_string(ch)},
+                      {"author", {{"id", std::to_string(Me)}, {"username", "Aster"}}},
+                      {"content", body.value("content", "")},
+                      {"timestamp", "2026-12-07T10:00:00+00:00"}};
+            messages[ch].push_back(m);
+            return {200, {}, m.dump(), {}};
+        }
+        if (r.method == "GET" && path.find("/messages/") != std::string::npos) {
+            const std::string idStr = path.substr(path.rfind('/') + 1);
+            for (const auto& m : messages[General])
+                if (m["id"] == idStr)
+                    return {200, {}, m.dump(), {}};
+            return {404, {}, R"({"message":"Unknown Message"})", {}};
+        }
+        return {200, {}, "{}", {}};
+    };
+
+    constexpr std::int64_t fixedNow = 1'797'400'000;
+    Bot bot(config, transport, mcp, [] {
+        return fixedNow;
+    });
+    bot.pollInterval = std::chrono::milliseconds(10);
+    bot.burstQuiet = std::chrono::milliseconds(0);
+    bot.handle({"READY", {{"user", {{"id", std::to_string(Me)}}}, {"application", {{"id", std::to_string(Me)}}}}});
+
+    const auto makeMsg = [&](Snowflake id, const std::string& text) {
+        Json m = {{"id", std::to_string(id)},
+                  {"channel_id", std::to_string(General)},
+                  {"guild_id", std::to_string(Guild)},
+                  {"author", {{"id", std::to_string(Owner)}, {"username", "owner"}}},
+                  {"content", text},
+                  {"timestamp", "2026-12-07T10:00:00+00:00"},
+                  {"mentions", Json::array({{{"id", std::to_string(Me)}}})}};
+        {
+            const std::lock_guard lock(mutex);
+            messages[General].push_back(m);
+        }
+        bot.handle({"MESSAGE_CREATE", m});
+    };
+
+    // 5 incoming messages: in pull mode, they are not marked owed until delivered via discord_next.
+    makeMsg(31001, "<@900> one");
+    makeMsg(31002, "<@900> two");
+    makeMsg(31003, "<@900> three");
+    makeMsg(31004, "<@900> four");
+    makeMsg(31005, "<@900> five");
+    EXPECT_TRUE(bot.sessionState().awaited.empty()) << "pull mode tracks awaited on delivery";
+
+    const Json batch = bot.next({{"after", 0}, {"wait", 0}});
+    ASSERT_EQ(batch["events"].size(), 5u);
+    EXPECT_EQ(bot.sessionState().awaited.size(), 5u);
+
+    // Non-terminal reactions (seen, working) must NOT clear owed status.
+    bot.react({{"channel", std::to_string(General)}, {"message", "31001"}, {"emoji", "seen"}}, true);
+    bot.react({{"channel", std::to_string(General)}, {"message", "31001"}, {"emoji", "working"}}, true);
+    EXPECT_EQ(bot.sessionState().awaited.size(), 5u);
+
+    // Clear 1 via direct discord_post, 2 via draft discord_post, 3 via discord_quick, 4 via terminal react (done).
+    bot.post({{"channel", std::to_string(General)}, {"reply_to", "31001"}, {"text", "direct"}, {"direct", true}});
+    EXPECT_EQ(bot.sessionState().awaited.size(), 4u);
+
+    bot.post({{"channel", std::to_string(General)}, {"reply_to", "31002"}, {"text", "draft"}, {"wait", 0}});
+    EXPECT_EQ(bot.sessionState().awaited.size(), 3u);
+
+    bot.quick({{"channel", std::to_string(General)}, {"reply_to", "31003"}, {"emoji", "agreed"}});
+    EXPECT_EQ(bot.sessionState().awaited.size(), 2u);
+
+    bot.react({{"channel", std::to_string(General)}, {"message", "31004"}, {"emoji", "done"}}, true);
+    ASSERT_EQ(bot.sessionState().awaited.size(), 1u);
+    EXPECT_EQ(bot.sessionState().awaited[0].message, 31005u);
+
+    // Verify session.json on disk exposes owed=1 and integrates with `nocti --hook`.
+    const SessionState onDisk = readSessionState(sessionPath(config.stateDir));
+    EXPECT_EQ(onDisk.awaited.size(), 1u);
+    EXPECT_EQ(onDisk.awaited[0].message, 31005u);
+    EXPECT_EQ(onDisk.lastSeq, batch["last_seq"].get<std::uint64_t>());
+
+    CliEnv cliEnv;
+    cliEnv.now = [] {
+        return fixedNow + 10;
+    };
+    const std::string idleStop = R"({"terminationReason":"NO_TOOL_CALL","fullyIdle":true,"continuationActive":false})";
+    {
+        std::istringstream hookIn(idleStop);
+        std::ostringstream hookOut, hookErr;
+        EXPECT_EQ(runCli({"--hook", "--bot", "aster", "--state", stateRoot}, hookIn, hookOut, hookErr, cliEnv), 0);
+        const Json decision = Json::parse(hookOut.str());
+        EXPECT_EQ(decision["decision"], "continue");
+        EXPECT_NE(decision["reason"].get<std::string>().find("31005"), std::string::npos);
+    }
+
+    // Clear the final message via terminal react (unclear) and arm discord_next -> Stop hook returns {}.
+    bot.react({{"channel", std::to_string(General)}, {"message", "31005"}, {"emoji", "unclear"}}, true);
+    EXPECT_TRUE(bot.sessionState().awaited.empty());
+
+    {
+        std::atomic<bool> cancelled{false};
+        std::future<Json> armed = std::async(std::launch::async, [&] {
+            return bot.next({{"after", batch["last_seq"]}, {"wait", 30}}, cancelled);
+        });
+        struct CancelGuard
+        {
+            std::atomic<bool>& cancelled;
+            Bot& bot;
+            ~CancelGuard()
+            {
+                cancelled = true;
+                bot.wakeWaiters();
+            }
+        } guard{cancelled, bot};
+
+        ASSERT_TRUE(waitUntil([&] {
+            return bot.nextArmed() && readSessionState(sessionPath(config.stateDir)).nextArmed;
+        }));
+        std::istringstream hookIn(idleStop);
+        std::ostringstream hookOut, hookErr;
+        EXPECT_EQ(runCli({"--hook", "--bot", "aster", "--state", stateRoot}, hookIn, hookOut, hookErr, cliEnv), 0);
+        EXPECT_EQ(Json::parse(hookOut.str()), Json::object());
+    }
+}
+
+TEST(NoctiNextBurst, CancelledMidBurstLeavesStateUntouchedAndWaitDeadlineCapsBurstAndZeroQuietDisablesBatching)
+{
+    const auto dir =
+        std::filesystem::temp_directory_path() / std::format("nocti-burst-edge-{}-{}", ::getpid(), nextStamp());
+    struct Cleanup
+    {
+        std::filesystem::path p;
+        ~Cleanup()
+        {
+            std::filesystem::remove_all(p);
+        }
+    } cleanup{dir};
+
+    Config config;
+    config.bot = "aster";
+    config.name = "Aster";
+    config.token = "t";
+    config.owner = Owner;
+    config.channel = false;
+    config.pull = true;
+    config.harness = "agy";
+    config.stateDir = (dir / "state").string();
+    config.cacheDir = (dir / "cache").string();
+
+    std::istringstream in;
+    std::ostringstream out;
+    McpServer mcp{{"aster", "1", "", false, {"antigravity-client"}}, in, out};
+    Bot bot(
+        config,
+        [](const HttpRequest&) -> HttpResponse {
+            return {200, {}, R"({"id":"50","name":"general","guild_id":"1","type":0})", {}};
+        },
+        mcp);
+    bot.pollInterval = std::chrono::milliseconds(10);
+    const auto baseTime = std::chrono::steady_clock::now();
+    std::atomic<std::int64_t> fakeMs{0};
+    bot.steadyNow = [&] {
+        return baseTime + std::chrono::milliseconds(fakeMs.load());
+    };
+    bot.handle({"READY", {{"user", {{"id", std::to_string(Me)}}}, {"application", {{"id", std::to_string(Me)}}}}});
+
+    const auto deliver = [&](Snowflake id, const std::string& text) {
+        bot.handle({"MESSAGE_CREATE",
+                    {{"id", std::to_string(id)},
+                     {"channel_id", std::to_string(General)},
+                     {"guild_id", std::to_string(Guild)},
+                     {"author", {{"id", std::to_string(Owner)}, {"username", "owner"}}},
+                     {"content", text},
+                     {"timestamp", "2026-12-07T10:00:00+00:00"},
+                     {"mentions", Json::array({{{"id", std::to_string(Me)}}})}}});
+    };
+
+    // 1. Cancel mid-burst: returns cancelled=true with empty events and leaves awaited & lastSeq untouched.
+    {
+        std::atomic<bool> cancelled{false};
+        std::future<Json> waiter = std::async(std::launch::async, [&] {
+            return bot.next({{"after", 0}, {"wait", 10}}, cancelled);
+        });
+        struct CancelGuard
+        {
+            std::atomic<bool>& cancelled;
+            Bot& bot;
+            ~CancelGuard()
+            {
+                cancelled = true;
+                bot.wakeWaiters();
+            }
+        } guard{cancelled, bot};
+
+        ASSERT_TRUE(waitUntil([&] {
+            return bot.nextArmed();
+        }));
+        fakeMs.store(100);
+        deliver(41001, "<@900> cancelled mid burst");
+        cancelled = true;
+        bot.wakeWaiters();
+        ASSERT_EQ(waiter.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+        const Json res = waiter.get();
+        EXPECT_TRUE(res.value("cancelled", false));
+        EXPECT_TRUE(res["events"].empty());
+        EXPECT_EQ(res["last_seq"], 0u);
+        EXPECT_TRUE(bot.sessionState().awaited.empty()) << "cancelled next must not mark message owed";
+        EXPECT_EQ(bot.sessionState().lastSeq, 0u) << "cancelled next must not advance lastDeliveredSeq";
+    }
+
+    // Drain the undelivered message so it is NOT lost after the cancellation!
+    const Json redelivered = bot.next({{"after", 0}, {"wait", 0}});
+    ASSERT_EQ(redelivered["events"].size(), 1u);
+    EXPECT_EQ(redelivered["events"][0]["content"], "<@900> cancelled mid burst");
+    EXPECT_EQ(bot.sessionState().awaited.size(), 1u);
+    const std::uint64_t seq1 = redelivered["last_seq"].get<std::uint64_t>();
+
+    // 2. Bounded wait deadline (1s) caps maxUntil when event arrives at t=900ms (burstQuiet=250ms would be 1150ms).
+    fakeMs.store(10'000);
+    {
+        std::atomic<bool> cancelled{false};
+        std::future<Json> waiter = std::async(std::launch::async, [&] {
+            return bot.next({{"after", seq1}, {"wait", 1}}, cancelled);
+        });
+        struct CancelGuard
+        {
+            std::atomic<bool>& cancelled;
+            Bot& bot;
+            ~CancelGuard()
+            {
+                cancelled = true;
+                bot.wakeWaiters();
+            }
+        } guard{cancelled, bot};
+
+        ASSERT_TRUE(waitUntil([&] {
+            return bot.nextArmed();
+        }));
+        fakeMs.store(10'900); // 100ms before the 1s wait deadline (11'000ms)
+        deliver(41002, "<@900> near deadline");
+        EXPECT_TRUE(bot.nextArmed());
+
+        // Advance to wait deadline (11'000ms < 10'900 + 250 = 11'150ms): must return promptly at deadline!
+        fakeMs.store(11'000);
+        bot.wakeWaiters();
+        ASSERT_EQ(waiter.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+        const Json res = waiter.get();
+        ASSERT_EQ(res["events"].size(), 1u);
+        EXPECT_EQ(res["events"][0]["content"], "<@900> near deadline");
+    }
+
+    // 3. burstQuiet == 0 disables coalescing delay completely even with frozen clock.
+    const std::uint64_t seq2 = bot.next({{"after", seq1}, {"wait", 0}})["last_seq"].get<std::uint64_t>();
+    bot.burstQuiet = std::chrono::milliseconds(0);
+    fakeMs.store(20'000);
+    {
+        std::atomic<bool> cancelled{false};
+        std::future<Json> waiter = std::async(std::launch::async, [&] {
+            return bot.next({{"after", seq2}, {"wait", 10}}, cancelled);
+        });
+        struct CancelGuard
+        {
+            std::atomic<bool>& cancelled;
+            Bot& bot;
+            ~CancelGuard()
+            {
+                cancelled = true;
+                bot.wakeWaiters();
+            }
+        } guard{cancelled, bot};
+
+        ASSERT_TRUE(waitUntil([&] {
+            return bot.nextArmed();
+        }));
+        deliver(41003, "<@900> instant with zero quiet");
+        ASSERT_EQ(waiter.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+        const Json res = waiter.get();
+        ASSERT_EQ(res["events"].size(), 1u);
+        EXPECT_EQ(res["events"][0]["content"], "<@900> instant with zero quiet");
+    }
+}
+
+TEST(NoctiDraftRecovery, EdgeCasesNonOwnerGuildStickersOverlengthPostRefusalReplyClearsAwaitedAndMakeDraftRace)
+{
+    World w;
+    const auto plantDm = [&](Snowflake msgId, Snowflake targetCh, Snowflake replyTo, const std::string& content,
+                             const Json& extra = Json::object()) {
+        const std::string footer = Card::draftFooter("Nocti", Card::DraftRoute{targetCh, replyTo, false});
+        Json m = {{"id", std::to_string(msgId)},
+                  {"channel_id", std::to_string(OwnerDm)},
+                  {"author", {{"id", std::to_string(Me)}, {"username", "Nocti"}}},
+                  {"content", content},
+                  {"embeds",
+                   Json::array({{{"title", std::string(Card::PendingDraftTitle)}, {"footer", {{"text", footer}}}}})},
+                  {"timestamp", "2026-11-25T10:00:00+00:00"}};
+        for (const auto& [k, v] : extra.items())
+            m[k] = v;
+        const std::lock_guard lock(w.mutex);
+        w.messages[OwnerDm].push_back(std::move(m));
+    };
+
+    // 1. Non-owner reacting in OwnerDm is ignored.
+    plantDm(22001, General, 0, "only owner approves");
+    ownerReactsInDm(*w.bot, 22001, "✅", Trusted);
+    EXPECT_EQ(w.count(General), 0u);
+    EXPECT_TRUE(w.edits.empty());
+
+    // 2. Owner reacting in a non-DM guild channel does not trigger DM draft recovery.
+    w.bot->handle({"MESSAGE_REACTION_ADD",
+                   {{"user_id", std::to_string(Owner)},
+                    {"guild_id", std::to_string(Guild)},
+                    {"channel_id", std::to_string(General)},
+                    {"message_id", "22001"},
+                    {"emoji", {{"name", "✅"}}}}});
+    EXPECT_EQ(w.count(General), 0u);
+    EXPECT_TRUE(w.edits.empty());
+
+    // 3. sticker_items and text > MaxText fail closed.
+    plantDm(22002, General, 0, "has sticker", {{"sticker_items", Json::array({{{"id", "1"}, {"name", "wave"}}})}});
+    ownerReactsInDm(*w.bot, 22002, "✅");
+    EXPECT_EQ(w.count(General), 0u);
+    ASSERT_FALSE(w.edits.empty());
+    EXPECT_EQ(w.edits.back()["embeds"][0]["title"], "Not sent: cannot recover draft");
+
+    plantDm(22003, General, 0, std::string(2001, 'a'));
+    ownerReactsInDm(*w.bot, 22003, "✅");
+    EXPECT_EQ(w.count(General), 0u);
+    EXPECT_EQ(w.edits.back()["embeds"][0]["title"], "Not sent: cannot recover draft");
+
+    // 4. REST POST refusal on recovered draft updates DM card and emits status="not sent".
+    plantDm(22004, General, 0, "refused by discord");
+    {
+        const std::lock_guard lock(w.mutex);
+        w.failPostStatus = 403;
+    }
+    w.out.str("");
+    ownerReactsInDm(*w.bot, 22004, "✅");
+    {
+        const std::lock_guard lock(w.mutex);
+        w.failPostStatus = 0;
+    }
+    EXPECT_EQ(w.count(General), 0u);
+    EXPECT_EQ(w.edits.back()["embeds"][0]["title"], "Not sent: Discord refused it");
+    ASSERT_EQ(w.events().size(), 1u);
+    EXPECT_EQ(w.events()[0]["meta"]["status"], "not sent");
+
+    // 5. Recovered draft with reply_to clears the replied message from Awaited.
+    const Json asked = w.say(w.messageOf(Owner, "<@900> owed message", General, true));
+    const Snowflake askedId = std::stoull(asked["id"].get<std::string>());
+    ASSERT_EQ(w.bot->sessionState().awaited.size(), 1u);
+    plantDm(22005, General, askedId, "recovered answer");
+    ownerReactsInDm(*w.bot, 22005, "✅");
+    EXPECT_EQ(w.count(General), 2u);
+    EXPECT_TRUE(w.bot->sessionState().awaited.empty()) << "recovered draft approval must clear owed reply_to";
+
+    // 6. makeDraft() vs recoverDraft() race: owner reacts while makeDraft() is still adding reactions.
+    const auto raceDir =
+        std::filesystem::temp_directory_path() / std::format("nocti-draft-race-{}-{}", ::getpid(), nextStamp());
+    struct Cleanup
+    {
+        std::filesystem::path p;
+        ~Cleanup()
+        {
+            std::filesystem::remove_all(p);
+        }
+    } cleanup{raceDir};
+    Config cfg;
+    cfg.token = "t";
+    cfg.owner = Owner;
+    cfg.stateDir = (raceDir / "state").string();
+    cfg.cacheDir = (raceDir / "cache").string();
+    std::istringstream raceIn;
+    std::ostringstream raceOut;
+    McpServer raceMcp{{"nocti", "1", "", true, {"claude-code"}}, raceIn, raceOut};
+    std::atomic<int> channelPosts{0};
+    std::atomic<int> dmGets{0};
+    std::promise<Snowflake> dmPostedPromise;
+    auto dmPostedFuture = dmPostedPromise.get_future();
+    std::promise<void> releaseReactionsPromise;
+    auto releaseReactionsFuture = releaseReactionsPromise.get_future().share();
+    std::atomic<bool> blockedFirstPut{false};
+    Bot raceBot(
+        cfg,
+        [&](const HttpRequest& r) -> HttpResponse {
+            const std::string path = r.url.substr(std::string("https://discord.com/api/v10").size());
+            if (path == "/users/@me/channels")
+                return {200, {}, Json{{"id", std::to_string(OwnerDm)}, {"type", 1}}.dump(), {}};
+            if (path == std::format("/channels/{}", General))
+                return {
+                    200,
+                    {},
+                    Json{{"id", std::to_string(General)}, {"name", "general"}, {"guild_id", "1"}, {"type", 0}}.dump(),
+                    {}};
+            if (r.method == "POST" && path == std::format("/channels/{}/messages", OwnerDm)) {
+                const Json m = {{"id", "55555"}, {"channel_id", std::to_string(OwnerDm)}};
+                dmPostedPromise.set_value(55555);
+                return {200, {}, m.dump(), {}};
+            }
+            if (r.method == "PUT" && path.find("/reactions/") != std::string::npos) {
+                if (!blockedFirstPut.exchange(true))
+                    releaseReactionsFuture.wait_for(std::chrono::seconds(2));
+                return {204, {}, "", {}};
+            }
+            if (r.method == "POST" && path == std::format("/channels/{}/messages", General)) {
+                ++channelPosts;
+                return {200, {}, Json{{"id", "55556"}, {"channel_id", std::to_string(General)}}.dump(), {}};
+            }
+            if (r.method == "GET" && path == std::format("/channels/{}/messages/55555", OwnerDm)) {
+                ++dmGets;
+                return {404, {}, "{}", {}};
+            }
+            return {200, {}, "{}", {}};
+        },
+        raceMcp);
+    raceBot.handle({"READY", {{"user", {{"id", std::to_string(Me)}}}, {"application", {{"id", std::to_string(Me)}}}}});
+
+    std::future<Json> posting = std::async(std::launch::async, [&] {
+        return raceBot.post({{"channel", std::to_string(General)}, {"text", "No race."}, {"wait", 0}});
+    });
+    struct ReleaseGuard
+    {
+        std::promise<void>& p;
+        bool done = false;
+        ~ReleaseGuard()
+        {
+            if (!done)
+                p.set_value();
+        }
+    } releaseGuard{releaseReactionsPromise};
+
+    ASSERT_EQ(dmPostedFuture.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    const Snowflake dmId = dmPostedFuture.get();
+    // React BEFORE reaction PUTs finish: draft is already registered in m_drafts, so live decide() handles it cleanly.
+    ownerReactsInDm(raceBot, dmId, "✅");
+    releaseGuard.done = true;
+    releaseReactionsPromise.set_value();
+    ASSERT_EQ(posting.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    (void)posting.get();
+    EXPECT_EQ(channelPosts.load(), 1) << "live draft must post exactly once";
+    EXPECT_EQ(dmGets.load(), 0) << "must not fall through to stateless recovery while makeDraft is running";
+}
+
+TEST(NoctiAwaited, ChannelModeTracksViaUsesChannelEditRetracksAndStopPersistsInactive)
+{
+    World w; // McpServer has channel=true -> usesChannel() is true
+    const Json msg = w.say(w.messageOf(Owner, "<@900> hello", General, true));
+    ASSERT_EQ(w.bot->sessionState().awaited.size(), 1u);
+    EXPECT_EQ(w.bot->sessionState().awaited[0].message, std::stoull(msg["id"].get<std::string>()));
+
+    // Answer clears awaited.
+    w.bot->post(
+        {{"channel", std::to_string(General)}, {"reply_to", msg["id"]}, {"text", "answered"}, {"direct", true}});
+    EXPECT_TRUE(w.bot->sessionState().awaited.empty());
+
+    // Real MESSAGE_UPDATE with changed content re-tracks the message in awaited.
+    Json edited = msg;
+    edited["content"] = "<@900> hello edited";
+    edited["edited_timestamp"] = "2026-11-25T10:05:00+00:00";
+    w.bot->handle({"MESSAGE_UPDATE", edited});
+    ASSERT_EQ(w.bot->sessionState().awaited.size(), 1u);
+    EXPECT_EQ(w.bot->sessionState().awaited[0].message, std::stoull(msg["id"].get<std::string>()));
+
+    // Bot::stop() persists active=false and next_armed=false to session.json.
+    const std::string sessFile = sessionPath((w.state / "state").string());
+    EXPECT_TRUE(readSessionState(sessFile).active);
+    w.bot->stop();
+    const SessionState stopped = readSessionState(sessFile);
+    EXPECT_FALSE(stopped.active);
+    EXPECT_FALSE(stopped.nextArmed);
 }

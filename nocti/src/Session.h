@@ -3,9 +3,15 @@
 
 #pragma once
 
+#include "Common.h"
+
+#include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
+
+#include <nlohmann/json.hpp>
 
 namespace Nocti {
 
@@ -19,6 +25,99 @@ struct SessionActivation
     bool pull = false;
     std::string harness;
 };
+
+/// An incoming Discord message that still owes an answer from the session.
+/// Holds only IDs and timestamps, never message text or private content.
+struct AwaitedMessage
+{
+    Snowflake channel = 0;
+    Snowflake message = 0;
+    std::int64_t receivedAt = 0;
+    std::uint64_t seq = 0;
+};
+
+/// Bounded tracker of incoming Discord messages that still owe an answer.
+class Awaited
+{
+public:
+    static constexpr std::size_t MaxEntries = 64;
+
+    /// Records @p message in @p channel as owing an answer. Updates an existing
+    /// entry in place and evicts the oldest entry when full.
+    void add(Snowflake channel, Snowflake message, std::int64_t receivedAt, std::uint64_t seq = 0);
+    /// Clears @p message if tracked. Returns true when an entry was removed.
+    bool clear(Snowflake message);
+    void clearAll();
+    bool contains(Snowflake message) const;
+    std::size_t count() const
+    {
+        return m_items.size();
+    }
+    bool empty() const
+    {
+        return m_items.empty();
+    }
+    const std::vector<AwaitedMessage>& items() const
+    {
+        return m_items;
+    }
+
+private:
+    std::vector<AwaitedMessage> m_items;
+};
+
+/// Persistent session state written to <stateDir>/session.json so lifecycle
+/// hooks can observe whether the bot is active, whether discord_next is armed,
+/// and which Discord messages still owe an answer.
+struct SessionState
+{
+    int format = 1;
+    std::string bot;
+    std::string harness;
+    bool active = false;
+    std::uint64_t lastSeq = 0;
+    bool nextArmed = false;
+    std::int64_t updatedAt = 0;
+    std::string lastHookEvent;
+    std::int64_t lastHookAt = 0;
+    std::string sessionId;
+    std::vector<AwaitedMessage> awaited;
+};
+
+/// The path of the session state file inside @p stateDir.
+std::string sessionPath(const std::string& stateDir);
+
+/// The path of the sibling lock file that serializes read-modify-write updates
+/// to session.json across processes.
+std::string sessionLockPath(const std::string& stateDir);
+
+/// RAII exclusive advisory lock (`flock(LOCK_EX)`) on `<stateDir>/session.lock`.
+class SessionLock
+{
+public:
+    explicit SessionLock(const std::string& stateDir);
+    ~SessionLock();
+    SessionLock(const SessionLock&) = delete;
+    SessionLock& operator=(const SessionLock&) = delete;
+
+private:
+    int m_fd = -1;
+};
+
+/// Serializes and parses SessionState JSON (includes `owed` count and `awaited` list).
+nlohmann::json toJson(const SessionState& state);
+SessionState sessionStateFromJson(const nlohmann::json& json);
+
+/// Reads <stateDir>/session.json. Returns default state when missing or invalid.
+SessionState readSessionState(const std::string& path);
+/// Writes @p state atomically (mode 600) to @p path.
+bool writeSessionState(const std::string& path, const SessionState& state);
+
+/// Evaluates an Antigravity lifecycle hook event against @p state and the hook
+/// payload @p hookJson, updates @p state's lifecycle fields, and returns the
+/// decision JSON object ({} or {"decision":"continue","reason":...}).
+nlohmann::json handleSessionHook(SessionState& state, const nlohmann::json& hookJson, const std::string& eventOverride,
+                                 std::int64_t now, bool runningFallback = false);
 
 /// Whether the Claude Code session whose command line is @p args loads the bot
 /// @p bot as a channel: `server:BOT` after `--channels` or

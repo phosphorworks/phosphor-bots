@@ -3,16 +3,78 @@
 
 #include "Session.h"
 
+#include "Files.h"
+
+#include <algorithm>
+#include <cerrno>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <iterator>
 #include <string_view>
 
+#include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
 
 namespace Nocti {
 
+using Json = nlohmann::json;
+
 namespace {
+
+constexpr std::int64_t SessionFreshSeconds = 600;
+constexpr std::size_t MaxSessionIdBytes = 64;
+constexpr std::size_t MaxEventNameBytes = 64;
+constexpr std::size_t MaxShownAwaited = 5;
+
+std::string cleanToken(std::string_view value, std::size_t maxBytes)
+{
+    std::string out;
+    out.reserve(std::min(value.size(), maxBytes));
+    for (const char ch : value) {
+        const auto byte = static_cast<unsigned char>(ch);
+        if (byte < 0x20 || byte == 0x7f)
+            continue;
+        out += ch;
+        if (out.size() >= maxBytes)
+            break;
+    }
+    return out;
+}
+
+std::string jsonString(const Json& object, const char* key)
+{
+    if (!object.is_object() || !object.contains(key) || !object[key].is_string())
+        return {};
+    return object[key].get<std::string>();
+}
+
+bool jsonBool(const Json& object, const char* key)
+{
+    return object.is_object() && object.contains(key) && object[key].is_boolean() && object[key].get<bool>();
+}
+
+std::int64_t jsonInt(const Json& object, const char* key)
+{
+    return object.is_object() && object.contains(key) && object[key].is_number_integer()
+        ? object[key].get<std::int64_t>()
+        : 0;
+}
+
+std::uint64_t jsonUint(const Json& object, const char* key)
+{
+    if (!object.is_object() || !object.contains(key))
+        return 0;
+    const Json& value = object[key];
+    if (value.is_number_unsigned())
+        return value.get<std::uint64_t>();
+    if (value.is_number_integer()) {
+        const auto signedVal = value.get<std::int64_t>();
+        return signedVal > 0 ? static_cast<std::uint64_t>(signedVal) : 0;
+    }
+    return 0;
+}
 
 constexpr std::string_view ChannelFlags[] = {"--channels", "--dangerously-load-development-channels"};
 
@@ -132,6 +194,232 @@ std::string taskToolRefusal(bool active, bool workerSession, std::string_view bo
     if (active && workerSession)
         return {};
     return std::string(botRefusal);
+}
+
+void Awaited::add(Snowflake channel, Snowflake message, std::int64_t receivedAt, std::uint64_t seq)
+{
+    if (!channel || !message)
+        return;
+    for (auto& item : m_items) {
+        if (item.message == message) {
+            item.channel = channel;
+            item.receivedAt = receivedAt;
+            item.seq = seq;
+            return;
+        }
+    }
+    if (m_items.size() >= MaxEntries)
+        m_items.erase(m_items.begin());
+    m_items.push_back({channel, message, receivedAt, seq});
+}
+
+bool Awaited::clear(Snowflake message)
+{
+    if (!message)
+        return false;
+    const auto removed = std::erase_if(m_items, [message](const AwaitedMessage& item) {
+        return item.message == message;
+    });
+    return removed > 0;
+}
+
+void Awaited::clearAll()
+{
+    m_items.clear();
+}
+
+bool Awaited::contains(Snowflake message) const
+{
+    return std::any_of(m_items.begin(), m_items.end(), [message](const AwaitedMessage& item) {
+        return item.message == message;
+    });
+}
+
+std::string sessionPath(const std::string& stateDir)
+{
+    return stateDir.empty() ? std::string() : stateDir + "/session.json";
+}
+
+std::string sessionLockPath(const std::string& stateDir)
+{
+    return stateDir.empty() ? std::string() : stateDir + "/session.lock";
+}
+
+SessionLock::SessionLock(const std::string& stateDir)
+{
+    if (stateDir.empty())
+        return;
+    std::error_code error;
+    std::filesystem::create_directories(stateDir, error);
+    if (!error)
+        std::filesystem::permissions(stateDir, std::filesystem::perms::owner_all, error);
+    const std::string lockFile = sessionLockPath(stateDir);
+    m_fd = ::open(lockFile.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (m_fd < 0)
+        return;
+    while (::flock(m_fd, LOCK_EX) != 0) {
+        if (errno != EINTR) {
+            ::close(m_fd);
+            m_fd = -1;
+            return;
+        }
+    }
+}
+
+SessionLock::~SessionLock()
+{
+    if (m_fd >= 0)
+        ::close(m_fd);
+}
+
+Json toJson(const SessionState& state)
+{
+    Json awaited = Json::array();
+    for (const auto& item : state.awaited) {
+        awaited.push_back({{"channel", std::to_string(item.channel)},
+                           {"message", std::to_string(item.message)},
+                           {"received_at", item.receivedAt},
+                           {"seq", item.seq}});
+    }
+    return {{"format", state.format},           {"bot", state.bot},
+            {"harness", state.harness},         {"active", state.active},
+            {"last_seq", state.lastSeq},        {"next_armed", state.nextArmed},
+            {"updated_at", state.updatedAt},    {"last_hook_event", state.lastHookEvent},
+            {"last_hook_at", state.lastHookAt}, {"session_id", state.sessionId},
+            {"owed", state.awaited.size()},     {"awaited", std::move(awaited)}};
+}
+
+SessionState sessionStateFromJson(const Json& json)
+{
+    SessionState state;
+    if (!json.is_object())
+        return state;
+    if (json.contains("format") && json["format"].is_number_integer())
+        state.format = json["format"].get<int>();
+    state.bot = cleanToken(jsonString(json, "bot"), 32);
+    state.harness = cleanToken(jsonString(json, "harness"), 32);
+    state.active = jsonBool(json, "active");
+    state.lastSeq = jsonUint(json, "last_seq");
+    state.nextArmed = jsonBool(json, "next_armed");
+    state.updatedAt = jsonInt(json, "updated_at");
+    state.lastHookEvent = cleanToken(jsonString(json, "last_hook_event"), MaxEventNameBytes);
+    state.lastHookAt = jsonInt(json, "last_hook_at");
+    state.sessionId = cleanToken(jsonString(json, "session_id"), MaxSessionIdBytes);
+    if (json.contains("awaited") && json["awaited"].is_array()) {
+        Awaited tracker;
+        for (const auto& entry : json["awaited"]) {
+            if (!entry.is_object())
+                continue;
+            const Snowflake ch = idOf(entry, "channel");
+            const Snowflake msg = idOf(entry, "message");
+            if (!ch || !msg)
+                continue;
+            tracker.add(ch, msg, jsonInt(entry, "received_at"), jsonUint(entry, "seq"));
+        }
+        state.awaited = tracker.items();
+    }
+    return state;
+}
+
+SessionState readSessionState(const std::string& path)
+{
+    if (path.empty())
+        return {};
+    const auto text = Bots::readFile(path);
+    if (!text)
+        return {};
+    const Json parsed = Json::parse(*text, nullptr, false);
+    if (parsed.is_discarded())
+        return {};
+    return sessionStateFromJson(parsed);
+}
+
+bool writeSessionState(const std::string& path, const SessionState& state)
+{
+    if (path.empty())
+        return false;
+    std::error_code error;
+    const auto parent = std::filesystem::path(path).parent_path();
+    if (!parent.empty()) {
+        std::filesystem::create_directories(parent, error);
+        if (!error)
+            std::filesystem::permissions(parent, std::filesystem::perms::owner_all, error);
+    }
+    return Bots::writeFileAtomically(path, toJson(state).dump(2) + "\n", "session");
+}
+
+Json handleSessionHook(SessionState& state, const Json& hookJson, const std::string& eventOverride, std::int64_t now,
+                       bool runningFallback)
+{
+    std::string event = cleanToken(eventOverride, MaxEventNameBytes);
+    if (event.empty() && hookJson.is_object()) {
+        for (const char* key : {"hook_event_name", "hookEventName", "event"}) {
+            event = cleanToken(jsonString(hookJson, key), MaxEventNameBytes);
+            if (!event.empty())
+                break;
+        }
+        if (event.empty() && (hookJson.contains("terminationReason") || hookJson.contains("fullyIdle")))
+            event = "Stop";
+    }
+    if (hookJson.is_object()) {
+        for (const char* key : {"session_id", "sessionId", "conversation_id", "conversationId"}) {
+            const std::string sid = cleanToken(jsonString(hookJson, key), MaxSessionIdBytes);
+            if (!sid.empty()) {
+                state.sessionId = sid;
+                break;
+            }
+        }
+    }
+    if (!event.empty())
+        state.lastHookEvent = event;
+    state.lastHookAt = now;
+    if (event == "SessionEnd")
+        state.nextArmed = false;
+
+    if (event != "Stop")
+        return Json::object();
+
+    const bool running =
+        (state.active && (state.updatedAt == 0 || (now - state.updatedAt < SessionFreshSeconds))) || runningFallback;
+    if (!running || !hookJson.is_object())
+        return Json::object();
+    if (jsonBool(hookJson, "continuationActive") || jsonBool(hookJson, "stop_hook_active"))
+        return Json::object();
+
+    const std::string termination = jsonString(hookJson, "terminationReason");
+    const bool fullyIdle = jsonBool(hookJson, "fullyIdle");
+    if (termination != "NO_TOOL_CALL" || !fullyIdle)
+        return Json::object();
+
+    if (!state.awaited.empty()) {
+        std::string refs;
+        const std::size_t shown = std::min(state.awaited.size(), MaxShownAwaited);
+        for (std::size_t i = 0; i < shown; ++i) {
+            if (!refs.empty())
+                refs += ", ";
+            refs += std::format("channel {} message {}", state.awaited[i].channel, state.awaited[i].message);
+        }
+        if (state.awaited.size() > shown)
+            refs += std::format(" (+{} more)", state.awaited.size() - shown);
+        const std::string rearm = state.nextArmed
+            ? std::string()
+            : (state.lastSeq ? std::format(" Then call discord_next(after={}).", state.lastSeq)
+                             : std::string(" Then call discord_next with the last seq."));
+        const std::string reason = std::format(
+            "You owe an answer to {} Discord {} ({}). Reply with discord_post (with reply_to), discord_quick, or a "
+            "terminal discord_react (done, cannot, agreed, unclear).{}",
+            state.awaited.size(), state.awaited.size() == 1 ? "message" : "messages", refs, rearm);
+        return Json{{"decision", "continue"}, {"reason", reason}};
+    }
+
+    if (!state.nextArmed) {
+        const std::string reason = state.lastSeq
+            ? std::format("Call discord_next(after={}) so you stay listening on Discord.", state.lastSeq)
+            : std::string("Call discord_next with the last seq so you stay listening on Discord.");
+        return Json{{"decision", "continue"}, {"reason", reason}};
+    }
+
+    return Json::object();
 }
 
 } // namespace Nocti

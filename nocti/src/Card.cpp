@@ -6,11 +6,17 @@
 #include "Settings.h"
 
 #include <cctype>
+#include <format>
 #include <vector>
 
 namespace Nocti::Card {
 
 namespace {
+
+constexpr std::string_view DraftSeparator = " · draft:";
+constexpr std::string_view DraftPrefix = "draft:";
+constexpr std::size_t MaxFooterBytes = 2048;
+constexpr std::string_view FooterJoiner = " · ";
 
 /// A list item's first line: "- ", "* ", "+ " or "1. ".
 bool startsItem(std::string_view line)
@@ -43,6 +49,91 @@ std::string firstLink(std::string_view text)
 }
 
 } // namespace
+
+std::string draftFooter(std::string_view prefix, const DraftRoute& route)
+{
+    std::string tag = std::format("draft:ch={}", route.channel);
+    if (route.replyTo)
+        tag += std::format(",reply={}", route.replyTo);
+    if (route.hasFiles)
+        tag += ",files=1";
+    if (prefix.empty() || tag.size() + FooterJoiner.size() >= MaxFooterBytes)
+        return tag;
+    const std::size_t maxPrefix = MaxFooterBytes - FooterJoiner.size() - tag.size();
+    if (prefix.size() > maxPrefix) {
+        std::size_t keep = maxPrefix;
+        while (keep > 0 && (static_cast<unsigned char>(prefix[keep]) & 0xC0) == 0x80)
+            --keep;
+        prefix = prefix.substr(0, keep);
+        if (prefix.empty())
+            return tag;
+    }
+    return std::format("{}{}{}", prefix, FooterJoiner, tag);
+}
+
+std::optional<DraftRoute> parseDraftFooter(std::string_view footer)
+{
+    std::string_view payload;
+    if (const auto pos = footer.rfind(DraftSeparator); pos != std::string_view::npos)
+        payload = footer.substr(pos + DraftSeparator.size());
+    else if (footer.starts_with(DraftPrefix))
+        payload = footer.substr(DraftPrefix.size());
+    else
+        return std::nullopt;
+
+    if (payload.empty())
+        return std::nullopt;
+
+    DraftRoute route;
+    bool sawCh = false;
+    bool sawReply = false;
+    bool sawFiles = false;
+    std::size_t at = 0;
+    while (at <= payload.size()) {
+        const auto comma = payload.find(',', at);
+        const std::string_view part =
+            payload.substr(at, comma == std::string_view::npos ? std::string_view::npos : comma - at);
+        if (part.empty())
+            return std::nullopt;
+        const auto eq = part.find('=');
+        if (eq == std::string_view::npos || eq == 0 || eq + 1 >= part.size())
+            return std::nullopt;
+        const std::string_view key = part.substr(0, eq);
+        const std::string_view value = part.substr(eq + 1);
+        if (key == "ch") {
+            if (sawCh)
+                return std::nullopt;
+            const auto id = parseSnowflake(value);
+            if (!id || *id == 0)
+                return std::nullopt;
+            route.channel = *id;
+            sawCh = true;
+        } else if (key == "reply") {
+            if (sawReply)
+                return std::nullopt;
+            const auto id = parseSnowflake(value);
+            if (!id || *id == 0)
+                return std::nullopt;
+            route.replyTo = *id;
+            sawReply = true;
+        } else if (key == "files") {
+            if (sawFiles || (value != "0" && value != "1"))
+                return std::nullopt;
+            route.hasFiles = (value == "1");
+            sawFiles = true;
+        } else {
+            return std::nullopt;
+        }
+        if (comma == std::string_view::npos)
+            break;
+        at = comma + 1;
+        if (at == payload.size())
+            return std::nullopt; // trailing comma
+    }
+    if (!sawCh)
+        return std::nullopt;
+    return route;
+}
 
 std::string introduction(std::string_view card, std::size_t limit)
 {

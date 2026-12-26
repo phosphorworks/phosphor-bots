@@ -11,8 +11,10 @@
 #include "GatewaySession.h"
 #include "McpServer.h"
 #include "People.h"
+#include "Session.h"
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -42,6 +44,11 @@ struct Draft
     Snowflake copy = 0; ///< the copy in the approver's DMs
     Snowflake approver = 0; ///< who got the copy
     std::vector<Upload> files; ///< what the owner saw, and what goes; let go once decided
+    std::vector<const std::atomic<bool>*> waiterCancels; ///< cancel flags of active synchronous waiters
+    bool suppressedEmit = false; ///< decide() suppressed kind="draft" for a live synchronous waiter
+    bool deliveredToWaiter = false; ///< a live uncancelled waiter received the terminal answer
+    std::string suppressedContent;
+    std::map<std::string, std::string> suppressedMeta;
 };
 
 /// Nocti: a Claude Code session on Discord as a bot of its own. The session
@@ -146,6 +153,19 @@ public:
 
     /// How often a waiting tool looks again (the tests shorten it).
     std::chrono::milliseconds pollInterval{1000};
+    /// Quiet window to coalesce a rapid burst of events in discord_next (0 disables batching).
+    std::chrono::milliseconds burstQuiet{250};
+    /// Maximum time to hold the first event of a burst before returning it.
+    std::chrono::milliseconds burstMax{1000};
+    /// Monotonic clock for wait/next/postStatus timing (tests may inject a deterministic clock).
+    std::function<std::chrono::steady_clock::time_point()> steadyNow;
+
+    /// Current snapshot of the bot's session state (including owed Discord answers).
+    SessionState sessionState() const;
+    /// Whether a discord_next call is currently waiting for events.
+    bool nextArmed() const;
+    /// Whether a synchronous waiter is currently waiting on draft @p id.
+    bool hasDraftWaiter(Snowflake id) const;
 
 private:
     struct Channel
@@ -179,7 +199,10 @@ private:
     bool noteContent(Snowflake id, const std::string& content, bool edited);
     void reaction(const nlohmann::json& data);
     /// The owner's or the approver's check mark or cross on a permission card or a draft: whether it was one.
-    bool answer(Snowflake user, Snowflake message, const std::string& emoji);
+    bool answer(Snowflake user, Snowflake message, const std::string& emoji, Snowflake channel = 0, bool dm = false);
+    /// Attempts stateless recovery of an owner DM draft card after a restart when @p message is not in m_drafts.
+    bool recoverDraft(Snowflake dm, Snowflake message, bool approved);
+    void rememberRecoveredDraft(Snowflake id);
     /// Any other reaction on one of the bot's own posts, by the owner, someone he trusts or an agent (within its
     /// weight): a light event for the session. An allowed person's and anyone else's are dropped.
     void heardReaction(const nlohmann::json& data, Snowflake user, Snowflake message, const std::string& emoji);
@@ -198,6 +221,9 @@ private:
     void registerCommands(Snowflake guild);
     void decide(Snowflake draft, bool approved, Snowflake by);
     void checkDraft(Snowflake draft);
+    nlohmann::json waitDraft(Snowflake id, int seconds, const std::atomic<bool>& cancelled, bool alreadyWaiting,
+                             Snowflake markAnsweredReplyTo = 0,
+                             std::optional<std::chrono::steady_clock::time_point> waitStart = std::nullopt);
     nlohmann::json draftAnswer(const Draft& draft) const;
     /// Remembers the names of a message's author, for tagNames.
     void noteName(const nlohmann::json& user);
@@ -210,8 +236,18 @@ private:
         std::uint64_t seq = 0;
         std::string content;
         std::map<std::string, std::string> meta;
+        Snowflake awaitedChannel = 0;
+        Snowflake awaitedMessage = 0;
+        std::int64_t receivedAt = 0;
+        std::chrono::steady_clock::time_point arrivedAt{};
+        bool awaitedTracked = false;
     };
-    void emit(const std::string& content, std::map<std::string, std::string> meta);
+    std::uint64_t emit(const std::string& content, std::map<std::string, std::string> meta,
+                       Snowflake awaitedChannel = 0, Snowflake awaitedMessage = 0);
+    std::chrono::steady_clock::time_point monotonicNow() const;
+    void waitChanged(std::unique_lock<std::recursive_mutex>& lock, std::chrono::steady_clock::time_point until);
+    void markAnswered(Snowflake message);
+    void saveSessionState(bool active = true);
     std::string clientLabel() const;
     void notice(const std::string& text, std::map<std::string, std::string> meta);
     void greet(const nlohmann::json& message);
@@ -231,7 +267,7 @@ private:
     };
     /// A draft in the owner's DMs, and the approver's copy while there is one.
     Made makeDraft(Snowflake channel, Snowflake replyTo, const std::string& text, bool silent,
-                   std::vector<Upload> files = {});
+                   std::vector<Upload> files = {}, const std::atomic<bool>* waiterCancel = nullptr);
     Snowflake dmWith(Snowflake user);
     void syncInterval();
     void postQueued(const Waiting& waiting);
@@ -259,7 +295,7 @@ private:
     int m_lockFd = -1;
     std::thread m_lockWaiter;
 
-    std::recursive_mutex m_mutex; ///< the rest of the state
+    mutable std::recursive_mutex m_mutex; ///< the rest of the state
     std::condition_variable_any m_changed;
     People m_people;
     DirectPolicy m_direct;
@@ -269,9 +305,20 @@ private:
     Snowflake m_dm = 0;
     std::map<Snowflake, Channel> m_channels;
     std::map<Snowflake, Draft> m_drafts;
+    std::set<Snowflake> m_recoveredDrafts; ///< DM draft message IDs already recovered/resolved across restarts
+    std::deque<Snowflake> m_recoveredDraftOrder;
+    std::set<Snowflake> m_recoveringDrafts; ///< in-flight recovery guards
+    int m_creatingDrafts = 0; ///< in-flight makeDraft() calls creating owner DM messages
     std::deque<nlohmann::json> m_recent; ///< the last messages that reached the session, for wait
     std::deque<Event> m_events; ///< the last events for discord_next
     std::uint64_t m_nextEventSeq = 0;
+    std::uint64_t m_lastDeliveredSeq = 0;
+    int m_nextWaiters = 0;
+    bool m_sessionActive = false;
+    Awaited m_awaited;
+    std::set<Snowflake> m_answeredMessages;
+    std::deque<Snowflake> m_answeredOrder;
+    std::mutex m_sessionFileMutex;
     std::set<Snowflake> m_ownMessages;
     std::map<Snowflake, std::string> m_seenContent; ///< message -> last seen content, to ignore no-op updates
     std::deque<Snowflake> m_seenContentOrder;

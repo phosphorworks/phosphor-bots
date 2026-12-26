@@ -49,8 +49,8 @@ Before a message reaches the session, the pre-harness checks it:
 | --- | --- |
 | `discord_read(channel, after, limit)` | the messages that may reach the session, oldest first; the others are only counted (`left_out`) |
 | `discord_wait(channel, after, wait)` | the first message after an id from the owner or someone he trusts or allowed, up to 600 s (supports MCP Tasks) |
-| `discord_next(after, wait)` | the next queued Discord events after a sequence number (`after`, 0 at start). Returns at once when events wait. With `wait` set to 0, drains at once. With `wait` omitted, waits until an event arrives or the call cancels. Supports MCP Tasks and Antigravity background tools |
-| `discord_post(channel, text, reply_to, wait, direct, files)` | sends a draft to the owner's DMs with ✅ and ❌; his ✅ posts it; his ❌ drops it. It returns at once (status `waiting`), and a `draft` event says when he answered; `wait` (0 by default, 600 s at most) waits for his answer. With `direct`, posts at once where the rules below let it, else names the rule. `files` attaches files (see [Files](#files)) |
+| `discord_next(after, wait)` | the next queued Discord events after a sequence number (`after`, 0 at start). Returns at once when events wait. With `wait` set to 0, drains at once. When waiting for new events, coalesces a rapid burst over a 250 ms quiet window, capped at 1 s. With `wait` omitted, waits until an event arrives or the call cancels. Supports MCP Tasks and Antigravity background tools |
+| `discord_post(channel, text, reply_to, wait, direct, files)` | sends a draft to the owner's DMs with ✅ and ❌. His ✅ posts it, and his ❌ drops it. Returns at once (status `waiting`), and a `draft` event says when he answered. `wait` (0 by default, 600 s at most) waits for his answer and suppresses a duplicate `draft` event while waiting. With `direct`, posts at once where the rules below let it, else names the rule. `files` attaches files (see [Files](#files)) |
 | `discord_post_status(draft, wait)` | waits again on a draft still waiting (supports MCP Tasks) |
 | `discord_react(channel, message, emoji)` | `seen`, `working`, `done`, `agreed`, `cannot` or `unclear` (or 👀 ⏳ ✅ 👍 ❌ ❓), at once, on a message the session may read: the persona's server emoji where the bot finds it, else the Unicode one. `working` takes `seen` off. `done`, `cannot` and `unclear` take `seen` and `working` off |
 | `discord_unreact(channel, message, emoji)` | takes one of those off |
@@ -62,7 +62,15 @@ Before a message reaches the session, the pre-harness checks it:
 | `task_open`, `task_claim`, `task_update`, `task_finish`, `task_report`, `task_ask`, `task_goal` | the shared task list (see [The task list](#the-task-list)) |
 
 Only the owner's reaction on a draft counts. A draft Nocti cannot see answered through the gateway (a reconnect) is
-asked of Discord every 15 s while a tool waits on it.
+asked of Discord every 15 s while a tool waits on it. When a synchronous wait (`wait > 0`) on `discord_post` or
+`discord_post_status` receives the answer directly, Nocti omits the duplicate `draft` event. If the wait times out
+first, Nocti emits the `draft` event when the owner later reacts.
+
+Each owner DM draft card stores compact routing metadata (`draft:ch=...`, optional `reply=...`, and optional `files=1`)
+in its embed footer. After a restart, Nocti recovers a pending text-only draft when the owner reacts ✅ or ❌ on that
+DM card. Recovery checks channel permissions and outbound rules before posting. On ❌, Nocti drops a draft with
+attachments cleanly. On ✅, a draft with attachments or unsupported fields fails closed, and Nocti marks the card as
+not sent.
 
 ## Mentions
 
@@ -301,7 +309,7 @@ bot's `source` is its ID.
 | `kind` | When | Its attributes |
 | --- | --- | --- |
 | `message` | a message or real edit (`MESSAGE_UPDATE` with changed text) addressed to Nocti (a mention of it or of a role it answers to, a reply to Nocti, a DM) from the owner, someone he trusts or allowed, or an agent, within their weight, past the pre-harness | `author`, `author_id`, `channel`, `channel_name`, `message_id`, `reply_to`, `trust`, `heard`, `caution`, `let_through_by`, `attachments`, `reply`, `tone`, `mode` (away from home), `channel_kind` (`agents` in an agent channel), `edited` (`true` on an edit) |
-| `draft` | the owner or the approver answered a draft | `draft`, `status` (`sent`, `not sent`), `by` (`owner`, `approver`), `channel`, `message_id` |
+| `draft` | the owner or the approver answered a draft | `draft`, `status` (`sent`, `not sent`), `by` (`owner`, `approver`), `channel`, `message_id`, `recovered` (`true` after a restart) |
 | `queued` | a queued post went at its turn, or failed | `mark`, `status` (`sent`, `failed`), `channel`, `message_id` |
 | `dm` | a stranger wrote to Nocti in DMs: their name, never their words | `author`, `author_id` |
 | `reaction` | a reaction on one of Nocti's own posts by the owner, someone he trusts or an agent (in the agent channels, within its weight); never the owner's check mark or cross that answers a draft or a permission card | `author`, `author_id`, `trust`, `heard`, `emoji`, `meaning` (`seen`, `agree`, `done`, `working`, `no`, `unclear`: 👀 👍 ✅ ⏳ ❌ ❓, or a drawn emoji that the persona's `reactions` name, or whose name holds the word, as `phee_thumbsup`), `message_id`, `channel`, `channel_kind` |
@@ -1152,7 +1160,8 @@ when, and each agent with its weight, by id), `direct.json` (when each direct po
 stranger greeted within `NOCTI_GREET_HOURS`: their id and when), `admins.json` (each server's admin role), `tones.json` (each channel's tone the owner set), `line` (the status line, while Nocti runs), `away.json` (the mode and until when, the approver and until when, each
 queued and held post with its text, and how each one of the last day left), `usage.json` (the last reading of each
 usage window of the bot's account), and
-`nocti.lock`. A router keeps `route.json` (the last message of the owner that it saw in each channel, the messages whose route
+`nocti.lock`. `session.json` records active state, `last_seq`, `next_armed`, hook lifecycle fields, and owed Discord
+message IDs. A router keeps `route.json` (the last message of the owner that it saw in each channel, the messages whose route
 failed, and its open suggestions with their requests) and `router.json` (its counts and times). The task list is one file for all bots, `~/.local/state/nocti-shared/tasks.db`. `people.json` also holds each ice: its end and its strikes of the last 7 days. Drafts, and the last 500 messages that reached the session, are kept in memory only. It
 logs to stderr what ran or failed, never what was said.
 
@@ -1290,8 +1299,11 @@ running as a background MCP tool (`"background": "always"` and `"timeoutSeconds"
 3. For the status line, set `statusLine` in `~/.gemini/antigravity-cli/settings.json` to
    `~/.local/bin/nocti-statusline.sh aster` (with `"stack_with_default": true` to keep the built-in bar).
 4. Optional: install `dist/nocti-agy-stop.sh` to `~/.local/bin/` and add it as a `Stop` hook in the bot's `hooks.json`
-   (`~/.local/bin/nocti-agy-stop.sh aster`). When a turn finishes idle while the bot is running, the hook reminds the
-   session to call `discord_next`.
+   (`~/.local/bin/nocti-agy-stop.sh aster`). It runs `nocti --hook --bot aster` and records usage. You can
+   also call `nocti --hook --bot aster` directly for lifecycle hooks (`SessionStart`, `Stop`, `SessionEnd`). When a turn
+   finishes idle while the bot runs, the hook checks `session.json`. If Discord messages still owe an answer, it prompts
+   the session to reply first. If the session owes no answer and `discord_next` does not wait, it prompts the session to
+   re-arm `discord_next`. If `discord_next` already waits and the session owes no answer, it prints `{}`.
 5. Start an Antigravity session that activates the bot with `agy --agent aster` or `NOCTI_ACTIVE=aster agy`. Plain `agy`
    sessions leave the lock free. For a workspace-only `mcp_config.json`, you can also pass `--active` in `args`.
 

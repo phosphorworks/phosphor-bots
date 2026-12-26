@@ -50,6 +50,8 @@ struct CliEnv
 ///   nocti ask-hook [--rules FILE] [--bot ID] [--db FILE]   a PreToolUse hook: the call on standard input. With
 ///                                                  --bot, also a PostToolUse, PostToolUseFailure, Stop,
 ///                                                  SubagentStop and SessionEnd hook
+///   nocti --hook [--bot ID] [--event EVENT] [--state DIR]   an Antigravity lifecycle hook: reads the hook JSON on
+///                                                  standard input, updates session.json, and prints the decision
 ///   nocti usage record --bot ID [--agy] [--state DIR] [--db FILE]   the status line JSON on standard input
 ///   nocti usage show --bot ID [--state DIR] [--json]
 ///   nocti cooldown --bot ID [--clear] [--seconds N] [--state DIR] [--db FILE]   a StopFailure hook
