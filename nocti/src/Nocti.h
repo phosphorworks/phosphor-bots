@@ -88,6 +88,9 @@ public:
     std::function<void()> onCall;
     /// Called at each tick of a session that drives the bot, on the thread of the ticks. Set it before start().
     std::function<void()> onTick;
+    /// Optional refusal override for local IPC mailbox tools (such as taskToolRefusal for worker sessions).
+    /// When unset, refusal() applies.
+    std::function<std::string()> mailRefusal;
     /// An event for the session that is not from Discord (an answer of the task list): a channel event for
     /// Claude Code, and an event of discord_next. Nothing for a session that does not drive the bot.
     void tell(const std::string& content, std::map<std::string, std::string> meta);
@@ -113,6 +116,9 @@ public:
     nlohmann::json allowed(const nlohmann::json& arguments);
     nlohmann::json freeze(const nlohmann::json& arguments);
     nlohmann::json cancel(const nlohmann::json& arguments);
+    nlohmann::json mailSend(const nlohmann::json& arguments);
+    nlohmann::json mailRead(const nlohmann::json& arguments);
+    nlohmann::json mailPeers(const nlohmann::json& arguments);
 
     /// Each few seconds: a mode or an approver that ran out, and the queue's turn.
     void tick();
@@ -282,6 +288,10 @@ private:
     /// What a tool says while the bot is passive.
     std::string passiveReason() const;
     void beginCall();
+    void beginMailCall();
+    std::string resolvedIpcDir() const;
+    void registerPeerSelf();
+    void unregisterPeerSelf();
     void loadExtras();
     void saveExtras();
 

@@ -701,4 +701,49 @@ TEST(Status, GatherStatusSurfacesSessionJsonAndLockLiveness)
     const std::string rendered = statusText(synthetic, Now);
     EXPECT_NE(rendered.find("aster   -      no session"), std::string::npos) << rendered;
     EXPECT_NE(rendered.find("◆ tavi    no session"), std::string::npos) << rendered;
+    EXPECT_EQ(rendered.find("systems   "), std::string::npos);
+}
+
+TEST(Status, AttributesSlotHolderBotsAndRendersSystemsBlock)
+{
+    const TestDir dir("status-sys");
+    TaskList list(dir.file("tasks.db"), [] {
+        return Now;
+    });
+    list.registerSystem({"desk", "desk.lan", "desktop", "x86_64", "RTX 4090", 3, {"local"}, "online", "primary"});
+    list.registerSystem({"arm-box", "arm.lan", "arm64", "aarch64", "", 1, {}, "busy", "building"});
+
+    StatusSources sources;
+    sources.root = "/pw";
+    sources.now = Now;
+    sources.prWaits = false;
+    sources.sessions = false;
+    sources.run = [](const std::vector<std::string>& argv) -> std::optional<std::string> {
+        if (argv[0].ends_with("/run-slot"))
+            return Json{{"slots",
+                         {{{"slot", 1},
+                           {"state", "held"},
+                           {"pid", 4242},
+                           {"holder", "aster: harden-ipc-systems-244"},
+                           {"since", Now - 120},
+                           {"exclusive", false},
+                           {"idle_seconds", 0}}}},
+                        {"waiters", {{{"pid", 4300}, {"holder", "phee: task-9"}, {"since", Now - 30}}}}}
+                .dump();
+        return std::nullopt;
+    };
+
+    const Json status = gatherStatus(list, sources);
+    ASSERT_EQ(status["slots"].size(), 1U);
+    EXPECT_EQ(status["slots"][0]["bot"], "aster");
+    ASSERT_EQ(status["waiters"].size(), 1U);
+    EXPECT_EQ(status["waiters"][0]["bot"], "phee");
+    ASSERT_EQ(status["systems"].size(), 2U);
+    EXPECT_EQ(status["systems"][0]["name"], "arm-box");
+    EXPECT_EQ(status["systems"][1]["name"], "desk");
+
+    const std::string text = statusText(status, Now);
+    EXPECT_NE(text.find("systems   ◔ arm-box"), std::string::npos) << text;
+    EXPECT_NE(text.find("● desk"), std::string::npos) << text;
+    EXPECT_NE(text.find("RTX 4090"), std::string::npos) << text;
 }

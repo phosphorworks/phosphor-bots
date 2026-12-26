@@ -182,3 +182,24 @@ TEST(SlotWatch, TheKeyNamesTheSlotAndItsRun)
                               "slot:1:2:3x", "slot:-1:2:3", "slot:99999:2:3"})
         EXPECT_FALSE(parseSlotKey(wrong)) << wrong;
 }
+
+TEST(SlotWatch, HolderWithWorktreeAttributesToBot)
+{
+    EXPECT_EQ(slotHolderBot("aster"), "aster");
+    EXPECT_EQ(slotHolderBot("aster: harden-ipc-systems-244"), "aster");
+    EXPECT_EQ(slotHolderBot(" aster: task"), "aster");
+    EXPECT_EQ(slotHolderBot("\taster/workspace"), "aster");
+    EXPECT_EQ(slotHolderBot("aster/workspace"), "aster");
+    EXPECT_EQ(slotHolderBot("phee build"), "phee");
+    EXPECT_EQ(slotHolderBot("nocti-2: test"), "nocti-2");
+    for (const char* nonBot : {"", ": task", "-bad: task", "Aster: task", "nocti_extra"})
+        EXPECT_EQ(slotHolderBot(nonBot), "") << nonBot;
+
+    World world;
+    world.slots = Json::array({World::held(1, Now - 1000, "nocti: harden-ipc-systems-244")});
+    EXPECT_TRUE(world.watch());
+    const auto notices = world.slotNotices();
+    ASSERT_EQ(notices.size(), 1U);
+    EXPECT_EQ(notices[0].bot, "nocti");
+    EXPECT_NE(notices[0].text.find("nocti: harden-ipc-systems-244"), std::string::npos) << notices[0].text;
+}

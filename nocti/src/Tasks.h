@@ -85,6 +85,21 @@ struct BotRow
     std::string configDir;
 };
 
+/// A registered local or remote machine in the fleet inventory.
+struct SystemRow
+{
+    std::string name = {};
+    std::string host = {};
+    std::string kind = "other"; ///< desktop, laptop, server, gpu-builder, arm64 or other
+    std::string arch = {};
+    std::string gpu = {};
+    int slots = 1;
+    std::vector<std::string> tags = {};
+    std::string status = "online"; ///< online, offline or busy
+    std::string notes = {};
+    std::int64_t updatedAt = 0;
+};
+
 struct Question
 {
     std::int64_t id = 0;
@@ -372,6 +387,18 @@ public:
     /// the session, and a status line can still show the numbers of the answer before the error.
     static constexpr std::int64_t CooldownSettle = 300;
 
+    // Systems.
+    /// Upserts a validated remote or local system record in one transaction.
+    SystemRow registerSystem(const SystemRow& system);
+    /// Updates the status (and optionally notes) of a registered system in one transaction.
+    SystemRow setSystemStatus(const std::string& name, const std::string& status,
+                              const std::optional<std::string>& notes = std::nullopt);
+    /// Removes a registered system in one transaction. Returns true when a row was deleted.
+    bool removeSystem(const std::string& name);
+    std::optional<SystemRow> system(const std::string& name);
+    /// Lists registered systems ordered by name, optionally filtered by @p kindFilter.
+    std::vector<SystemRow> systems(const std::string& kindFilter = {});
+
     // Notices.
     /// Adds a notice. A notice with a @p key that an open notice has changes nothing.
     /// A notice with a key and a task says why the task waits: it closes when the task gets a bot or ends.
@@ -448,5 +475,6 @@ nlohmann::json toJson(const Goal& goal);
 nlohmann::json toJson(const Notice& notice);
 nlohmann::json toJson(const AskRecord& ask);
 nlohmann::json toJson(const BotRow& bot);
+nlohmann::json toJson(const SystemRow& system);
 
 } // namespace Nocti

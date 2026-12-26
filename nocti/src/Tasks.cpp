@@ -7,11 +7,13 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cstddef>
 #include <cstdlib>
 #include <filesystem>
 #include <format>
 #include <iterator>
 #include <mutex>
+#include <string_view>
 #include <utility>
 
 #include <sqlite3.h>
@@ -139,6 +141,21 @@ CREATE TABLE IF NOT EXISTS asks (
     "",
     // 6: explicit dispatch_assigned flag on tasks so dispatch-chosen bots stay distinct from owner assignments.
     "",
+    // 7: registered fleet systems with machine kind, hardware summary, slots and status.
+    R"sql(
+CREATE TABLE IF NOT EXISTS systems (
+    name TEXT PRIMARY KEY,
+    host TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('desktop', 'laptop', 'server', 'gpu-builder', 'arm64', 'other')),
+    arch TEXT NOT NULL DEFAULT '',
+    gpu TEXT NOT NULL DEFAULT '',
+    slots INTEGER NOT NULL DEFAULT 1 CHECK (slots >= 1 AND slots <= 64),
+    tags TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'online' CHECK (status IN ('online', 'offline', 'busy')),
+    notes TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL DEFAULT 0
+);
+)sql",
 };
 constexpr int SchemaVersion = 1 + int(std::size(Migrations));
 
@@ -187,6 +204,92 @@ std::vector<std::string> stringList(const std::string& text)
 bool validSize(const std::string& size)
 {
     return size.empty() || size == "small" || size == "big";
+}
+
+constexpr std::size_t MaxSystemNameBytes = 64;
+constexpr std::size_t MaxSystemHostBytes = 253;
+constexpr std::size_t MaxSystemArchBytes = 64;
+constexpr std::size_t MaxSystemGpuBytes = 128;
+constexpr std::size_t MaxSystemNotesBytes = 512;
+constexpr std::size_t MaxSystemTags = 16;
+constexpr std::size_t MaxSystemTagBytes = 64;
+
+bool validSystemName(std::string_view name)
+{
+    if (name.empty() || name.size() > MaxSystemNameBytes)
+        return false;
+    const auto isLowerAlnum = [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+    };
+    if (!isLowerAlnum(name.front()))
+        return false;
+    for (const char c : name)
+        if (!isLowerAlnum(c) && c != '.' && c != '_' && c != '-')
+            return false;
+    return true;
+}
+
+bool validSystemHost(std::string_view host)
+{
+    if (host.empty() || host.size() > MaxSystemHostBytes)
+        return false;
+    for (const char c : host) {
+        const auto byte = static_cast<unsigned char>(c);
+        if (byte <= 0x20 || byte >= 0x7f)
+            return false;
+    }
+    return true;
+}
+
+bool validSystemKind(std::string_view kind)
+{
+    return kind == "desktop" || kind == "laptop" || kind == "server" || kind == "gpu-builder" || kind == "arm64"
+        || kind == "other";
+}
+
+bool validSystemStatus(std::string_view status)
+{
+    return status == "online" || status == "offline" || status == "busy";
+}
+
+std::string cleanSystemField(std::string_view raw, std::size_t maxBytes)
+{
+    std::string out;
+    out.reserve(std::min(raw.size(), maxBytes));
+    for (const char c : raw) {
+        const auto byte = static_cast<unsigned char>(c);
+        if (byte < 0x20 || byte == 0x7f)
+            continue;
+        out += c;
+    }
+    const auto first = out.find_first_not_of(' ');
+    if (first == std::string::npos)
+        return {};
+    const auto last = out.find_last_not_of(' ');
+    out = out.substr(first, last - first + 1);
+    if (out.size() > maxBytes) {
+        std::size_t end = maxBytes;
+        while (end > 0 && (static_cast<unsigned char>(out[end]) & 0xC0) == 0x80)
+            --end;
+        out.resize(end);
+    }
+    return out;
+}
+
+std::vector<std::string> cleanSystemTags(const std::vector<std::string>& rawTags)
+{
+    if (rawTags.size() > MaxSystemTags)
+        throw TaskError(std::format("a system has {} tags at most", MaxSystemTags));
+    std::vector<std::string> cleaned;
+    cleaned.reserve(rawTags.size());
+    for (const auto& raw : rawTags) {
+        const std::string tag = cleanSystemField(raw, MaxSystemTagBytes);
+        if (tag.empty())
+            throw TaskError("a system tag must not be empty");
+        if (!std::ranges::contains(cleaned, tag))
+            cleaned.push_back(tag);
+    }
+    return cleaned;
 }
 
 } // namespace
@@ -400,6 +503,24 @@ Question readQuestion(const auto& row)
 }
 
 constexpr const char* QuestionColumns = "id, task, bot, question, options, answer, asked, answered, delivered";
+
+SystemRow readSystem(const auto& row)
+{
+    SystemRow sys;
+    sys.name = row.text(0);
+    sys.host = row.text(1);
+    sys.kind = row.text(2);
+    sys.arch = row.text(3);
+    sys.gpu = row.text(4);
+    sys.slots = int(row.number(5));
+    sys.tags = stringList(row.text(6));
+    sys.status = row.text(7);
+    sys.notes = row.text(8);
+    sys.updatedAt = row.number(9);
+    return sys;
+}
+
+constexpr const char* SystemColumns = "name, host, kind, arch, gpu, slots, tags, status, notes, updated_at";
 
 } // namespace
 
@@ -1324,6 +1445,130 @@ bool TaskList::endCooldown(const std::string& bot, std::int64_t evidence, const 
     return true;
 }
 
+SystemRow TaskList::registerSystem(const SystemRow& input)
+{
+    if (!validSystemName(input.name))
+        throw TaskError(
+            std::format("system name \"{}\" must be 1 to 64 lowercase letters, digits, '.', '_' or '-', starting with "
+                        "a letter or digit",
+                        input.name));
+    if (!validSystemHost(input.host))
+        throw TaskError(
+            std::format("system host \"{}\" must be 1 to 253 visible ASCII characters with no spaces", input.host));
+    if (!validSystemKind(input.kind))
+        throw TaskError(std::format("\"{}\" is not desktop, laptop, server, gpu-builder, arm64 or other", input.kind));
+    const std::string status = input.status.empty() ? std::string("online") : input.status;
+    if (!validSystemStatus(status))
+        throw TaskError(std::format("\"{}\" is not online, offline or busy", status));
+    if (input.slots < 1 || input.slots > 64)
+        throw TaskError("system slots must be from 1 to 64");
+
+    SystemRow row;
+    row.name = input.name;
+    row.host = input.host;
+    row.kind = input.kind;
+    row.arch = cleanSystemField(input.arch, MaxSystemArchBytes);
+    row.gpu = cleanSystemField(input.gpu, MaxSystemGpuBytes);
+    row.slots = input.slots;
+    row.tags = cleanSystemTags(input.tags);
+    row.status = status;
+    row.notes = cleanSystemField(input.notes, MaxSystemNotesBytes);
+
+    Transaction transaction(*this);
+    if (const auto existing = system(row.name); existing && existing->host == row.host && existing->kind == row.kind
+        && existing->arch == row.arch && existing->gpu == row.gpu && existing->slots == row.slots
+        && existing->tags == row.tags && existing->status == row.status && existing->notes == row.notes)
+        return *existing;
+    const std::int64_t stamp = now();
+    Statement(*this,
+              "INSERT INTO systems (name, host, kind, arch, gpu, slots, tags, status, notes, updated_at) "
+              "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) "
+              "ON CONFLICT (name) DO UPDATE SET host = ?2, kind = ?3, arch = ?4, gpu = ?5, slots = ?6, "
+              "tags = ?7, status = ?8, notes = ?9, updated_at = ?10")
+        .bind(row.name)
+        .bind(row.host)
+        .bind(row.kind)
+        .bind(row.arch)
+        .bind(row.gpu)
+        .bind(std::int64_t(row.slots))
+        .bind(Json(row.tags).dump())
+        .bind(row.status)
+        .bind(row.notes)
+        .bind(stamp)
+        .run();
+    log(0, "", "system", row.name + ":" + row.kind);
+    transaction.commit();
+    row.updatedAt = stamp;
+    return row;
+}
+
+SystemRow TaskList::setSystemStatus(const std::string& name, const std::string& status,
+                                    const std::optional<std::string>& notes)
+{
+    if (!validSystemName(name))
+        throw TaskError(std::format("system name \"{}\" is not valid", name));
+    if (!validSystemStatus(status))
+        throw TaskError(std::format("\"{}\" is not online, offline or busy", status));
+    Transaction transaction(*this);
+    const auto existing = system(name);
+    if (!existing)
+        throw TaskError(std::format("system \"{}\" is not registered", name));
+    const std::string nextNotes = notes ? cleanSystemField(*notes, MaxSystemNotesBytes) : existing->notes;
+    if (existing->status == status && existing->notes == nextNotes)
+        return *existing;
+    const std::int64_t stamp = now();
+    Statement(*this, "UPDATE systems SET status = ?1, notes = ?2, updated_at = ?3 WHERE name = ?4")
+        .bind(status)
+        .bind(nextNotes)
+        .bind(stamp)
+        .bind(name)
+        .run();
+    log(0, "", "system_status", name + ":" + status);
+    transaction.commit();
+    SystemRow updated = *existing;
+    updated.status = status;
+    updated.notes = nextNotes;
+    updated.updatedAt = stamp;
+    return updated;
+}
+
+bool TaskList::removeSystem(const std::string& name)
+{
+    if (!validSystemName(name))
+        throw TaskError(std::format("system name \"{}\" is not valid", name));
+    Transaction transaction(*this);
+    const int changed = Statement(*this, "DELETE FROM systems WHERE name = ?").bind(name).run();
+    if (changed == 1)
+        log(0, "", "system_removed", name);
+    transaction.commit();
+    return changed == 1;
+}
+
+std::optional<SystemRow> TaskList::system(const std::string& name)
+{
+    Statement read(*this, std::format("SELECT {} FROM systems WHERE name = ?", SystemColumns));
+    read.bind(name);
+    if (!read.step())
+        return std::nullopt;
+    return readSystem(read);
+}
+
+std::vector<SystemRow> TaskList::systems(const std::string& kindFilter)
+{
+    if (!kindFilter.empty() && !validSystemKind(kindFilter))
+        throw TaskError(std::format("\"{}\" is not desktop, laptop, server, gpu-builder, arm64 or other", kindFilter));
+    const std::string sql = kindFilter.empty()
+        ? std::format("SELECT {} FROM systems ORDER BY name", SystemColumns)
+        : std::format("SELECT {} FROM systems WHERE kind = ? ORDER BY name", SystemColumns);
+    Statement read(*this, sql);
+    if (!kindFilter.empty())
+        read.bind(kindFilter);
+    std::vector<SystemRow> out;
+    while (read.step())
+        out.push_back(readSystem(read));
+    return out;
+}
+
 void TaskList::notice(const std::string& kind, const std::string& text, std::int64_t task, const std::string& bot,
                       const std::string& key)
 {
@@ -1897,6 +2142,13 @@ Json toJson(const BotRow& bot)
             {"cooldown_reason", bot.cooldownReason},
             {"seen", bot.seen},
             {"config_dir", bot.configDir}};
+}
+
+Json toJson(const SystemRow& system)
+{
+    return {{"name", system.name},   {"host", system.host},        {"kind", system.kind}, {"arch", system.arch},
+            {"gpu", system.gpu},     {"slots", system.slots},      {"tags", system.tags}, {"status", system.status},
+            {"notes", system.notes}, {"updated", system.updatedAt}};
 }
 
 } // namespace Nocti

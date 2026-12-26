@@ -6,8 +6,10 @@
 #include "Card.h"
 #include "Files.h"
 #include "Gateway.h"
+#include "Mailbox.h"
 #include "Outbound.h"
 #include "Preharness.h"
+#include "Tasks.h"
 #include "Version.h"
 #include "Time.h"
 #include "Settings.h"
@@ -561,6 +563,8 @@ bool Bot::takeOver()
 {
     {
         const std::lock_guard lock(m_mutex);
+        if (m_stopTicker)
+            return false;
         if (!m_passive)
             return true;
         if (!m_waitsForLock || ::flock(m_lockFd, LOCK_EX | LOCK_NB) != 0)
@@ -572,6 +576,7 @@ bool Bot::takeOver()
         Log::info(m_config.bot, "the session that held {} ended; this one takes it", m_config.name);
     }
     saveSessionState(true, true);
+    registerPeerSelf();
     return true;
 }
 
@@ -635,6 +640,7 @@ void Bot::start()
     }
     guard.unlock();
     writeLine(true);
+    registerPeerSelf();
 }
 
 void Bot::stop()
@@ -652,10 +658,18 @@ void Bot::stop()
         m_lockWaiter.join();
     if (m_ticker.joinable())
         m_ticker.join();
-    if (wasActive && !m_passive && !m_config.stateDir.empty()) {
-        std::error_code error; // no running bot: no line
-        std::filesystem::remove(m_config.stateDir + "/line", error);
-        saveSessionState(false);
+    {
+        const std::lock_guard lock(m_mutex);
+        wasActive = wasActive || m_sessionActive;
+        m_sessionActive = false;
+    }
+    if (wasActive && !m_passive) {
+        if (!m_config.stateDir.empty()) {
+            std::error_code error; // no running bot: no line
+            std::filesystem::remove(m_config.stateDir + "/line", error);
+            saveSessionState(false);
+        }
+        unregisterPeerSelf();
     }
     if (m_gateway)
         m_gateway->stop();
@@ -2359,6 +2373,43 @@ void Bot::registerTools()
                    "channels) with their weight an hour.",
                    {{"type", "object"}, {"properties", Json::object()}},
                    wrap(&Bot::allowed)});
+    const auto wrapMail = [this](auto method) {
+        return [this, method](const Json& arguments) -> Json {
+            beginMailCall();
+            return (this->*method)(arguments);
+        };
+    };
+    m_mcp.addTool({"mail_send",
+                   "Sends a crash-safe local IPC message to another bot session.",
+                   {{"type", "object"},
+                    {"properties",
+                     {{"to", {{"type", "string"}, {"description", "recipient bot id"}}},
+                      {"body", {{"type", "string"}, {"maxLength", MaxMailBodyBytes}, {"description", "message body"}}},
+                      {"kind",
+                       {{"type", "string"},
+                        {"maxLength", MaxMailKindBytes},
+                        {"description", "short message kind (default note)"}}},
+                      {"task", {{"description", "optional task id such as T-41 or 41"}}}}},
+                    {"required", {"to", "body"}}},
+                   wrapMail(&Bot::mailSend)});
+    m_mcp.addTool(
+        {"mail_read",
+         "Reads local IPC messages addressed to this bot, optionally advancing the acknowledged sequence number.",
+         {{"type", "object"},
+          {"properties",
+           {{"after", {{"type", "integer"}, {"minimum", 0}, {"description", "return messages with seq > after"}}},
+            {"unread", {{"type", "boolean"}, {"description", "true: return only messages after ack_seq"}}},
+            {"ack", {{"type", "integer"}, {"minimum", 0}, {"description", "advance ack_seq monotonically"}}},
+            {"limit",
+             {{"type", "integer"},
+              {"minimum", 1},
+              {"maximum", MaxMailboxMessages},
+              {"description", "max messages"}}}}}},
+         wrapMail(&Bot::mailRead)});
+    m_mcp.addTool({"mail_peers",
+                   "Lists live local bot sessions registered in the IPC peer directory.",
+                   {{"type", "object"}, {"properties", Json::object()}},
+                   wrapMail(&Bot::mailPeers)});
 }
 
 Json Bot::read(const Json& arguments)
@@ -3801,6 +3852,163 @@ Json Bot::allowed(const Json&)
             {"allowed", allowed},
             {"agents", agents},
             {"now", utcTime(m_now())}};
+}
+
+void Bot::beginMailCall()
+{
+    const std::string why = mailRefusal ? mailRefusal() : refusal();
+    if (!why.empty())
+        throw ToolError(why);
+    if (onCall && !m_passive)
+        onCall();
+}
+
+std::string Bot::resolvedIpcDir() const
+{
+    if (!m_config.ipcDir.empty())
+        return m_config.ipcDir;
+    try {
+        return defaultIpcDir();
+    } catch (const std::exception&) {
+        return {};
+    }
+}
+
+void Bot::registerPeerSelf()
+{
+    if (m_passive || (m_config.ipcDir.empty() && m_config.stateDir.empty()))
+        return;
+    const std::string dir = resolvedIpcDir();
+    if (dir.empty())
+        return;
+    try {
+        PeerInfo peer;
+        peer.bot = m_config.bot;
+        peer.pid = ::getpid();
+        peer.pidStart = processStartTime(peer.pid).value_or(0);
+        std::error_code ec;
+        peer.cwd = std::filesystem::current_path(ec).string();
+        if (const char* taskEnv = std::getenv("NOCTI_TASK_ID"); taskEnv && *taskEnv)
+            peer.task = parseTaskName(taskEnv).value_or(0);
+        peer.updatedAt = m_now();
+        registerPeer(dir, peer);
+    } catch (const std::exception& error) {
+        Log::info(m_config.bot, "IPC peer registration skipped: {}", error.what());
+    }
+}
+
+void Bot::unregisterPeerSelf()
+{
+    if (m_config.ipcDir.empty() && m_config.stateDir.empty())
+        return;
+    const std::string dir = resolvedIpcDir();
+    if (dir.empty())
+        return;
+    try {
+        unregisterPeer(dir, m_config.bot, ::getpid());
+    } catch (const std::exception&) {
+    }
+}
+
+Json Bot::mailSend(const Json& arguments)
+{
+    const auto strField = [&arguments](const char* key, bool required) -> std::string {
+        const auto it = arguments.find(key);
+        if (it == arguments.end() || it->is_null()) {
+            if (required)
+                throw ToolError(std::format("{} is needed", key));
+            return {};
+        }
+        if (!it->is_string())
+            throw ToolError(std::format("{} is not a text", key));
+        return it->get<std::string>();
+    };
+    const std::string to = strField("to", true);
+    const std::string body = strField("body", true);
+    const std::string kind = strField("kind", false);
+    std::int64_t task = 0;
+    if (const auto it = arguments.find("task"); it != arguments.end() && !it->is_null()) {
+        if (it->is_number_integer()) {
+            task = it->get<std::int64_t>();
+            if (task < 0)
+                throw ToolError("task must be non-negative");
+        } else if (it->is_string()) {
+            const std::string raw = it->get<std::string>();
+            if (!raw.empty()) {
+                const auto parsed = parseTaskName(raw);
+                if (!parsed)
+                    throw ToolError("task is the id of a task, such as T-41");
+                task = *parsed;
+            }
+        } else {
+            throw ToolError("task is the id of a task, such as T-41");
+        }
+    }
+    const std::string dir = resolvedIpcDir();
+    if (dir.empty())
+        throw ToolError("IPC directory is not configured");
+    try {
+        return toJson(sendMail(dir, m_config.bot, to, body, kind, task, m_now()));
+    } catch (const MailboxError& error) {
+        throw ToolError(error.what());
+    }
+}
+
+Json Bot::mailRead(const Json& arguments)
+{
+    const bool hasAfter = arguments.contains("after") && !arguments["after"].is_null();
+    const std::uint64_t after = hasAfter ? argumentSeq(arguments, "after") : 0;
+    bool unread = false;
+    if (const auto it = arguments.find("unread"); it != arguments.end() && !it->is_null()) {
+        if (!it->is_boolean())
+            throw ToolError("unread is true or false");
+        unread = it->get<bool>();
+    }
+    if (hasAfter && unread)
+        throw ToolError("after and unread cannot be used together");
+    const bool hasAck = arguments.contains("ack") && !arguments["ack"].is_null();
+    const std::uint64_t ack = hasAck ? argumentSeq(arguments, "ack") : 0;
+    std::size_t limit = DefaultMailLimit;
+    if (const auto it = arguments.find("limit"); it != arguments.end() && !it->is_null()) {
+        if (!it->is_number_integer())
+            throw ToolError("limit must be an integer");
+        const auto value = it->get<std::int64_t>();
+        if (value < 1 || value > static_cast<std::int64_t>(MaxMailboxMessages))
+            throw ToolError(std::format("limit must be from 1 to {}", MaxMailboxMessages));
+        limit = static_cast<std::size_t>(value);
+    }
+    const std::string dir = resolvedIpcDir();
+    if (dir.empty())
+        throw ToolError("IPC directory is not configured");
+    try {
+        if (hasAck && ack > 0)
+            ackMail(dir, m_config.bot, ack);
+        const ReadMailResult result = readMail(dir, m_config.bot, {after, unread, limit});
+        Json messages = Json::array();
+        for (const auto& message : result.messages)
+            messages.push_back(toJson(message));
+        return {{"bot", m_config.bot},
+                {"ack_seq", result.ackSeq},
+                {"last_seq", result.lastSeq},
+                {"messages", std::move(messages)}};
+    } catch (const MailboxError& error) {
+        throw ToolError(error.what());
+    }
+}
+
+Json Bot::mailPeers(const Json&)
+{
+    const std::string dir = resolvedIpcDir();
+    if (dir.empty())
+        throw ToolError("IPC directory is not configured");
+    try {
+        Json peers = Json::array();
+        for (const auto& peer : livePeers(dir, m_now()))
+            peers.push_back(toJson(peer));
+        return {{"peers", std::move(peers)}};
+    } catch (const MailboxError& error) {
+        throw ToolError(error.what());
+    }
 }
 
 } // namespace Nocti

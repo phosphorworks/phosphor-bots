@@ -5,6 +5,7 @@
 
 #include "Card.h"
 #include "Cli.h"
+#include "Mailbox.h"
 #include "Session.h"
 
 #include <gtest/gtest.h>
@@ -84,6 +85,7 @@ struct World
         config.relay = relay;
         config.stateDir = (state / "state").string();
         config.cacheDir = (state / "cache").string();
+        config.ipcDir = (state / "ipc").string();
         if (tune)
             tune(config);
         bot = std::make_unique<Bot>(
@@ -1004,6 +1006,7 @@ TEST(Nocti, OneSessionAtATime)
     config.token = "t";
     config.owner = Owner;
     config.stateDir = (w.state / "state").string();
+    config.ipcDir = (w.state / "ipc").string();
     std::istringstream in;
     std::ostringstream out;
     McpServer mcp({"nocti", "1", "", true, {}}, in, out);
@@ -1041,6 +1044,7 @@ TEST(Nocti, AWaitingSessionTakesTheBotWhenTheFirstEnds)
     config.token = "t";
     config.owner = Owner;
     config.stateDir = (w.state / "state").string();
+    config.ipcDir = (w.state / "ipc").string();
     std::istringstream in;
     std::ostringstream out;
     McpServer mcp({"nocti", "1", "", true, {}}, in, out);
@@ -1052,9 +1056,13 @@ TEST(Nocti, AWaitingSessionTakesTheBotWhenTheFirstEnds)
         mcp);
     EXPECT_FALSE(second.takeOver()) << "the first still holds it";
     EXPECT_TRUE(second.passive());
+    EXPECT_FALSE(std::filesystem::exists(w.state / "ipc/peers/nocti.json"));
     w.bot.reset();
     EXPECT_TRUE(second.takeOver());
     EXPECT_FALSE(second.passive());
+    EXPECT_TRUE(std::filesystem::exists(w.state / "ipc/peers/nocti.json"));
+    second.stop();
+    EXPECT_FALSE(std::filesystem::exists(w.state / "ipc/peers/nocti.json"));
 }
 
 TEST(Nocti, ASessionWithoutTheChannelLeavesTheBotAlone)
@@ -1065,6 +1073,7 @@ TEST(Nocti, ASessionWithoutTheChannelLeavesTheBotAlone)
     config.token = "t";
     config.owner = Owner;
     config.stateDir = (w.state / "state").string();
+    config.ipcDir = (w.state / "ipc").string();
     config.channel = false;
     std::istringstream in;
     std::ostringstream out;
@@ -2186,6 +2195,7 @@ TEST(NoctiNext, AntigravityPullSessionUsesTasksAndClientLabels)
     config.harness = "agy";
     config.stateDir = (dir / "state").string();
     config.cacheDir = (dir / "cache").string();
+    config.ipcDir = (dir / "ipc").string();
 
     std::istringstream in;
     std::ostringstream out;
@@ -2310,6 +2320,7 @@ TEST(NoctiHardening, RegisterCommandsSkipsPutWhenGuildCommandsAlreadyMatch)
     config.owner = Owner;
     config.stateDir = (dir / "state").string();
     config.cacheDir = (dir / "cache").string();
+    config.ipcDir = (dir / "ipc").string();
     config.channel = true;
     std::istringstream in;
     std::ostringstream out;
@@ -2689,6 +2700,7 @@ TEST(NoctiDraftRecovery, ApprovesAndDropsPendingDraftAcrossRestart)
     config.trusted = {Trusted};
     config.stateDir = (w.state / "state").string();
     config.cacheDir = (w.state / "cache").string();
+    config.ipcDir = (w.state / "ipc").string();
     w.bot = std::make_unique<Bot>(
         config,
         [&](const HttpRequest& r) {
@@ -2742,6 +2754,7 @@ TEST(NoctiDraftRecovery, DoubleReactionIsIdempotentAndAlreadyResolvedIsRejected)
     config.owner = Owner;
     config.stateDir = (w.state / "state").string();
     config.cacheDir = (w.state / "cache").string();
+    config.ipcDir = (w.state / "ipc").string();
     w.bot = std::make_unique<Bot>(
         config,
         [&](const HttpRequest& r) {
@@ -3245,6 +3258,7 @@ TEST(NoctiAwaited, TracksAndClearsOwedAnswersAcrossToolsAndIntegratesWithHook)
     config.harness = "agy";
     config.stateDir = stateRoot + "/aster";
     config.cacheDir = (dir / "cache").string();
+    config.ipcDir = (dir / "ipc").string();
 
     std::istringstream in;
     std::ostringstream out;
@@ -3417,6 +3431,7 @@ TEST(NoctiNextBurst, CancelledMidBurstLeavesStateUntouchedAndWaitDeadlineCapsBur
     config.harness = "agy";
     config.stateDir = (dir / "state").string();
     config.cacheDir = (dir / "cache").string();
+    config.ipcDir = (dir / "ipc").string();
 
     std::istringstream in;
     std::ostringstream out;
@@ -3640,6 +3655,7 @@ TEST(NoctiDraftRecovery, EdgeCasesNonOwnerGuildStickersOverlengthPostRefusalRepl
     cfg.owner = Owner;
     cfg.stateDir = (raceDir / "state").string();
     cfg.cacheDir = (raceDir / "cache").string();
+    cfg.ipcDir = (raceDir / "ipc").string();
     std::istringstream raceIn;
     std::ostringstream raceOut;
     McpServer raceMcp{{"nocti", "1", "", true, {"claude-code"}}, raceIn, raceOut};
@@ -3752,6 +3768,7 @@ TEST(NoctiAwaited, ChannelModeTracksViaUsesChannelEditRetracksAndStopPersistsIna
     restartCfg.trusted = {Trusted};
     restartCfg.stateDir = (w.state / "state").string();
     restartCfg.cacheDir = (w.state / "cache").string();
+    restartCfg.ipcDir = (w.state / "ipc").string();
     w.bot = std::make_unique<Bot>(
         restartCfg,
         [&](const HttpRequest& r) {
@@ -3773,4 +3790,69 @@ TEST(NoctiAwaited, ChannelModeTracksViaUsesChannelEditRetracksAndStopPersistsIna
     const BotLiveness live = classifyBotLiveness(liveIn);
     EXPECT_EQ(live.state, "works");
     EXPECT_FALSE(live.ended);
+}
+
+TEST(Nocti, MailToolsRespectActivationAndRegisterPeerLifecycle)
+{
+    World w;
+    w.bot->registerTools();
+
+    const Json sent =
+        w.bot->mailSend({{"to", "phee"}, {"body", "ready to hand off"}, {"kind", "handoff"}, {"task", "T-12"}});
+    EXPECT_EQ(sent["seq"], 1);
+    EXPECT_EQ(sent["from"], "nocti");
+    EXPECT_EQ(sent["to"], "phee");
+    EXPECT_EQ(sent["task"], 12);
+
+    // Send a message addressed to nocti and read + ack via mail_read.
+    sendMail((w.state / "ipc").string(), "phee", "nocti", "ack received", "note", 12, 1000);
+    const Json read = w.bot->mailRead({{"unread", true}});
+    EXPECT_EQ(read["bot"], "nocti");
+    EXPECT_EQ(read["ack_seq"], 0);
+    EXPECT_EQ(read["last_seq"], 1);
+    ASSERT_EQ(read["messages"].size(), 1U);
+    EXPECT_EQ(read["messages"][0]["body"], "ack received");
+
+    const Json afterAck = w.bot->mailRead({{"unread", true}, {"ack", 1}});
+    EXPECT_EQ(afterAck["ack_seq"], 1);
+    EXPECT_TRUE(afterAck["messages"].empty());
+
+    // Register a peer and verify mail_peers lists it.
+    registerPeer((w.state / "ipc").string(), {"phee", ::getpid(), 0, "/work", 12, 1000});
+    const Json peers = w.bot->mailPeers(Json::object());
+    ASSERT_EQ(peers["peers"].size(), 1U);
+    EXPECT_EQ(peers["peers"][0]["bot"], "phee");
+
+    // Passive bot refuses mail tools through MCP unless mailRefusal (worker activation) allows it.
+    World passive({}, false, [](Config& c) {
+        c.channel = false;
+        c.pull = false;
+    });
+    passive.bot->registerTools();
+    EXPECT_TRUE(passive.bot->passive());
+    EXPECT_TRUE(passive.mcp.tools().contains("mail_send"));
+    EXPECT_TRUE(passive.mcp.tools().contains("mail_read"));
+    EXPECT_TRUE(passive.mcp.tools().contains("mail_peers"));
+    EXPECT_THROW(passive.mcp.tools().at("mail_send").call({{"to", "phee"}, {"body", "hi"}}), ToolError);
+    EXPECT_THROW(passive.mcp.tools().at("mail_read").call(Json::object()), ToolError);
+    EXPECT_THROW(passive.mcp.tools().at("mail_peers").call(Json::object()), ToolError);
+
+    // Worker session activation via taskToolRefusal(true, true, bot.refusal()) permits mail tools.
+    passive.bot->mailRefusal = [&] {
+        return taskToolRefusal(true, true, passive.bot->refusal());
+    };
+    const Json allowed = passive.mcp.tools().at("mail_peers").call(Json::object());
+    EXPECT_TRUE(allowed.contains("peers"));
+
+    // Unactivated worker session still gets refused.
+    passive.bot->mailRefusal = [&] {
+        return taskToolRefusal(false, true, passive.bot->refusal());
+    };
+    EXPECT_THROW(passive.mcp.tools().at("mail_send").call({{"to", "phee"}, {"body", "hi"}}), ToolError);
+
+    // Clean shutdown unregisters this bot's peer record.
+    registerPeer((w.state / "ipc").string(), {"nocti", ::getpid(), 0, "/work", 0, 1000});
+    EXPECT_TRUE(std::filesystem::exists(w.state / "ipc/peers/nocti.json"));
+    w.bot->stop();
+    EXPECT_FALSE(std::filesystem::exists(w.state / "ipc/peers/nocti.json"));
 }
