@@ -41,7 +41,7 @@ repositories. Without `--root`, the folder is the `work-root` setting of the lis
 | `nocti fleet open-tasks` | The rows of the TASKS section | None |
 | `nocti fleet topbar` | The rows of the top bar items | `run-slot --status --json`, `afterglow mux ls --json` |
 | `nocti fleet needs` | The rows of the "Needs you" tab | `run-slot --status --json`, `pr-wait --status --json` |
-| `nocti fleet panel` | The tabs of the bottom panel, the request blocks, the slots, bot/task summaries (with `liveness` and `ended`) and settings | `run-slot --status --json`, `pr-wait --status --json`, `afterglow mux ls --json` |
+| `nocti fleet panel` | Bottom panel tabs, request blocks, slots and waiters (with `bot`), bot and task summaries (`liveness`, `ended`), sanitized `systems` and settings | `run-slot --status --json`, `pr-wait --status --json`, `afterglow mux ls --json` |
 | `nocti fleet dispatch-ready [--live-panes LIST] [--live-sessions LIST]` | Expires stale `spawning` leases, reconciles dead workers against live panes and sessions, and leases open tasks for auto-spawn | `run-slot --status --json`, `afterglow ctl ls --json`, `afterglow mux ls --json` |
 | `nocti fleet tasks [--all\|--active\|--today\|--id T-N]` | The task list with one title for each task, and the bots, for the `bots` package. `--id` gives one task | None |
 | `nocti fleet spawn` | The bots with their usage and their lock, the open tasks and the worktrees, for the `bots` package | None |
@@ -83,8 +83,8 @@ section or tab:
 - A task in `review` waits for its checks or for a review. Its mark is `◔`, and not the green `✓` of work that is
   done. The mark is violet in the task lines of a card and in the Board tab. Agent Fleet has no state for a review, so
   the card of a bot with only such tasks has the state `idle`, in the color of that state, with the icon `◔`.
-- A bot finds its slot by the holder name of `run-slot`. Set `RUN_SLOT_HOLDER` to the ID of the bot in the
-  environment of its sessions.
+- A bot finds its slot by the holder name of `run-slot`. Set `RUN_SLOT_HOLDER` to the bot ID or `BOT: WORKTREE` in
+  the environment of its sessions.
 - The lines of a bot card, in this order:
   - The roles, the place (`worktree` or `workspace`) and the goals that are met (`2/4 done`, or `no plan`).
   - The step of the bot (`on: ...`).
@@ -395,7 +395,7 @@ It does not read the notice of an answer from the menu. Check these in your own 
 | **Open pane** says that no pane shows the task | The bot did not claim the task in a pane of this window, or the package loaded after the claim |
 | A pane shows no request block in an Afterglow with its own configuration file or class | At its load, the package asks `afterglow ctl ls` for the variables of the panes, and that command reaches the main Afterglow of the display. The package does not use a list of another Afterglow. The block shows after the next claim of the bot |
 | The spawn steps say that the option "bots" has no entry | Add the bot to `Scripts.config.bots.bots` |
-| A bot shows no slot | `RUN_SLOT_HOLDER` of its sessions is not the ID of the bot |
+| A bot shows no slot | `RUN_SLOT_HOLDER` of its sessions is not the bot ID (alone or before `:`, `/` or a space) |
 
 ## See also
 

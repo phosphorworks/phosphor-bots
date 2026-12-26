@@ -5,8 +5,10 @@
 
 #include "Needs.h"
 #include "Session.h"
+#include "SlotWatch.h"
 #include "Usage.h"
 
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
@@ -363,11 +365,24 @@ Json gatherStatus(TaskList& tasks, const StatusSources& sources)
         slots = jsonOf(sources.run, {sources.root + "/workspace/tools/run-slot", "--status", "--json"});
     if (!sources.root.empty() && sources.prWaits)
         waits = jsonOf(sources.run, {sources.root + "/workspace/tools/pr-wait", "--status", "--json"});
-    status["slots"] = slots.is_object() && slots.contains("slots") ? slots["slots"] : Json(nullptr);
-    status["waiters"] = slots.is_object() && slots.contains("waiters") ? slots["waiters"] : Json(nullptr);
+    Json slotEntries = slots.is_object() && slots.contains("slots") ? slots["slots"] : Json(nullptr);
+    if (slotEntries.is_array())
+        for (auto& entry : slotEntries)
+            if (entry.is_object())
+                entry["bot"] = slotHolderBot(text(entry, "holder"));
+    Json waiterEntries = slots.is_object() && slots.contains("waiters") ? slots["waiters"] : Json(nullptr);
+    if (waiterEntries.is_array())
+        for (auto& entry : waiterEntries)
+            if (entry.is_object())
+                entry["bot"] = slotHolderBot(text(entry, "holder"));
+    status["slots"] = std::move(slotEntries);
+    status["waiters"] = std::move(waiterEntries);
     status["pr_waits"] = waits.is_object() && waits.contains("runs") ? waits["runs"] : Json(nullptr);
     const Json sessions = sources.sessions ? jsonOf(sources.run, {"afterglow", "mux", "ls", "--json"}) : Json(nullptr);
     status["sessions"] = sessions.is_array() ? sessions : Json(nullptr);
+    status["systems"] = Json::array();
+    for (const auto& sys : tasks.systems())
+        status["systems"].push_back(toJson(sys));
     status["notices"] = Json::array();
     for (const auto& notice : tasks.notices(20))
         status["notices"].push_back(toJson(notice));
@@ -548,6 +563,32 @@ std::string statusText(const Json& status, std::int64_t now)
         if (!hidden.empty())
             line += " · " + hidden;
         block("windows", {line});
+    }
+    if (status.contains("systems") && status["systems"].is_array() && !status["systems"].empty()) {
+        std::vector<std::string> sysLines;
+        std::size_t sysWidth = 0;
+        for (const auto& sys : status["systems"])
+            if (sys.is_object())
+                sysWidth = std::max(sysWidth, text(sys, "name").size());
+        for (const auto& sys : status["systems"]) {
+            if (!sys.is_object())
+                continue;
+            const std::string st = text(sys, "status");
+            const char* mark = st == "online" ? "●" : st == "busy" ? "◔" : "○";
+            const std::int64_t slotCount = number(sys, "slots");
+            std::string line = std::format("{} {}  {}  {}  {}  {} {}", mark, pad(text(sys, "name"), sysWidth),
+                                           pad(text(sys, "kind"), 11), pad(st, 7), text(sys, "host"), slotCount,
+                                           slotCount == 1 ? "slot" : "slots");
+            if (const std::string arch = text(sys, "arch"); !arch.empty())
+                line += " · " + arch;
+            if (const std::string gpu = text(sys, "gpu"); !gpu.empty())
+                line += " · " + gpu;
+            if (const std::string notes = text(sys, "notes"); !notes.empty())
+                line += " · " + cutLine(notes, 60);
+            sysLines.push_back(std::move(line));
+        }
+        if (!sysLines.empty())
+            block("systems", sysLines);
     }
     // What waits for the owner, and the last notices.
     if (!needs.empty()) {

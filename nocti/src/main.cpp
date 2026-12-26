@@ -171,6 +171,9 @@ int main(int argc, char** argv)
         }
     };
     bot.onCall = worked;
+    bot.mailRefusal = [&bot, active, workerSession] {
+        return taskToolRefusal(active, workerSession, bot.refusal());
+    };
     // Passive workers do not overwrite the primary session's bots row on tool calls. A worker that owns the lock
     // still registers in mcp.onInitialized below.
     TaskTools taskTools({instructionsConfig.bot, instructionsConfig.account, agent, instructionsConfig.workRoot,

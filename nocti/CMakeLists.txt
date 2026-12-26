@@ -12,6 +12,7 @@ add_library(nocti_core STATIC
     src/DirCheck.cpp
     src/Direct.cpp
     src/Fleet.cpp
+    src/Mailbox.cpp
     src/Needs.cpp
     src/Nocti.cpp
     src/Outbound.cpp
@@ -47,6 +48,7 @@ if(BUILD_TESTING)
         tests/DirectTest.cpp
         tests/FleetConfigTest.cpp
         tests/FleetTest.cpp
+        tests/MailboxTest.cpp
         tests/NeedsTest.cpp
         tests/NoctiTest.cpp
         tests/OutboundTest.cpp

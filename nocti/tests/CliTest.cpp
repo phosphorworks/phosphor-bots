@@ -59,7 +59,7 @@ struct Shell : TestDir
     {
         // The options stand before the words, as the text of `add` and `answer` takes all after its start.
         if (args[0] == "tasks" || args[0] == "status" || args[0] == "usage" || args[0] == "cooldown"
-            || args[0] == "fleet" || args[0] == "config"
+            || args[0] == "fleet" || args[0] == "config" || args[0] == "systems"
             || (args[0] == "check" && std::find(args.begin(), args.end(), "--bot") != args.end()))
             args.insert(args.begin() + 1, {"--db", file("tasks.db")});
         if (args[0] == "usage" || args[0] == "cooldown")
@@ -1306,7 +1306,8 @@ TEST(Cli, HelpOfEachModePrintsItsUsage)
 {
     // --help and -h print the usage of the mode on the standard output, with the exit status 0. They open no
     // task list and start no program.
-    for (const std::string mode : {"tasks", "status", "fleet", "check", "config", "ask-hook", "usage", "cooldown"})
+    for (const std::string mode :
+         {"tasks", "status", "fleet", "check", "config", "ask-hook", "usage", "cooldown", "mail", "systems"})
         for (const std::string help : {"--help", "-h"}) {
             Shell shell;
             const Outcome outcome = shell.run({mode, help});
@@ -1759,4 +1760,119 @@ TEST(Cli, FleetPanelAndBotsExposeLivenessFromLockAndSessionJson)
     EXPECT_FALSE(bots["rows"][0]["ended"]);
     EXPECT_EQ(bots["rows"][1]["liveness"], "gone");
     EXPECT_TRUE(bots["rows"][1]["ended"]);
+}
+
+TEST(Cli, MailSendReadPeersRegisterAndHelp)
+{
+    Shell shell;
+    const std::string ipc = shell.file("ipc");
+
+    const Outcome help = shell.run({"mail", "--help"});
+    EXPECT_EQ(help.status, 0);
+    EXPECT_TRUE(help.out.starts_with("usage: nocti mail "));
+
+    const Outcome sent = shell.run({"mail", "send", "--ipc-dir", ipc, "--from", "aster", "--to", "phee", "--kind",
+                                    "handoff", "--task", "T-7", "--json", "--", "check", "--flag", "text"});
+    ASSERT_EQ(sent.status, 0) << sent.err;
+    const Json sentJson = Json::parse(sent.out);
+    EXPECT_EQ(sentJson["seq"], 1);
+    EXPECT_EQ(sentJson["from"], "aster");
+    EXPECT_EQ(sentJson["to"], "phee");
+    EXPECT_EQ(sentJson["kind"], "handoff");
+    EXPECT_EQ(sentJson["task"], 7);
+    EXPECT_EQ(sentJson["body"], "check --flag text");
+
+    const Outcome sent2 =
+        shell.run({"mail", "send", "--ipc-dir", ipc, "--from", "nocti", "--to", "phee", "second message"});
+    ASSERT_EQ(sent2.status, 0) << sent2.err;
+    EXPECT_NE(sent2.out.find("#2 nocti -> phee [note]: second message"), std::string::npos);
+
+    const Outcome readUnread =
+        shell.run({"mail", "read", "--ipc-dir", ipc, "--bot", "phee", "--unread", "--ack", "1", "--json"});
+    ASSERT_EQ(readUnread.status, 0) << readUnread.err;
+    const Json unreadJson = Json::parse(readUnread.out);
+    EXPECT_EQ(unreadJson["ack_seq"], 1);
+    EXPECT_EQ(unreadJson["last_seq"], 2);
+    ASSERT_EQ(unreadJson["messages"].size(), 1U);
+    EXPECT_EQ(unreadJson["messages"][0]["seq"], 2);
+
+    EXPECT_EQ(shell.run({"mail", "read", "--ipc-dir", ipc, "--bot", "phee", "--after", "1", "--unread"}).status, 2);
+
+    // --ack 0 does not create an ack file for a fresh mailbox.
+    const Outcome ackZero = shell.run({"mail", "read", "--ipc-dir", ipc, "--bot", "vesper", "--ack", "0", "--json"});
+    ASSERT_EQ(ackZero.status, 0) << ackZero.err;
+    EXPECT_FALSE(std::filesystem::exists(ipc + "/vesper.ack"));
+
+    // Per-verb invalid options, empty --ipc-dir, and bogus verbs fail with exit status 2.
+    EXPECT_EQ(shell.run({"mail", "bogus"}).status, 2);
+    EXPECT_EQ(shell.run({"mail", "send", "--ipc-dir", "", "--from", "aster", "--to", "phee", "hi"}).status, 2);
+    EXPECT_EQ(shell.run({"mail", "send", "--ipc-dir", ipc, "--from", "aster", "--to", "phee", "--unread", "hi"}).status,
+              2);
+    EXPECT_EQ(shell.run({"mail", "peers", "--ipc-dir", ipc, "--bot", "aster"}).status, 2);
+    EXPECT_EQ(shell.run({"mail", "register", "--ipc-dir", ipc, "--bot", "aster", "--pid", "9999999999999"}).status, 2);
+
+    const Outcome reg = shell.run(
+        {"mail", "register", "--ipc-dir", ipc, "--bot", "aster", "--task", "T-7", "--cwd", "/work/a", "--json"});
+    ASSERT_EQ(reg.status, 0) << reg.err;
+    const Json regJson = Json::parse(reg.out);
+    EXPECT_EQ(regJson["bot"], "aster");
+    EXPECT_EQ(regJson["task"], 7);
+    EXPECT_EQ(regJson["cwd"], "/work/a");
+
+    const Outcome peersOut = shell.run({"mail", "peers", "--ipc-dir", ipc, "--json"});
+    ASSERT_EQ(peersOut.status, 0) << peersOut.err;
+    const Json peers = Json::parse(peersOut.out);
+    ASSERT_EQ(peers.size(), 1U);
+    EXPECT_EQ(peers[0]["bot"], "aster");
+}
+
+TEST(Cli, SystemsAddListStatusRemoveAndHelp)
+{
+    Shell shell;
+    const Outcome help = shell.run({"systems", "--help"});
+    EXPECT_EQ(help.status, 0);
+    EXPECT_TRUE(help.out.starts_with("usage: nocti systems "));
+
+    EXPECT_EQ(shell.run({"systems"}).out, "no systems\n");
+
+    const Outcome added = shell.run({"systems", "add",    "gpu-1",  "--host",   "gpu1.lan", "--kind", "gpu-builder",
+                                     "--arch",  "x86_64", "--gpu",  "RTX 4090", "--slots",  "4",      "--tag",
+                                     "cuda",    "--tag",  "nix,ci", "--notes",  "primary",  "--json"});
+    ASSERT_EQ(added.status, 0) << added.err;
+    const Json addedJson = Json::parse(added.out);
+    EXPECT_EQ(addedJson["name"], "gpu-1");
+    EXPECT_EQ(addedJson["kind"], "gpu-builder");
+    EXPECT_EQ(addedJson["slots"], 4);
+    EXPECT_EQ(addedJson["tags"], (Json{"cuda", "nix", "ci"}));
+
+    ASSERT_EQ(
+        shell.run({"systems", "add", "pi-1", "--host", "pi1.lan", "--kind", "arm64", "--tags", "edge,lowpower"}).status,
+        0);
+
+    const Outcome filtered = shell.run({"systems", "list", "--kind", "arm64", "--json"});
+    ASSERT_EQ(filtered.status, 0) << filtered.err;
+    const Json listJson = Json::parse(filtered.out);
+    ASSERT_EQ(listJson.size(), 1U);
+    EXPECT_EQ(listJson[0]["name"], "pi-1");
+    EXPECT_EQ(listJson[0]["tags"], (Json{"edge", "lowpower"}));
+
+    const Outcome busy = shell.run({"systems", "status", "gpu-1", "busy", "--notes", "building", "--json"});
+    ASSERT_EQ(busy.status, 0) << busy.err;
+    const Json busyJson = Json::parse(busy.out);
+    EXPECT_EQ(busyJson["status"], "busy");
+    EXPECT_EQ(busyJson["notes"], "building");
+
+    const Outcome removed = shell.run({"systems", "remove", "pi-1", "--json"});
+    ASSERT_EQ(removed.status, 0) << removed.err;
+    EXPECT_TRUE(Json::parse(removed.out)["removed"].get<bool>());
+
+    // Usage errors fail before opening/creating the DB and reject disallowed per-verb options or empty --status.
+    EXPECT_EQ(shell.run({"systems", "add", "bad"}).status, 2);
+    EXPECT_EQ(shell.run({"systems", "add", "ok", "--host", "h", "--kind", "server", "--status", ""}).status, 2);
+    EXPECT_EQ(shell.run({"systems", "list", "--host", "h"}).status, 2);
+    EXPECT_EQ(shell.run({"systems", "remove", "gpu-1", "--kind", "server"}).status, 2);
+
+    Shell fresh;
+    EXPECT_EQ(fresh.run({"systems", "bogus"}).status, 2);
+    EXPECT_FALSE(std::filesystem::exists(fresh.file("tasks.db")));
 }

@@ -7,6 +7,7 @@
 #include "Config.h"
 #include "DirCheck.h"
 #include "Files.h"
+#include "Mailbox.h"
 #include "Needs.h"
 #include "Route.h"
 #include "Rows.h"
@@ -27,6 +28,7 @@
 #include <format>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -34,6 +36,7 @@
 #include <utility>
 
 #include <sys/stat.h>
+#include <unistd.h>
 
 namespace Nocti {
 
@@ -94,6 +97,17 @@ const std::map<std::string, std::string>& modeUsages()
          "       nocti usage show --bot ID [--state DIR] [--json]\n"
          "record reads the status line JSON on the standard input.\n"},
         {"cooldown", "usage: nocti cooldown --bot ID [--clear] [--seconds N] [--state DIR] [--db FILE]\n"},
+        {"mail",
+         "usage: nocti mail send --from BOT --to BOT [--kind KIND] [--task T-N] [--ipc-dir DIR] [--json] [--] TEXT...\n"
+         "       nocti mail read --bot BOT [--after SEQ | --unread] [--ack SEQ] [--limit N] [--ipc-dir DIR] [--json]\n"
+         "       nocti mail peers [--ipc-dir DIR] [--json]\n"
+         "       nocti mail register --bot BOT [--pid PID] [--task T-N] [--cwd DIR] [--ipc-dir DIR] [--json]\n"},
+        {"systems",
+         "usage: nocti systems [list [--kind TYPE] [--json] [--db FILE]]\n"
+         "       nocti systems add NAME --host HOST --kind TYPE [--arch ARCH] [--gpu GPU] [--slots N] [--tag TAG] "
+         "[--tags LIST] [--status STATUS] [--notes TEXT] [--db FILE] [--json]\n"
+         "       nocti systems status NAME online|offline|busy [--notes TEXT] [--db FILE] [--json]\n"
+         "       nocti systems remove NAME [--db FILE] [--json]\n"},
     };
     return usages;
 }
@@ -102,6 +116,7 @@ const std::map<std::string, std::string>& modeUsages()
 struct Arguments
 {
     std::map<std::string, std::string> options;
+    std::map<std::string, std::vector<std::string>> multi;
     std::vector<std::string> words;
 
     /// @p textFrom: for a verb in it, the count of words after which every argument is a word of the text
@@ -126,7 +141,9 @@ struct Arguments
             } else if (valued.contains(argument)) {
                 if (i + 1 >= args.size())
                     throw UsageError(std::format("{} needs a value", argument));
-                options[argument] = args[++i];
+                const std::string& val = args[++i];
+                options[argument] = val;
+                multi[argument].push_back(val);
             } else {
                 throw UsageError(std::format("{} is no option here", argument));
             }
@@ -140,6 +157,11 @@ struct Arguments
     {
         const auto it = options.find(option);
         return it == options.end() ? std::string() : it->second;
+    }
+    std::vector<std::string> values(const std::string& option) const
+    {
+        const auto it = multi.find(option);
+        return it == multi.end() ? std::vector<std::string>{} : it->second;
     }
 };
 
@@ -1490,13 +1512,322 @@ int hookMode(const std::vector<std::string>& args, std::istream& in, std::ostrea
     return 0;
 }
 
+std::uint64_t parseUintOption(const Arguments& arguments, const char* option)
+{
+    const std::string text = arguments.value(option);
+    std::uint64_t value = 0;
+    const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (ec != std::errc() || end != text.data() + text.size())
+        throw UsageError(std::format("{} must be a non-negative integer", option));
+    return value;
+}
+
+void checkAllowedOptions(const Arguments& arguments, const std::set<std::string>& allowed, const std::string& context)
+{
+    for (const auto& [opt, ignored] : arguments.options) {
+        (void)ignored;
+        if (!allowed.contains(opt))
+            throw UsageError(std::format("{} is not an option of {}", opt, context));
+    }
+}
+
+int mailMode(const std::vector<std::string>& args, std::ostream& out, const CliEnv& env, std::int64_t now)
+{
+    const Arguments arguments(
+        args, 1, {"--unread", "--json"},
+        {"--from", "--to", "--kind", "--task", "--ipc-dir", "--bot", "--after", "--ack", "--limit", "--pid", "--cwd"},
+        {{"send", 2}});
+    if (arguments.words.empty())
+        throw UsageError("mail needs one of send, read, peers or register");
+    const std::string& verb = arguments.words[0];
+    static const std::map<std::string, std::set<std::string>> verbOptions = {
+        {"send", {"--from", "--to", "--kind", "--task", "--ipc-dir", "--json"}},
+        {"read", {"--bot", "--after", "--unread", "--ack", "--limit", "--ipc-dir", "--json"}},
+        {"peers", {"--ipc-dir", "--json"}},
+        {"register", {"--bot", "--pid", "--task", "--cwd", "--ipc-dir", "--json"}},
+    };
+    const auto allowed = verbOptions.find(verb);
+    if (allowed == verbOptions.end())
+        throw UsageError(std::format("\"{}\" is not send, read, peers or register", verb));
+    checkAllowedOptions(arguments, allowed->second, "mail " + verb);
+    if (arguments.has("--ipc-dir") && arguments.value("--ipc-dir").empty())
+        throw UsageError("--ipc-dir must not be empty");
+    const bool json = arguments.has("--json");
+    if (verb == "send") {
+        const std::string from = arguments.value("--from");
+        const std::string to = arguments.value("--to");
+        if (!validBot(from))
+            throw UsageError("--from BOT is needed: 1 to 32 lowercase letters, digits and dashes");
+        if (!validBot(to))
+            throw UsageError("--to BOT is needed: 1 to 32 lowercase letters, digits and dashes");
+        std::int64_t task = 0;
+        if (arguments.has("--task")) {
+            const auto parsed = parseTaskName(arguments.value("--task"));
+            if (!parsed)
+                throw UsageError("--task is the id of a task, such as T-41");
+            task = *parsed;
+        }
+        const std::string body = joined(arguments.words, 1);
+        if (body.empty())
+            throw UsageError("send needs the message text");
+        const std::string dir = arguments.has("--ipc-dir") ? arguments.value("--ipc-dir") : defaultIpcDir();
+        const MailMessage sent = sendMail(dir, from, to, body, arguments.value("--kind"), task, now);
+        if (json)
+            out << toJson(sent).dump(2) << "\n";
+        else
+            out << std::format("#{} {} -> {} [{}]: {}\n", sent.seq, sent.from, sent.to, sent.kind,
+                               cutLine(sent.body, 120));
+        return 0;
+    }
+    if (verb == "read") {
+        if (arguments.words.size() != 1)
+            throw UsageError("read takes no extra words");
+        const std::string bot = botOf(arguments);
+        if (arguments.has("--after") && arguments.has("--unread"))
+            throw UsageError("--after and --unread cannot be used together");
+        ReadMailOptions opts;
+        if (arguments.has("--after"))
+            opts.afterSeq = parseUintOption(arguments, "--after");
+        opts.unreadOnly = arguments.has("--unread");
+        if (arguments.has("--limit")) {
+            const std::uint64_t rawLimit = parseUintOption(arguments, "--limit");
+            if (rawLimit < 1 || rawLimit > MaxMailboxMessages)
+                throw UsageError(std::format("--limit must be from 1 to {}", MaxMailboxMessages));
+            opts.limit = static_cast<std::size_t>(rawLimit);
+        }
+        const std::uint64_t ackSeq = arguments.has("--ack") ? parseUintOption(arguments, "--ack") : 0;
+        const std::string dir = arguments.has("--ipc-dir") ? arguments.value("--ipc-dir") : defaultIpcDir();
+        if (ackSeq > 0)
+            ackMail(dir, bot, ackSeq);
+        const ReadMailResult result = readMail(dir, bot, opts);
+        if (json) {
+            Json messages = Json::array();
+            for (const auto& message : result.messages)
+                messages.push_back(toJson(message));
+            out << Json{{"bot", bot},
+                        {"ack_seq", result.ackSeq},
+                        {"last_seq", result.lastSeq},
+                        {"messages", std::move(messages)}}
+                       .dump(2)
+                << "\n";
+        } else if (result.messages.empty()) {
+            out << "no messages\n";
+        } else {
+            for (const auto& message : result.messages)
+                out << std::format("#{} {} {} [{}]{}: {}\n", message.seq, clockText(message.at), message.from,
+                                   message.kind, message.task ? std::format(" (T-{})", message.task) : std::string(),
+                                   cutLine(message.body, 160));
+        }
+        return 0;
+    }
+    if (verb == "peers") {
+        if (arguments.words.size() != 1)
+            throw UsageError("peers takes no extra words");
+        const std::string dir = arguments.has("--ipc-dir") ? arguments.value("--ipc-dir") : defaultIpcDir();
+        const auto peers = livePeers(dir, now);
+        if (json) {
+            Json rows = Json::array();
+            for (const auto& peer : peers)
+                rows.push_back(toJson(peer));
+            out << rows.dump(2) << "\n";
+        } else if (peers.empty()) {
+            out << "no live peers\n";
+        } else {
+            for (const auto& peer : peers)
+                out << std::format("{}  pid {}{}{}\n", peer.bot, peer.pid,
+                                   peer.task ? std::format("  T-{}", peer.task) : std::string(),
+                                   peer.cwd.empty() ? std::string() : "  " + peer.cwd);
+        }
+        return 0;
+    }
+    if (arguments.words.size() != 1)
+        throw UsageError("register takes no extra words");
+    PeerInfo peer;
+    peer.bot = botOf(arguments);
+    if (arguments.has("--pid")) {
+        const std::string text = arguments.value("--pid");
+        std::int64_t pid = 0;
+        const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), pid);
+        if (ec != std::errc() || end != text.data() + text.size() || pid < 0
+            || pid > static_cast<std::int64_t>(std::numeric_limits<pid_t>::max()))
+            throw UsageError("--pid must be a valid non-negative process id");
+        peer.pid = pid;
+    } else {
+        peer.pid = ::getpid();
+    }
+    if (arguments.has("--task")) {
+        const auto parsed = parseTaskName(arguments.value("--task"));
+        if (!parsed)
+            throw UsageError("--task is the id of a task, such as T-41");
+        peer.task = *parsed;
+    }
+    if (arguments.has("--cwd")) {
+        peer.cwd = arguments.value("--cwd");
+    } else {
+        std::error_code ec;
+        peer.cwd = env.cwd.empty() ? std::filesystem::current_path(ec).string() : env.cwd;
+    }
+    peer.updatedAt = now;
+    const std::string dir = arguments.has("--ipc-dir") ? arguments.value("--ipc-dir") : defaultIpcDir();
+    const PeerInfo saved = registerPeer(dir, peer);
+    if (json)
+        out << toJson(saved).dump(2) << "\n";
+    else
+        out << std::format("{} registered (pid {})\n", saved.bot, saved.pid);
+    return 0;
+}
+
+std::string systemLine(const SystemRow& sys)
+{
+    std::string line = std::format("{} {} · {} · {} · {} {}", sys.name, sys.status, sys.kind, sys.host, sys.slots,
+                                   sys.slots == 1 ? "slot" : "slots");
+    if (!sys.arch.empty())
+        line += " · " + sys.arch;
+    if (!sys.gpu.empty())
+        line += " · " + sys.gpu;
+    if (!sys.tags.empty()) {
+        line += " [";
+        for (std::size_t i = 0; i < sys.tags.size(); ++i)
+            line += (i ? "," : "") + sys.tags[i];
+        line += "]";
+    }
+    if (!sys.notes.empty())
+        line += " · " + cutLine(sys.notes, 80);
+    return line;
+}
+
+std::vector<std::string> splitSystemTags(const Arguments& arguments)
+{
+    std::vector<std::string> out;
+    const auto collect = [&](const char* option) {
+        for (const std::string& raw : arguments.values(option)) {
+            std::string_view rest = raw;
+            while (!rest.empty()) {
+                const auto comma = rest.find(',');
+                const std::string_view token = trimAscii(rest.substr(0, comma));
+                if (!token.empty())
+                    out.emplace_back(token);
+                if (comma == std::string_view::npos)
+                    break;
+                rest.remove_prefix(comma + 1);
+            }
+        }
+    };
+    collect("--tag");
+    collect("--tags");
+    return out;
+}
+
+int systemsMode(const std::vector<std::string>& args, std::ostream& out, const CliEnv& env)
+{
+    const Arguments arguments(
+        args, 1, {"--json"},
+        {"--db", "--host", "--kind", "--arch", "--gpu", "--slots", "--tag", "--tags", "--status", "--notes"});
+    const bool json = arguments.has("--json");
+    const std::string verb = arguments.words.empty() ? "list" : arguments.words[0];
+    static const std::map<std::string, std::set<std::string>> verbOptions = {
+        {"list", {"--kind", "--db", "--json"}},
+        {"add",
+         {"--host", "--kind", "--arch", "--gpu", "--slots", "--tag", "--tags", "--status", "--notes", "--db",
+          "--json"}},
+        {"status", {"--notes", "--db", "--json"}},
+        {"remove", {"--db", "--json"}},
+    };
+    const auto allowed = verbOptions.find(verb);
+    if (allowed == verbOptions.end())
+        throw UsageError(std::format("\"{}\" is not list, add, status or remove", verb));
+    checkAllowedOptions(arguments, allowed->second, "systems " + verb);
+
+    if (verb == "list") {
+        if (arguments.words.size() > 1)
+            throw UsageError("list takes no extra words");
+        TaskList list(dbPath(arguments), env.now);
+        const auto rows = list.systems(arguments.value("--kind"));
+        if (json) {
+            Json array = Json::array();
+            for (const auto& row : rows)
+                array.push_back(toJson(row));
+            out << array.dump(2) << "\n";
+        } else if (rows.empty()) {
+            out << "no systems\n";
+        } else {
+            for (const auto& row : rows)
+                out << systemLine(row) << "\n";
+        }
+        return 0;
+    }
+    if (verb == "add") {
+        if (arguments.words.size() != 2)
+            throw UsageError("add needs NAME");
+        if (!arguments.has("--host"))
+            throw UsageError("add needs --host HOST");
+        if (!arguments.has("--kind"))
+            throw UsageError("add needs --kind TYPE");
+        SystemRow row;
+        row.name = arguments.words[1];
+        row.host = arguments.value("--host");
+        row.kind = arguments.value("--kind");
+        row.arch = arguments.value("--arch");
+        row.gpu = arguments.value("--gpu");
+        if (arguments.has("--slots")) {
+            const std::string text = arguments.value("--slots");
+            int slots = 0;
+            const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), slots);
+            if (ec != std::errc() || end != text.data() + text.size() || slots < 1 || slots > 64)
+                throw UsageError("--slots must be a whole number from 1 to 64");
+            row.slots = slots;
+        }
+        row.tags = splitSystemTags(arguments);
+        if (arguments.has("--status")) {
+            if (arguments.value("--status").empty())
+                throw UsageError("--status must not be empty");
+            row.status = arguments.value("--status");
+        }
+        row.notes = arguments.value("--notes");
+        TaskList list(dbPath(arguments), env.now);
+        const SystemRow saved = list.registerSystem(row);
+        if (json)
+            out << toJson(saved).dump(2) << "\n";
+        else
+            out << systemLine(saved) << "\n";
+        tellFleet(env);
+        return 0;
+    }
+    if (verb == "status") {
+        if (arguments.words.size() != 3)
+            throw UsageError("status needs NAME and online, offline or busy");
+        const std::optional<std::string> notes =
+            arguments.has("--notes") ? std::optional<std::string>(arguments.value("--notes")) : std::nullopt;
+        TaskList list(dbPath(arguments), env.now);
+        const SystemRow saved = list.setSystemStatus(arguments.words[1], arguments.words[2], notes);
+        if (json)
+            out << toJson(saved).dump(2) << "\n";
+        else
+            out << systemLine(saved) << "\n";
+        tellFleet(env);
+        return 0;
+    }
+    if (arguments.words.size() != 2)
+        throw UsageError("remove needs NAME");
+    const std::string& name = arguments.words[1];
+    TaskList list(dbPath(arguments), env.now);
+    const bool removed = list.removeSystem(name);
+    if (json)
+        out << Json{{"name", name}, {"removed", removed}}.dump(2) << "\n";
+    else
+        out << std::format("{}: {}\n", name, removed ? "removed" : "not registered");
+    if (removed)
+        tellFleet(env);
+    return 0;
+}
+
 } // namespace
 
 std::optional<int> runCli(const std::vector<std::string>& args, std::istream& in, std::ostream& out, std::ostream& err,
                           const CliEnv& given)
 {
-    static const std::set<std::string> modes = {"tasks",    "status", "check", "ask-hook", "usage",
-                                                "cooldown", "route",  "fleet", "config"};
+    static const std::set<std::string> modes = {"tasks", "status", "check",  "ask-hook", "usage",  "cooldown",
+                                                "route", "fleet",  "config", "mail",     "systems"};
     if (args.empty())
         return std::nullopt;
     const bool isMode = modes.contains(args[0]);
@@ -1539,6 +1870,10 @@ std::optional<int> runCli(const std::vector<std::string>& args, std::istream& in
             return askHookMode(args, in, out, env);
         if (args[0] == "usage")
             return usageMode(args, in, out, env, now);
+        if (args[0] == "mail")
+            return mailMode(args, out, env, now);
+        if (args[0] == "systems")
+            return systemsMode(args, out, env);
         return cooldownMode(args, out, env, now);
     } catch (const HelpWanted&) {
         out << modeUsages().at(label);
@@ -1566,7 +1901,8 @@ std::optional<int> readBotArgs(const std::vector<std::string>& args, BotArgs& in
                    "       nocti --hook [--bot ID] [--event EVENT] [--state DIR]  an Antigravity lifecycle hook\n"
                    "       nocti --version | --help | -h\n"
                    "       nocti MODE [ARG...]                        a command that is no bot\n"
-                   "The modes are tasks, status, fleet, check, config, ask-hook, usage, cooldown and route.\n"
+                   "The modes are tasks, status, fleet, check, config, ask-hook, usage, cooldown, route, mail and "
+                   "systems.\n"
                    "nocti MODE --help prints the usage of a mode.\n";
             return 0;
         }

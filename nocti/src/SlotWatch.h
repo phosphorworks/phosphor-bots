@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 
 #include <nlohmann/json.hpp>
 
@@ -16,6 +17,10 @@ namespace Nocti {
 
 /// A build slot that one run holds for longer than this many seconds is reported to the owner.
 constexpr std::int64_t SlotAskAfter = 15 * 60;
+
+/// Returns the leading bot ID from a RUN_SLOT_HOLDER value (such as "aster" or "aster: worktree") before
+/// ':', '/' or space when that token is a valid bot ID, or empty otherwise.
+std::string slotHolderBot(std::string_view holder);
 
 /// What the key of a slot notice names ("slot:1:4242:77"): the slot, and the process that holds it with its
 /// start time, so that a new run in the same slot is a new notice.

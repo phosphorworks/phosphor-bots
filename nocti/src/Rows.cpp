@@ -480,7 +480,7 @@ Row botCard(const FleetFacts& facts, const Json& bot)
     // The notes: the build slots, the questions, what waits for the owner and the report.
     if (const Json& slots = part(facts.status, "slots"); slots.is_array())
         for (const auto& slot : slots)
-            if (fieldText(slot, "state") == "held" && fieldText(slot, "holder") == id) {
+            if (fieldText(slot, "state") == "held" && slotHolderBot(fieldText(slot, "holder")) == id) {
                 const std::int64_t idle = fieldNumber(slot, "idle_seconds");
                 if (idle >= 360)
                     row.lines.push_back(Rich{{std::format("holds slot {} · ", fieldNumber(slot, "slot")), {}},
@@ -491,7 +491,7 @@ Row botCard(const FleetFacts& facts, const Json& bot)
             }
     if (const Json& waiters = part(facts.status, "waiters"); waiters.is_array())
         for (const auto& waiter : waiters)
-            if (fieldText(waiter, "holder") == id)
+            if (slotHolderBot(fieldText(waiter, "holder")) == id)
                 row.lines.push_back(Rich{
                     {"! ", "error"},
                     {std::format("waits for a build slot · {}", spanText(facts.now - fieldNumber(waiter, "since"))),
@@ -911,11 +911,14 @@ void addPanelRow(Json& rows, Json row)
         rows.push_back(std::move(row));
 }
 
-/// "Aster" for the holder of a slot, "no name" for none.
+/// "Aster" for the holder of a slot (including "aster: worktree"), "no name" for none.
 std::string holderName(const Json& entry)
 {
     const std::string holder = fieldText(entry, "holder");
-    return holder.empty() ? std::string("no name") : displayName(cleanText(holder, 20));
+    if (holder.empty())
+        return "no name";
+    const std::string bot = slotHolderBot(holder);
+    return displayName(bot.empty() ? cleanText(holder, 20) : bot);
 }
 
 Json slotsTab(const FleetFacts& facts)
@@ -1470,10 +1473,14 @@ Json panelJson(const FleetFacts& facts)
         for (const auto& slot : slots) {
             if (out["slots"].size() == 16)
                 break;
+            if (!slot.is_object())
+                continue;
             const std::string state = fieldText(slot, "state");
+            const std::string rawHolder = fieldText(slot, "holder");
             out["slots"].push_back({{"slot", fieldNumber(slot, "slot")},
                                     {"state", cleanText(state, 16)},
-                                    {"holder", cleanText(fieldText(slot, "holder"), 40)},
+                                    {"holder", cleanText(rawHolder, 40)},
+                                    {"bot", slotHolderBot(rawHolder)},
                                     {"pid", fieldNumber(slot, "pid")},
                                     {"idle_minutes", state == "held" ? fieldNumber(slot, "idle_seconds") / 60 : 0},
                                     // run-slot --free refuses an exclusive run, and stops nothing without a record.
@@ -1481,6 +1488,18 @@ Json panelJson(const FleetFacts& facts)
         }
     const Json& waiters = part(facts.status, "waiters");
     out["waiting"] = waiters.is_array() ? waiters.size() : 0;
+    out["waiters"] = Json::array();
+    if (waiters.is_array())
+        for (const auto& waiter : waiters) {
+            if (out["waiters"].size() == 16)
+                break;
+            if (!waiter.is_object())
+                continue;
+            const std::string rawHolder = fieldText(waiter, "holder");
+            out["waiters"].push_back({{"holder", cleanText(rawHolder, 40)},
+                                      {"bot", slotHolderBot(rawHolder)},
+                                      {"since", fieldNumber(waiter, "since")}});
+        }
     out["settings"] = Json::object();
     for (const auto& setting : listSettings())
         if (setting.values.starts_with("on or off"))
@@ -1560,6 +1579,29 @@ Json panelJson(const FleetFacts& facts)
                           {"prs", std::move(prs)},
                           {"question", q != facts.questions.end() ? Json(cleanText(q->second, 160)) : Json(nullptr)}};
             out["tasks"].push_back(std::move(entry));
+        }
+    out["systems"] = Json::array();
+    if (const Json& systems = part(facts.status, "systems"); systems.is_array())
+        for (const auto& sys : systems) {
+            if (out["systems"].size() >= 32)
+                break;
+            if (!sys.is_object())
+                continue;
+            Json tags = Json::array();
+            if (const Json& rawTags = part(sys, "tags"); rawTags.is_array())
+                for (const auto& tag : rawTags)
+                    if (tag.is_string() && tags.size() < 16)
+                        tags.push_back(cleanText(tag.get<std::string>(), 64));
+            out["systems"].push_back({{"name", cleanText(fieldText(sys, "name"), 64)},
+                                      {"host", cleanText(fieldText(sys, "host"), 253)},
+                                      {"kind", cleanText(fieldText(sys, "kind"), 32)},
+                                      {"arch", cleanText(fieldText(sys, "arch"), 64)},
+                                      {"gpu", cleanText(fieldText(sys, "gpu"), 128)},
+                                      {"slots", fieldNumber(sys, "slots")},
+                                      {"tags", std::move(tags)},
+                                      {"status", cleanText(fieldText(sys, "status"), 16)},
+                                      {"notes", cleanText(fieldText(sys, "notes"), 200)},
+                                      {"updated", fieldNumber(sys, "updated")}});
         }
     const std::int64_t oldest = oldestBotSession(facts);
     out["bot_session_age"] = oldest > 0 ? spanText(facts.now - oldest) : std::string();

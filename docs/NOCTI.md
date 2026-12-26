@@ -60,6 +60,7 @@ Before a message reaches the session, the pre-harness checks it:
 | `discord_freeze(channel, message, kind)` | ices the author of a message that tried what the session refuses (below) |
 | `discord_cancel(mark)` | takes back a post queued for its turn or held until the owner is home, before it goes; one that left already is an error saying how |
 | `task_open`, `task_claim`, `task_update`, `task_finish`, `task_report`, `task_ask`, `task_goal` | the shared task list (see [The task list](#the-task-list)) |
+| `mail_send`, `mail_read`, `mail_peers` | local session-to-session IPC mailbox and live peer directory (see [Local IPC mailbox](#local-ipc-mailbox)) |
 
 Only the owner's reaction on a draft counts. A draft Nocti cannot see answered through the gateway (a reconnect) is
 asked of Discord every 15 s while a tool waits on it. When a synchronous wait (`wait > 0`) on `discord_post` or
@@ -543,6 +544,7 @@ these keys for a card of a view, besides the keys of the task:
 | `slots` | each build slot with its holder, its time and an idle time from 6 minutes, then the runs that wait |
 | `pr waits` | each pull request of `pr-wait` with its checks, or its result |
 | `sessions`, `windows` | the mux sessions of Afterglow and the oldest, then the count of windows, the sessions that they show, and when the others were hidden |
+| `systems` | registered local or remote machines, shown when the list holds at least one system |
 | `needs you` | what waits for the owner, when something does |
 | `notices` | the 5 newest notices |
 
@@ -576,6 +578,56 @@ no env file and needs no bot.
 it stops a tool after 2 seconds, because Agent Fleet stops a command after 5 seconds.
 [The bots in Afterglow](AFTERGLOW.md) gives the rows, the package and the configuration of Afterglow.
 `dist/afterglow.config.sample.json` is a sample of that configuration.
+
+### Local IPC mailbox
+
+Bots exchange short messages on the local machine through `<stateRoot>/ipc`. The default `<stateRoot>` is
+`$XDG_STATE_HOME/phosphor-bots`, or `$HOME/.local/state/phosphor-bots`. `NOCTI_IPC_DIR` or `--ipc-dir DIR` names
+another directory.
+
+Each recipient bot has one JSONL file (`<dir>/<bot>.jsonl`), one ack file (`<dir>/<bot>.ack`), and one lock file
+(`<dir>/<bot>.lock`). Writes take an exclusive `flock`, call `fsync`, and compact at 256 messages by atomic rename.
+Readers take a shared `flock` and skip any corrupt or truncated line safely.
+
+Live bot sessions register under `<dir>/peers/<bot>.json` when they activate and remove their record on clean
+shutdown. On Linux, `nocti mail peers` checks `/proc/<pid>/stat` start time to reject dead or reused PIDs. On other
+POSIX systems, it checks process existence with `kill(pid, 0)`.
+
+| Command | What it does |
+| --- | --- |
+| `nocti mail send --from BOT --to BOT [--kind KIND] [--task T-N] [--ipc-dir DIR] [--json] [--] TEXT...` | appends one message to `<to>.jsonl` with a monotonic sequence number |
+| `nocti mail read --bot BOT [--after SEQ \| --unread] [--ack SEQ] [--limit N] [--ipc-dir DIR] [--json]` | reads messages for `BOT` and optionally advances `<bot>.ack` monotonically |
+| `nocti mail peers [--ipc-dir DIR] [--json]` | lists live peer sessions and prunes dead peer files |
+| `nocti mail register --bot BOT [--pid PID] [--task T-N] [--cwd DIR] [--ipc-dir DIR] [--json]` | writes a peer record for `BOT` |
+
+Active sessions and activated workers can call `mail_send`, `mail_read` and `mail_peers`. Passive sessions get a
+refusal.
+
+### Remote systems
+
+The shared task database stores registered machines in the `systems` table (schema version 7). Each record holds these
+fields:
+
+| Field | Values and limits |
+| --- | --- |
+| `name` | 1 to 64 lowercase letters, digits, `.`, `_` or `-`, starting with a letter or digit |
+| `host` | 1 to 253 visible ASCII characters with no spaces |
+| `kind` | `desktop`, `laptop`, `server`, `gpu-builder`, `arm64` or `other` |
+| `arch`, `gpu` | optional hardware summary (64 and 128 bytes at most) |
+| `slots` | whole number from 1 to 64 |
+| `tags` | up to 16 clean non-empty strings (64 bytes each) |
+| `status` | `online`, `offline` or `busy` |
+| `notes` | optional short text (512 bytes at most) |
+
+| Command | What it does |
+| --- | --- |
+| `nocti systems [list [--kind TYPE] [--json] [--db FILE]]` | lists registered systems, optionally filtered by machine kind |
+| `nocti systems add NAME --host HOST --kind TYPE [--arch ARCH] [--gpu GPU] [--slots N] [--tag TAG] [--tags LIST] [--status STATUS] [--notes TEXT] [--db FILE] [--json]` | registers or updates a system in one transaction |
+| `nocti systems status NAME online\|offline\|busy [--notes TEXT] [--db FILE] [--json]` | updates the status and optional notes of a system |
+| `nocti systems remove NAME [--db FILE] [--json]` | removes a system record from the database |
+
+`nocti status` prints a `systems` block when systems exist. `nocti fleet panel` includes sanitized `systems` entries
+with no secrets.
 
 ## The verifier
 
@@ -1058,9 +1110,10 @@ the agent channel. The notice has a link to each such message of the owner, 20 a
 
 Each minute, the router reads the build slots as `nocti status` does (`workspace/tools/run-slot --status --json`).
 A slot that one run holds over 15 minutes gets one notice of the kind `slot` in the task list. The notice names the
-slot, the holder, the start time and the command. When the holder is the ID of a bot (`RUN_SLOT_HOLDER` of step 4
-in [One configuration directory for each Claude bot](#one-configuration-directory-for-each-claude-bot)), it is the
-notice of that bot. `nocti tasks needs` and `nocti status` show it.
+slot, the holder, the start time and the command. The holder comes from `RUN_SLOT_HOLDER` (step 4 in
+[One configuration directory for each Claude bot](#one-configuration-directory-for-each-claude-bot)). When the holder
+starts with a bot ID alone or before `:`, `/` or a space, the notice belongs to that bot. `nocti tasks needs` and
+`nocti status` show it.
 
 - The notice closes when the slot is free again or another run holds it.
 - The router only reports. It never frees a slot.
@@ -1169,7 +1222,7 @@ logs to stderr what ran or failed, never what was said.
 
 One session drives Nocti on Discord at a time: the first to start takes the lock, and Discord tools of another
 session say so. The other session waits: when the session that holds the lock ends, the other one takes the lock
-in 2 seconds, connects, and gets a `notice`. An activated worker session (`NOCTI_ROLE=worker` or a non-empty `NOCTI_TASK_ID`) still uses `task_*` tools while
+in 2 seconds, connects, and gets a `notice`. An activated worker session (`NOCTI_ROLE=worker` or a non-empty `NOCTI_TASK_ID`) still uses `task_*` and `mail_*` tools while
 Discord stays with the lock holder. When `NOCTI_TASK_ID` is set, the worker also pins its pane header
 (`agent_x_task`) to that task.
 
@@ -1243,6 +1296,7 @@ portal shows no default install settings to save.
    | `NOCTI_TASK_ROLES` | none | the roles that the bot takes, separated by commas: `lead`, `worker`, `reviewer`, `verifier` |
    | `NOCTI_MODELS` | none | the model of each role, as `role=model` separated by commas |
    | `NOCTI_TASKS_DB` | `~/.local/state/nocti-shared/tasks.db` | the file of the shared task list, as an absolute path |
+   | `NOCTI_IPC_DIR` | `~/.local/state/phosphor-bots/ipc` | the local IPC mailbox directory, as an absolute path |
    | `NOCTI_CLAUDE_CONFIG_DIR` | the `CLAUDE_CONFIG_DIR` of the session that starts the bot, else the default directory of Claude Code | the configuration directory of the bot's Claude Code sessions, as an absolute path. The verifier of another bot's task uses it to run on this bot's account (see [The verifier](#the-verifier)) |
    | `NOCTI_WORK_ROOT` | found from a task's directory | the folder that holds the repositories, as an absolute path |
    | `NOCTI_FLEET_REFRESH` | `1` | `0`: the bot does not run `aglow run agent-fleet refresh` after a write to the task list |

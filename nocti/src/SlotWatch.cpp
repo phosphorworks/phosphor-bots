@@ -3,6 +3,7 @@
 
 #include "SlotWatch.h"
 
+#include "Config.h"
 #include "Status.h"
 
 #include <algorithm>
@@ -54,6 +55,17 @@ std::vector<std::string> openSlotKeys(TaskList& list)
 }
 
 } // namespace
+
+std::string slotHolderBot(std::string_view holder)
+{
+    while (!holder.empty() && (holder.front() == ' ' || holder.front() == '\t'))
+        holder.remove_prefix(1);
+    if (holder.empty())
+        return {};
+    const auto sep = holder.find_first_of(":/ \t");
+    std::string token(holder.substr(0, sep));
+    return validBot(token) ? token : std::string();
+}
 
 std::optional<SlotKey> parseSlotKey(const std::string& key)
 {
@@ -111,9 +123,9 @@ bool watchSlots(TaskList& list, const CommandRunner& run, const std::string& roo
         Held one;
         one.key = std::format("slot:{}:{}:{}", number(slot, "slot"), number(slot, "pid"), number(slot, "pid_start"));
         const std::string holder = text(slot, "holder");
-        // RUN_SLOT_HOLDER of a bot's sessions is the id of the bot: then the notice is the bot's.
-        if (!holder.empty() && list.bot(holder))
-            one.bot = holder;
+        // RUN_SLOT_HOLDER of a bot's sessions is the bot ID, or "<bot>: <worktree>": attribute the notice to that bot.
+        if (const std::string botId = slotHolderBot(holder); !botId.empty() && list.bot(botId))
+            one.bot = botId;
         one.text = std::format("slot {}: {} holds it for over {} minutes, since {}: {}", number(slot, "slot"),
                                holder.empty() ? "a run with no name" : holder, SlotAskAfter / 60, clockText(since),
                                commandOf(slot));

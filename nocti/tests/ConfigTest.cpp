@@ -261,6 +261,7 @@ TEST(NoctiConfig, TheTaskListKeys)
     values["NOCTI_TASK_ROLES"] = "worker,reviewer";
     values["NOCTI_MODELS"] = "worker=claude-opus-4-7,verifier=qwen3-route:8b";
     values["NOCTI_TASKS_DB"] = "/tmp/x/tasks.db";
+    values["NOCTI_IPC_DIR"] = "/tmp/x/ipc";
     values["NOCTI_WORK_ROOT"] = "/home/me/Projects/phosphor-works";
     values["NOCTI_CLAUDE_CONFIG_DIR"] = "/home/me/.claude-phee";
     values["NOCTI_FLEET_REFRESH"] = "0";
@@ -270,6 +271,7 @@ TEST(NoctiConfig, TheTaskListKeys)
     EXPECT_EQ(config.models.at("verifier"), "qwen3-route:8b");
     EXPECT_EQ(config.modelsText, "worker=claude-opus-4-7,verifier=qwen3-route:8b");
     EXPECT_EQ(config.tasksDb, "/tmp/x/tasks.db");
+    EXPECT_EQ(config.ipcDir, "/tmp/x/ipc");
     EXPECT_EQ(config.workRoot, "/home/me/Projects/phosphor-works");
     EXPECT_EQ(config.claudeConfigDir, "/home/me/.claude-phee");
     EXPECT_FALSE(config.fleetRefresh);
@@ -291,6 +293,7 @@ TEST(NoctiConfig, TheTaskListKeys)
     EXPECT_NE(refused("NOCTI_MODELS", "worker=a,worker=b").find("NOCTI_MODELS"), std::string::npos);
     EXPECT_NE(refused("NOCTI_MODELS", "boss=a").find("NOCTI_MODELS"), std::string::npos);
     EXPECT_NE(refused("NOCTI_TASKS_DB", "tasks.db").find("absolute"), std::string::npos);
+    EXPECT_NE(refused("NOCTI_IPC_DIR", "ipc").find("absolute"), std::string::npos);
     EXPECT_NE(refused("NOCTI_WORK_ROOT", "~/Projects").find("absolute"), std::string::npos);
     EXPECT_NE(refused("NOCTI_CLAUDE_CONFIG_DIR", "~/.claude-phee").find("absolute"), std::string::npos);
     EXPECT_NE(refused("NOCTI_FLEET_REFRESH", "yes").find("NOCTI_FLEET_REFRESH"), std::string::npos);

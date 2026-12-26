@@ -34,9 +34,9 @@ struct CliEnv
 };
 
 /// The modes of `nocti` that are commands, not a bot: `tasks`, `status`, `fleet`, `check`, `config`, `ask-hook`,
-/// `usage`, `cooldown` and `route`. They read no env file and need no bot. Returns the exit status, or nothing when @p
-/// args (without the program's name) name none of them. --help or -h, before the text of a task, prints the usage
-/// of the mode on @p out and does nothing else.
+/// `usage`, `cooldown`, `route`, `mail` and `systems`. They read no env file and need no bot. Returns the exit
+/// status, or nothing when @p args (without the program's name) name none of them. --help or -h, before the text
+/// of a task, prints the usage of the mode on @p out and does nothing else.
 ///
 ///   nocti tasks [list [--all|--active|--today] | show T-N | add [--dir DIR] [--umbrella NAME] [--bot BOT]
 ///               [--big|--small] [--verify] REQUEST... | worker T-N [--pane ID] [--session NAME] [--state STATE]
@@ -61,6 +61,13 @@ struct CliEnv
 ///   nocti usage show --bot ID [--state DIR] [--json]
 ///   nocti cooldown --bot ID [--clear] [--seconds N] [--state DIR] [--db FILE]   a StopFailure hook
 ///   nocti route text [--parent TEXT] [--] TEXT... | eval FILE [--record OUT]   the local model of the route (Route.h)
+///   nocti mail send --from BOT --to BOT [--kind KIND] [--task T-N] [--ipc-dir DIR] [--json] [--] TEXT...
+///   nocti mail read --bot BOT [--after SEQ | --unread] [--ack SEQ] [--limit N] [--ipc-dir DIR] [--json]
+///   nocti mail peers [--ipc-dir DIR] [--json]
+///   nocti mail register --bot BOT [--pid PID] [--task T-N] [--cwd DIR] [--ipc-dir DIR] [--json]
+///   nocti systems [list [--kind TYPE]] | add NAME --host HOST --kind TYPE [--arch ARCH] [--gpu GPU] [--slots N]
+///                 [--tag TAG] [--tags LIST] [--status STATUS] [--notes TEXT] | status NAME online|offline|busy
+///                 [--notes TEXT] | remove NAME   [--db FILE] [--json]
 std::optional<int> runCli(const std::vector<std::string>& args, std::istream& in, std::ostream& out, std::ostream& err,
                           const CliEnv& env = {});
 

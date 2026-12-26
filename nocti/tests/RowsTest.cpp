@@ -712,12 +712,24 @@ TEST(Rows, ThePanelHasTheFourTabsTheRequestLinesTheSlotsAndTheSettings)
                       {"text", "check the OBS rebuild of 3.6.2"},
                       {"state", "working"}}}}));
     // What the palette commands are made of.
-    EXPECT_EQ(
-        panel["slots"],
-        (Json{
-            {{"slot", 1}, {"state", "held"}, {"holder", "nocti"}, {"pid", 4242}, {"idle_minutes", 6}, {"free", true}},
-            {{"slot", 2}, {"state", "held"}, {"holder", "bench"}, {"pid", 0}, {"idle_minutes", 0}, {"free", false}}}));
+    EXPECT_EQ(panel["slots"],
+              (Json{{{"slot", 1},
+                     {"state", "held"},
+                     {"holder", "nocti"},
+                     {"bot", "nocti"},
+                     {"pid", 4242},
+                     {"idle_minutes", 6},
+                     {"free", true}},
+                    {{"slot", 2},
+                     {"state", "held"},
+                     {"holder", "bench"},
+                     {"bot", "bench"},
+                     {"pid", 0},
+                     {"idle_minutes", 0},
+                     {"free", false}}}));
     EXPECT_EQ(panel["waiting"], 1);
+    ASSERT_EQ(panel["waiters"].size(), 1U);
+    EXPECT_EQ(panel["waiters"][0]["bot"], "phee");
     EXPECT_EQ(panel["settings"], (Json{{"auto-spawn", "on"}, {"slot-ask", "on"}}));
     EXPECT_EQ(panel["tools"],
               (Json{{"run_slot", "/pw/workspace/tools/run-slot"}, {"change", "/pw/workspace/tools/change"}}));
@@ -1349,4 +1361,70 @@ TEST(Rows, PanelAndBotRowsExposeGroundTruthLivenessAndEnded)
     EXPECT_EQ(panelFallback["bots"][1]["liveness"], "gone");
     EXPECT_TRUE(panelFallback["bots"][1]["ended"]);
     EXPECT_FALSE(panelFallback["bots"][1]["session"]);
+}
+
+TEST(Rows, AttributesWorktreeSlotHoldersAndSurfacesSanitizedSystemsInPanel)
+{
+    World world;
+    world.list.registerSystem(
+        {"gpu-1", "gpu1.lan", "gpu-builder", "x86_64", "RTX 4090", 4, {"cuda", "nix"}, "online", "ready"});
+
+    StatusSources sources = world.sources();
+    sources.run = [](const std::vector<std::string>& argv) -> std::optional<std::string> {
+        if (argv[0].ends_with("/run-slot"))
+            return Json{{"slots",
+                         {{{"slot", 1},
+                           {"state", "held"},
+                           {"pid", 4242},
+                           {"holder", "nocti: harden-ipc-systems-244"},
+                           {"command", {"cmake", "--build", "build"}},
+                           {"cwd", "/pw/.worktrees/harden-ipc-systems-244/phosphor-bots"},
+                           {"since", Now - 300},
+                           {"exclusive", false},
+                           {"idle_seconds", 0}}}},
+                        {"waiters",
+                         {{{"pid", 4300},
+                           {"holder", "phee: task-7"},
+                           {"command", {"ctest"}},
+                           {"cwd", "/pw"},
+                           {"since", Now - 90}}}}}
+                .dump();
+        return std::nullopt;
+    };
+
+    FleetFacts facts = gatherFleet(world.list, sources);
+    // Inject a control character into synthetic status systems notes to confirm panelJson sanitizes it.
+    facts.status["systems"][0]["notes"] = "ready\x1b[31m\nnow";
+
+    const Json botList = rowsJson(botRows(facts))["rows"];
+    ASSERT_EQ(botList.size(), 2U);
+    bool noctiHasSlot = false;
+    for (const auto& line : botList[0]["lines"])
+        if (plain(line).find("holds slot 1") != std::string::npos)
+            noctiHasSlot = true;
+    EXPECT_TRUE(noctiHasSlot) << botList[0].dump(2);
+
+    bool pheeWaitsSlot = false;
+    for (const auto& line : botList[1]["lines"])
+        if (plain(line).find("waits for a build slot") != std::string::npos)
+            pheeWaitsSlot = true;
+    EXPECT_TRUE(pheeWaitsSlot) << botList[1].dump(2);
+
+    const Json panel = panelJson(facts);
+    ASSERT_EQ(panel["slots"].size(), 1U);
+    EXPECT_EQ(panel["slots"][0]["holder"], "nocti: harden-ipc-systems-244");
+    EXPECT_EQ(panel["slots"][0]["bot"], "nocti");
+    EXPECT_EQ(plain(panel["tabs"]["slots"]["rows"][0]["cells"][1]), "Nocti");
+    ASSERT_EQ(panel["waiters"].size(), 1U);
+    EXPECT_EQ(panel["waiters"][0]["holder"], "phee: task-7");
+    EXPECT_EQ(panel["waiters"][0]["bot"], "phee");
+
+    ASSERT_EQ(panel["systems"].size(), 1U);
+    EXPECT_EQ(panel["systems"][0]["name"], "gpu-1");
+    EXPECT_EQ(panel["systems"][0]["host"], "gpu1.lan");
+    EXPECT_EQ(panel["systems"][0]["kind"], "gpu-builder");
+    EXPECT_EQ(panel["systems"][0]["slots"], 4);
+    EXPECT_EQ(panel["systems"][0]["tags"], (Json{"cuda", "nix"}));
+    EXPECT_EQ(panel["systems"][0]["notes"].get<std::string>().find('\x1b'), std::string::npos);
+    EXPECT_EQ(panel["systems"][0]["notes"].get<std::string>().find('\n'), std::string::npos);
 }

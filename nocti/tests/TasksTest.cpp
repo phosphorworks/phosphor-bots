@@ -874,7 +874,7 @@ TEST(Tasks, AListOfTheFormat2GetsTheVerifierColumnsAndKeepsItsRows)
         EXPECT_EQ(list.bot("phee")->configDir, "/home/owner/.claude-phee");
     }
     const int current = formatOf(path);
-    EXPECT_EQ(current, 6);
+    EXPECT_EQ(current, 7);
     // The step is safe to repeat: with the old number, the columns that are there stay, with their values.
     runSql(path, "PRAGMA user_version = 2");
     {
@@ -935,7 +935,7 @@ TEST(Tasks, AListOfTheFormat3GetsTheAgentOfACallAndKeepsItsRows)
         EXPECT_EQ(list.asks()[0].agent, "agent-a");
     }
     const int current = formatOf(path);
-    EXPECT_EQ(current, 6);
+    EXPECT_EQ(current, 7);
     // The step is safe to repeat.
     runSql(path, "PRAGMA user_version = 3");
     {
@@ -1649,4 +1649,119 @@ TEST(Tasks, DispatchAssignedFlagOwnershipReleaseAndReconcileEdgeCases)
     EXPECT_EQ(list.get(finished.id)->state, "done");
     EXPECT_EQ(list.get(finished.id)->workerPane, 57);
     EXPECT_TRUE(list.markWorkerPaneExited(57, "closed").empty());
+}
+
+TEST(Tasks, MigratesSchemaV6ToV7AndManagesSystems)
+{
+    const TestDir dir("tasks-systems");
+    const std::string path = dir.file("tasks.db");
+    // Build a v6 schema database (from v1 + v2 + v3 + v5/v6 columns, no systems table yet).
+    runSql(path, FormatOne);
+    runSql(path, FormatTwoMore);
+    runSql(path, FormatThreeMore);
+    runSql(path, R"sql(
+        ALTER TABLE asks ADD COLUMN agent TEXT NOT NULL DEFAULT '';
+        ALTER TABLE tasks ADD COLUMN umbrella TEXT NOT NULL DEFAULT '';
+        ALTER TABLE tasks ADD COLUMN spawn_state TEXT NOT NULL DEFAULT '';
+        ALTER TABLE tasks ADD COLUMN worker_pane INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE tasks ADD COLUMN worker_session TEXT NOT NULL DEFAULT '';
+        ALTER TABLE tasks ADD COLUMN spawn_attempts INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE tasks ADD COLUMN dispatch_assigned INTEGER NOT NULL DEFAULT 0;
+        PRAGMA user_version = 6;
+    )sql");
+    ASSERT_EQ(formatOf(path), 6);
+
+    std::int64_t clock = 5000;
+    TaskList list(path, [&] {
+        return clock;
+    });
+    EXPECT_EQ(formatOf(path), 7);
+    ASSERT_TRUE(list.get(1));
+    EXPECT_EQ(list.get(1)->request, "a task of the old format");
+    EXPECT_TRUE(list.systems().empty());
+
+    // Register, upsert, filter, status update, and remove.
+    SystemRow gpuBox;
+    gpuBox.name = "builder-gpu.1";
+    gpuBox.host = "gpu1.lan";
+    gpuBox.kind = "gpu-builder";
+    gpuBox.arch = " x86_64\x07 ";
+    gpuBox.gpu = "RTX 4090\n24GB";
+    gpuBox.slots = 4;
+    gpuBox.tags = {"cuda", "nix", "cuda"};
+    gpuBox.status = "online";
+    gpuBox.notes = " primary\x01 builder ";
+    const SystemRow saved = list.registerSystem(gpuBox);
+    EXPECT_EQ(saved.name, "builder-gpu.1");
+    EXPECT_EQ(saved.host, "gpu1.lan");
+    EXPECT_EQ(saved.kind, "gpu-builder");
+    EXPECT_EQ(saved.arch, "x86_64");
+    EXPECT_EQ(saved.gpu, "RTX 409024GB");
+    EXPECT_EQ(saved.slots, 4);
+    EXPECT_EQ(saved.tags, (std::vector<std::string>{"cuda", "nix"}));
+    EXPECT_EQ(saved.status, "online");
+    EXPECT_EQ(saved.notes, "primary builder");
+    EXPECT_EQ(saved.updatedAt, 5000);
+
+    // Repeating registerSystem with identical fields is a no-op (same updated_at, no extra event).
+    const auto eventsBeforeRepeat = list.events(0, 100).size();
+    clock = 5050;
+    const SystemRow repeated = list.registerSystem(gpuBox);
+    EXPECT_EQ(repeated.updatedAt, 5000);
+    EXPECT_EQ(list.events(0, 100).size(), eventsBeforeRepeat);
+
+    SystemRow armBox;
+    armBox.name = "pi-arm";
+    armBox.host = "10.0.0.5";
+    armBox.kind = "arm64";
+    armBox.slots = 2;
+    list.registerSystem(armBox);
+
+    EXPECT_EQ(list.systems().size(), 2U);
+    const auto gpuOnly = list.systems("gpu-builder");
+    ASSERT_EQ(gpuOnly.size(), 1U);
+    EXPECT_EQ(gpuOnly[0].name, "builder-gpu.1");
+    EXPECT_THROW(list.systems("mainframe"), TaskError);
+
+    // Upsert updates existing row.
+    clock = 5100;
+    gpuBox.slots = 6;
+    const SystemRow upserted = list.registerSystem(gpuBox);
+    EXPECT_EQ(upserted.slots, 6);
+    EXPECT_EQ(upserted.updatedAt, 5100);
+    EXPECT_EQ(list.system("builder-gpu.1")->slots, 6);
+
+    // Status update preserves notes when omitted, updates notes when provided, and is idempotent.
+    clock = 5200;
+    const SystemRow busy = list.setSystemStatus("builder-gpu.1", "busy");
+    EXPECT_EQ(busy.status, "busy");
+    EXPECT_EQ(busy.notes, "primary builder");
+    EXPECT_EQ(busy.updatedAt, 5200);
+    clock = 5300;
+    const SystemRow busyRepeat = list.setSystemStatus("builder-gpu.1", "busy");
+    EXPECT_EQ(busyRepeat.updatedAt, 5200);
+    const SystemRow offline = list.setSystemStatus("builder-gpu.1", "offline", "maintenance");
+    EXPECT_EQ(offline.status, "offline");
+    EXPECT_EQ(offline.notes, "maintenance");
+    EXPECT_EQ(offline.updatedAt, 5300);
+    EXPECT_THROW(list.setSystemStatus("missing", "online"), TaskError);
+
+    // Validation rejections.
+    EXPECT_THROW(list.registerSystem({"BadName", "h", "server"}), TaskError);
+    EXPECT_THROW(list.registerSystem({"-lead", "h", "server"}), TaskError);
+    EXPECT_THROW(list.registerSystem({"ok", "bad host", "server"}), TaskError);
+    EXPECT_THROW(list.registerSystem({"ok", "h", "toaster"}), TaskError);
+    EXPECT_THROW(list.registerSystem({"ok", "h", "server", "", "", 0}), TaskError);
+    EXPECT_THROW(list.registerSystem({"ok", "h", "server", "", "", 65}), TaskError);
+    EXPECT_THROW(list.registerSystem({"ok", "h", "server", "", "", 1, {}, "broken"}), TaskError);
+    EXPECT_THROW(list.registerSystem({"ok", "h", "server", "", "", 1, {"   "}}), TaskError);
+    std::vector<std::string> tooManyTags;
+    for (int i = 0; i < 17; ++i)
+        tooManyTags.push_back(std::format("t{}", i));
+    EXPECT_THROW(list.registerSystem({"ok", "h", "server", "", "", 1, tooManyTags}), TaskError);
+
+    EXPECT_TRUE(list.removeSystem("pi-arm"));
+    EXPECT_FALSE(list.removeSystem("pi-arm"));
+    EXPECT_FALSE(list.system("pi-arm"));
+    EXPECT_EQ(list.systems().size(), 1U);
 }

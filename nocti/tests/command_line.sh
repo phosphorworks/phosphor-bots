@@ -61,7 +61,7 @@ expect_help "usage: nocti [--bot" --active -h
 expect_help "usage: nocti --hook " --hook --help
 expect_help "usage: nocti --hook " --hook -h
 expect_help "usage: nocti --hook " --bot phee --hook --help
-for mode in tasks status fleet check config ask-hook usage cooldown route; do
+for mode in tasks status fleet check config ask-hook usage cooldown route mail systems; do
     expect_help "usage: nocti $mode " "$mode" --help
     expect_help "usage: nocti $mode " "$mode" -h
 done

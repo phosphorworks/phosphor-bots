@@ -22,15 +22,36 @@ namespace Nocti {
 
 namespace {
 
-const Bots::KnownKeys KnownKeys = {
-    "NOCTI_TOKEN",       "NOCTI_OWNER",          "NOCTI_TRUSTED",       "NOCTI_CHANNELS",
-    "NOCTI_DIRECT",      "NOCTI_DIRECT_MINUTES", "NOCTI_GREET_HOURS",   "NOCTI_GREET_PER_HOUR",
-    "NOCTI_RELAY",       "NOCTI_NAME",           "NOCTI_COMMAND",       "NOCTI_PERSONA",
-    "NOCTI_ROLES",       "NOCTI_AGENT_CHANNELS", "NOCTI_AGENT_FLOOR",   "NOCTI_ADMIN_ROLE",
-    "NOCTI_CARD",        "NOCTI_ACCOUNT",        "NOCTI_TASK_ROLES",    "NOCTI_MODELS",
-    "NOCTI_TASKS_DB",    "NOCTI_WORK_ROOT",      "NOCTI_FLEET_REFRESH", "NOCTI_ROUTE_BOTS",
-    "NOCTI_ROUTE_MODEL", "NOCTI_ROUTE_URL",      "NOCTI_ROUTE_ROLES",   "NOCTI_CLAUDE_CONFIG_DIR",
-    "NOCTI_ROUTE_SCORE"};
+const Bots::KnownKeys KnownKeys = {"NOCTI_TOKEN",
+                                   "NOCTI_OWNER",
+                                   "NOCTI_TRUSTED",
+                                   "NOCTI_CHANNELS",
+                                   "NOCTI_DIRECT",
+                                   "NOCTI_DIRECT_MINUTES",
+                                   "NOCTI_GREET_HOURS",
+                                   "NOCTI_GREET_PER_HOUR",
+                                   "NOCTI_RELAY",
+                                   "NOCTI_NAME",
+                                   "NOCTI_COMMAND",
+                                   "NOCTI_PERSONA",
+                                   "NOCTI_ROLES",
+                                   "NOCTI_AGENT_CHANNELS",
+                                   "NOCTI_AGENT_FLOOR",
+                                   "NOCTI_ADMIN_ROLE",
+                                   "NOCTI_CARD",
+                                   "NOCTI_ACCOUNT",
+                                   "NOCTI_TASK_ROLES",
+                                   "NOCTI_MODELS",
+                                   "NOCTI_TASKS_DB",
+                                   "NOCTI_IPC_DIR",
+                                   "NOCTI_WORK_ROOT",
+                                   "NOCTI_FLEET_REFRESH",
+                                   "NOCTI_ROUTE_BOTS",
+                                   "NOCTI_ROUTE_MODEL",
+                                   "NOCTI_ROUTE_URL",
+                                   "NOCTI_ROUTE_ROLES",
+                                   "NOCTI_CLAUDE_CONFIG_DIR",
+                                   "NOCTI_ROUTE_SCORE"};
 
 /// The roles a bot can take in a task (NOCTI_TASK_ROLES, and the names of NOCTI_MODELS).
 const std::set<std::string, std::less<>> TaskRoles = {"lead", "worker", "reviewer", "verifier"};
@@ -206,9 +227,11 @@ Config parseConfig(const std::map<std::string, std::string>& values, const std::
         config.modelsText += (config.modelsText.empty() ? "" : ",") + pair;
     }
     config.tasksDb = get("NOCTI_TASKS_DB");
+    config.ipcDir = get("NOCTI_IPC_DIR");
     config.workRoot = get("NOCTI_WORK_ROOT");
     config.claudeConfigDir = get("NOCTI_CLAUDE_CONFIG_DIR");
     for (const auto& [key, path] : {std::pair{"NOCTI_TASKS_DB", config.tasksDb},
+                                    {"NOCTI_IPC_DIR", config.ipcDir},
                                     {"NOCTI_WORK_ROOT", config.workRoot},
                                     {"NOCTI_CLAUDE_CONFIG_DIR", config.claudeConfigDir}})
         if (!path.empty() && path.front() != '/')
