@@ -301,6 +301,43 @@ bool anyFull(const Usage& usage, std::int64_t now)
     return full(usage.fiveHour, FiveHourMaxAge) || full(usage.sevenDay, SevenDayMaxAge);
 }
 
+Pacing computePacing(const Usage& usage, std::int64_t now, bool inCooldown, int heldSlots, int totalSlots)
+{
+    const auto usedOf = [now](const std::optional<UsageWindow>& window, std::int64_t maxAge) -> std::optional<double> {
+        if (!known(window, now, maxAge) || !std::isfinite(window->used))
+            return std::nullopt;
+        return std::clamp(window->used, 0.0, 100.0);
+    };
+    const auto five = usedOf(usage.fiveHour, FiveHourMaxAge);
+    const auto seven = usedOf(usage.sevenDay, SevenDayMaxAge);
+    const auto ctx = usedOf(usage.context, ContextMaxAge);
+
+    if (inCooldown)
+        return {"pause", 0, "cooldown active"};
+    if (five && *five >= FullWindow)
+        return {"pause", 0, std::format("5h quota at {:.0f}%", *five)};
+    if (seven && *seven >= FullWindow)
+        return {"pause", 0, std::format("7d quota at {:.0f}%", *seven)};
+    if (ctx && *ctx >= ContextPausePercent)
+        return {"pause", 0, std::format("context at {:.0f}%", *ctx)};
+
+    if (five && *five >= SlowQuotaPercent)
+        return {"slow", 1, std::format("5h quota at {:.0f}%", *five)};
+    if (seven && *seven >= SlowQuotaPercent)
+        return {"slow", 1, std::format("7d quota at {:.0f}%", *seven)};
+    if (ctx && *ctx >= ContextSlowPercent)
+        return {"slow", 1, std::format("context at {:.0f}%", *ctx)};
+    if (totalSlots > 0 && heldSlots >= totalSlots)
+        return {"slow", 1, std::format("all {} build slots held", totalSlots)};
+
+    return {};
+}
+
+Json toJson(const Pacing& pacing)
+{
+    return {{"level", pacing.level}, {"max_subagents", pacing.maxSubagents}, {"reason", pacing.reason}};
+}
+
 Json toJson(const Usage& usage, std::int64_t now)
 {
     const auto one = [now](const std::optional<UsageWindow>& window, std::int64_t maxAge) -> Json {

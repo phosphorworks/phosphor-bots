@@ -257,3 +257,121 @@ TEST(Usage, OnlyAKnownWindowIsFull)
     EXPECT_TRUE(anyFull(usage, 10000));
     EXPECT_FALSE(anyFull(usage, 10000 + FiveHourMaxAge + 1)) << "too old";
 }
+
+TEST(Usage, ComputePacingCoversThresholdsCooldownSlotsAndStaleReadings)
+{
+    constexpr std::int64_t Now = 100000;
+
+    // Empty usage -> normal, 3 subagents, empty reason.
+    {
+        const Pacing p = computePacing({}, Now);
+        EXPECT_EQ(p.level, "normal");
+        EXPECT_EQ(p.maxSubagents, 3);
+        EXPECT_TRUE(p.reason.empty());
+        EXPECT_EQ(toJson(p), (Json{{"level", "normal"}, {"max_subagents", 3}, {"reason", ""}}));
+    }
+
+    // Below all thresholds -> normal.
+    {
+        Usage u;
+        u.fiveHour = UsageWindow{74.9, Now + 3600, Now - 60};
+        u.sevenDay = UsageWindow{74.9, Now + 86400, Now - 60};
+        u.context = UsageWindow{64.9, 0, Now - 60};
+        const Pacing p = computePacing(u, Now, false, 1, 2);
+        EXPECT_EQ(p.level, "normal");
+        EXPECT_EQ(p.maxSubagents, 3);
+        EXPECT_TRUE(p.reason.empty());
+    }
+
+    // Slow from 5h quota >= 75%.
+    {
+        Usage u;
+        u.fiveHour = UsageWindow{SlowQuotaPercent, Now + 3600, Now - 60};
+        const Pacing p = computePacing(u, Now);
+        EXPECT_EQ(p.level, "slow");
+        EXPECT_EQ(p.maxSubagents, 1);
+        EXPECT_NE(p.reason.find("5h"), std::string::npos);
+        const Json j = toJson(p);
+        EXPECT_EQ(j["level"], "slow");
+        EXPECT_EQ(j["max_subagents"], 1);
+        EXPECT_EQ(j["reason"], p.reason);
+    }
+
+    // Slow from 7d quota >= 75%.
+    {
+        Usage u;
+        u.sevenDay = UsageWindow{82.0, Now + 86400, Now - 60};
+        const Pacing p = computePacing(u, Now);
+        EXPECT_EQ(p.level, "slow");
+        EXPECT_EQ(p.maxSubagents, 1);
+        EXPECT_NE(p.reason.find("7d"), std::string::npos);
+    }
+
+    // Slow from context >= 65%.
+    {
+        Usage u;
+        u.context = UsageWindow{ContextSlowPercent, 0, Now - 30};
+        const Pacing p = computePacing(u, Now);
+        EXPECT_EQ(p.level, "slow");
+        EXPECT_EQ(p.maxSubagents, 1);
+        EXPECT_NE(p.reason.find("context"), std::string::npos);
+    }
+
+    // Slow from all build slots held.
+    {
+        const Pacing p = computePacing({}, Now, false, 3, 3);
+        EXPECT_EQ(p.level, "slow");
+        EXPECT_EQ(p.maxSubagents, 1);
+        EXPECT_NE(p.reason.find("slot"), std::string::npos);
+    }
+
+    // Pause from cooldown even with empty usage.
+    {
+        const Pacing p = computePacing({}, Now, true, 0, 3);
+        EXPECT_EQ(p.level, "pause");
+        EXPECT_EQ(p.maxSubagents, 0);
+        EXPECT_NE(p.reason.find("cooldown"), std::string::npos);
+    }
+
+    // Pause from 5h quota >= 90%.
+    {
+        Usage u;
+        u.fiveHour = UsageWindow{FullWindow, Now + 3600, Now - 60};
+        const Pacing p = computePacing(u, Now);
+        EXPECT_EQ(p.level, "pause");
+        EXPECT_EQ(p.maxSubagents, 0);
+        EXPECT_NE(p.reason.find("5h"), std::string::npos);
+    }
+
+    // Pause from 7d quota >= 90%.
+    {
+        Usage u;
+        u.sevenDay = UsageWindow{95.0, Now + 86400, Now - 60};
+        const Pacing p = computePacing(u, Now);
+        EXPECT_EQ(p.level, "pause");
+        EXPECT_EQ(p.maxSubagents, 0);
+        EXPECT_NE(p.reason.find("7d"), std::string::npos);
+    }
+
+    // Pause from context >= 85%.
+    {
+        Usage u;
+        u.context = UsageWindow{ContextPausePercent, 0, Now - 30};
+        const Pacing p = computePacing(u, Now);
+        EXPECT_EQ(p.level, "pause");
+        EXPECT_EQ(p.maxSubagents, 0);
+        EXPECT_NE(p.reason.find("context"), std::string::npos);
+    }
+
+    // Stale readings past max age do not trigger slow or pause.
+    {
+        Usage u;
+        u.fiveHour = UsageWindow{99.0, Now + 3600, Now - FiveHourMaxAge - 1};
+        u.sevenDay = UsageWindow{99.0, Now + 86400, Now - SevenDayMaxAge - 1};
+        u.context = UsageWindow{99.0, 0, Now - ContextMaxAge - 1};
+        const Pacing p = computePacing(u, Now);
+        EXPECT_EQ(p.level, "normal");
+        EXPECT_EQ(p.maxSubagents, 3);
+        EXPECT_TRUE(p.reason.empty());
+    }
+}

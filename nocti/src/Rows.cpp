@@ -1402,6 +1402,21 @@ std::int64_t oldestBotSession(const FleetFacts& facts)
     return oldest;
 }
 
+/// Returns a sanitized pacing object ({level, max_subagents, reason}) for a bot entry.
+Json sanitizedPacing(const Json& bot)
+{
+    const Json& raw = part(bot, "pacing");
+    const std::string level = cleanText(fieldText(raw, "level"), 16);
+    if (level != "normal" && level != "slow" && level != "pause")
+        return {{"level", "normal"}, {"max_subagents", 3}, {"reason", ""}};
+    const std::int64_t levelCap = level == "pause" ? 0 : level == "slow" ? 1 : 3;
+    std::int64_t maxSubagents = levelCap;
+    if (raw.is_object() && raw.contains("max_subagents") && raw["max_subagents"].is_number())
+        maxSubagents = std::clamp<std::int64_t>(fieldNumber(raw, "max_subagents"), 0, levelCap);
+    const std::string reason = cleanText(fieldText(raw, "reason"), 120);
+    return {{"level", level}, {"max_subagents", int(maxSubagents)}, {"reason", reason}};
+}
+
 } // namespace
 
 std::vector<Row> topbarRows(const FleetFacts& facts)
@@ -1541,6 +1556,7 @@ Json panelJson(const FleetFacts& facts)
                           {"five_hour", windowUsed(part(usage, "five_hour")).value_or(-1)},
                           {"seven_day", windowUsed(part(usage, "seven_day")).value_or(-1)},
                           {"context", windowUsed(part(usage, "context")).value_or(-1)},
+                          {"pacing", sanitizedPacing(bot)},
                           {"tasks", Json::array()}};
             if (const Json& btasks = part(bot, "tasks"); btasks.is_array())
                 for (const auto& t : btasks)
@@ -1813,12 +1829,15 @@ Json dispatchReadyJson(TaskList& list, const FleetFacts& facts, const std::strin
     const auto active = list.list("active");
     int activeWorkers = 0;
     std::map<std::string, int> loadByBot;
+    std::map<std::string, int> runningByBot;
     for (const auto& t : active) {
         const bool freshLease = t.spawnState == "spawning" && t.updated > facts.now - TaskList::SpawnLeaseSeconds;
         const bool runningWorker = t.spawnState == "running" || freshLease
             || (t.workerPane > 0 && t.spawnState != "failed" && t.spawnState != "exited");
         if (!t.bot.empty() && (t.state != "open" || runningWorker))
             ++loadByBot[t.bot];
+        if (!t.bot.empty() && runningWorker)
+            ++runningByBot[t.bot];
         if (runningWorker)
             ++activeWorkers;
     }
@@ -1848,6 +1867,10 @@ Json dispatchReadyJson(TaskList& list, const FleetFacts& facts, const std::strin
         std::string agent;
         std::string account;
         int load = 0;
+        int running = 0;
+        Json pacing;
+        std::string pacingLevel;
+        int leasedThisPass = 0;
     };
     std::vector<Candidate> candidates;
     if (const Json& bots = part(facts.status, "bots"); bots.is_array())
@@ -1864,8 +1887,13 @@ Json dispatchReadyJson(TaskList& list, const FleetFacts& facts, const std::strin
             const auto seven = windowUsed(part(usage, "seven_day"));
             if ((five && *five >= usageStop) || (seven && *seven >= usageStop))
                 continue;
+            const Json pacing = sanitizedPacing(bot);
+            const std::string pacingLevel = fieldText(pacing, "level");
+            if (pacingLevel == "pause")
+                continue;
             const std::string bid = fieldText(bot, "bot");
-            candidates.push_back({bid, agent, fieldText(bot, "account"), loadByBot[bid]});
+            candidates.push_back(
+                {bid, agent, fieldText(bot, "account"), loadByBot[bid], runningByBot[bid], pacing, pacingLevel, 0});
         }
 
     const std::string fallbackRoot = !root.empty() ? root : facts.root;
@@ -1880,14 +1908,29 @@ Json dispatchReadyJson(TaskList& list, const FleetFacts& facts, const std::strin
         const bool canFailover = t.bot.empty()
             || (t.spawnState == "spawning" && t.updated <= facts.now - TaskList::SpawnLeaseSeconds
                 && t.dispatchAssigned);
+        bool cappedBySlowPacing = false;
         std::vector<std::size_t> order;
-        for (std::size_t i = 0; i < candidates.size(); ++i)
-            if (canFailover || candidates[i].bot == t.bot)
-                order.push_back(i);
+        for (std::size_t i = 0; i < candidates.size(); ++i) {
+            if (!(canFailover || candidates[i].bot == t.bot))
+                continue;
+            if (candidates[i].pacingLevel == "slow" && candidates[i].running + candidates[i].leasedThisPass >= 1) {
+                cappedBySlowPacing = true;
+                continue;
+            }
+            order.push_back(i);
+        }
         std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
-            return candidates[a].load < candidates[b].load;
+            if (candidates[a].load != candidates[b].load)
+                return candidates[a].load < candidates[b].load;
+            const bool aSlow = candidates[a].pacingLevel == "slow";
+            const bool bSlow = candidates[b].pacingLevel == "slow";
+            return !aSlow && bSlow;
         });
         if (order.empty()) {
+            if (cappedBySlowPacing) {
+                out["skipped"].push_back({{"task", t.name()}, {"reason", "pacing slow cap reached"}});
+                continue;
+            }
             const std::string why = t.bot.empty() ? "no worker bot below quota limit"
                                                   : std::format("{} is unavailable or at quota limit", t.bot);
             list.markSpawnBlocked(t.id, "blocked_quota", why);
@@ -1920,6 +1963,10 @@ Json dispatchReadyJson(TaskList& list, const FleetFacts& facts, const std::strin
                 firstFailure = it->second.reason;
         }
         if (!chosen) {
+            if (cappedBySlowPacing) {
+                out["skipped"].push_back({{"task", t.name()}, {"reason", "pacing slow cap reached"}});
+                continue;
+            }
             list.markSpawnBlocked(t.id, "failed", firstFailure);
             out["skipped"].push_back({{"task", t.name()}, {"reason", firstFailure}});
             continue;
@@ -1932,8 +1979,10 @@ Json dispatchReadyJson(TaskList& list, const FleetFacts& facts, const std::strin
         ++activeWorkers;
         out["active_workers"] = activeWorkers;
         for (auto& cand : candidates)
-            if (cand.bot == chosen->bot)
+            if (cand.bot == chosen->bot) {
                 ++cand.load;
+                ++cand.leasedThisPass;
+            }
         out["spawn"].push_back({{"task", t.name()},
                                 {"bot", chosen->bot},
                                 {"agent", chosen->agent},
@@ -1941,7 +1990,8 @@ Json dispatchReadyJson(TaskList& list, const FleetFacts& facts, const std::strin
                                 {"umbrella", umbrella},
                                 {"directory", targetDir},
                                 {"size", t.size},
-                                {"request", cleanText(t.request, 400)}});
+                                {"request", cleanText(t.request, 400)},
+                                {"pacing", chosen->pacing}});
     }
     return out;
 }

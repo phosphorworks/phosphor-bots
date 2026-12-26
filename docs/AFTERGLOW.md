@@ -41,7 +41,7 @@ repositories. Without `--root`, the folder is the `work-root` setting of the lis
 | `nocti fleet open-tasks` | The rows of the TASKS section | None |
 | `nocti fleet topbar` | The rows of the top bar items | `run-slot --status --json`, `afterglow mux ls --json` |
 | `nocti fleet needs` | The rows of the "Needs you" tab | `run-slot --status --json`, `pr-wait --status --json` |
-| `nocti fleet panel` | Bottom panel tabs, request blocks, slots and waiters (with `bot`), bot and task summaries (`liveness`, `ended`), sanitized `systems` and settings | `run-slot --status --json`, `pr-wait --status --json`, `afterglow mux ls --json` |
+| `nocti fleet panel` | Bottom panel tabs, request blocks, slots and waiters (with `bot`), bot and task summaries (`liveness`, `ended`, `pacing`), sanitized `systems` and settings | `run-slot --status --json`, `pr-wait --status --json`, `afterglow mux ls --json` |
 | `nocti fleet dispatch-ready [--live-panes LIST] [--live-sessions LIST]` | Expires stale `spawning` leases, reconciles dead workers against live panes and sessions, and leases open tasks for auto-spawn | `run-slot --status --json`, `afterglow ctl ls --json`, `afterglow mux ls --json` |
 | `nocti fleet tasks [--all\|--active\|--today\|--id T-N]` | The task list with one title for each task, and the bots, for the `bots` package. `--id` gives one task | None |
 | `nocti fleet spawn` | The bots with their usage and their lock, the open tasks and the worktrees, for the `bots` package | None |
@@ -110,6 +110,10 @@ section or tab:
 - `nocti fleet dispatch-ready` expires stale `spawning` leases after 60 seconds. It marks an active worker `exited`
   when its pane and mux session leave the live set past the 30-second spawn grace window. Give `--live-panes` or
   `--live-sessions` as comma-separated lists to supply the live inventory directly.
+- Each bot entry in `nocti fleet panel` includes sanitized `pacing` (`level`, `max_subagents`, `reason`).
+- `nocti fleet dispatch-ready` skips bots whose `pacing.level` is `pause` and marks tasks `blocked_quota` when no
+  eligible bot remains. When a bot has `pacing.level` set to `slow`, `dispatch-ready` caps it to 1 active worker and
+  prefers `normal` bots at equal load. Each item in `spawn` carries the chosen bot's `pacing` object.
 - When a tracked worker pane closes in Afterglow, the `bots` package runs `nocti tasks worker --pane ID --state exited`
   to free its worker slot at once.
 - The rows hold the request of a task, its reason, its progress line and the questions that have no answer.

@@ -34,8 +34,8 @@ struct CliEnv
 };
 
 /// The modes of `nocti` that are commands, not a bot: `tasks`, `status`, `fleet`, `check`, `config`, `ask-hook`,
-/// `usage`, `cooldown`, `route`, `mail` and `systems`. They read no env file and need no bot. Returns the exit
-/// status, or nothing when @p args (without the program's name) name none of them. --help or -h, before the text
+/// `usage`, `cooldown`, `route`, `mail`, `systems` and `preharness`. They read no env file and need no bot. Returns the
+/// exit status, or nothing when @p args (without the program's name) name none of them. --help or -h, before the text
 /// of a task, prints the usage of the mode on @p out and does nothing else.
 ///
 ///   nocti tasks [list [--all|--active|--today] | show T-N | add [--dir DIR] [--umbrella NAME] [--bot BOT]
@@ -58,7 +58,7 @@ struct CliEnv
 ///   nocti --hook [--bot ID] [--event EVENT] [--state DIR]   an Antigravity lifecycle hook: reads the hook JSON on
 ///                                                  standard input, updates session.json, and prints the decision
 ///   nocti usage record --bot ID [--agy] [--state DIR] [--db FILE]   the status line JSON on standard input
-///   nocti usage show --bot ID [--state DIR] [--json]
+///   nocti usage show --bot ID [--state DIR] [--db FILE] [--json]
 ///   nocti cooldown --bot ID [--clear] [--seconds N] [--state DIR] [--db FILE]   a StopFailure hook
 ///   nocti route text [--parent TEXT] [--] TEXT... | eval FILE [--record OUT]   the local model of the route (Route.h)
 ///   nocti mail send --from BOT --to BOT [--kind KIND] [--task T-N] [--ipc-dir DIR] [--json] [--] TEXT...
@@ -68,6 +68,7 @@ struct CliEnv
 ///   nocti systems [list [--kind TYPE]] | add NAME --host HOST --kind TYPE [--arch ARCH] [--gpu GPU] [--slots N]
 ///                 [--tag TAG] [--tags LIST] [--status STATUS] [--notes TEXT] | status NAME online|offline|busy
 ///                 [--notes TEXT] | remove NAME   [--db FILE] [--json]
+///   nocti preharness test [FILE] [--json]   validates and self-tests built-in rules or a JSON rule file
 std::optional<int> runCli(const std::vector<std::string>& args, std::istream& in, std::ostream& out, std::ostream& err,
                           const CliEnv& env = {});
 

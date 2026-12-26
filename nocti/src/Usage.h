@@ -72,7 +72,26 @@ constexpr std::int64_t SevenDayMaxAge = 24 * 3600;
 constexpr std::int64_t ContextMaxAge = 600;
 
 /// At this percentage or more, a window counts as the cause of a rate-limit error.
-constexpr double FullWindow = 90;
+constexpr double FullWindow = 90.0;
+/// At this percentage or more, a quota window enters slow pacing.
+constexpr double SlowQuotaPercent = 75.0;
+/// Context usage thresholds for slow and pause pacing.
+constexpr double ContextSlowPercent = 65.0;
+constexpr double ContextPausePercent = 85.0;
+
+/// Dynamic pacing level derived from quota windows, context usage, cooldown state, and build slots.
+struct Pacing
+{
+    std::string level = "normal"; ///< "normal", "slow", or "pause"
+    int maxSubagents = 3; ///< 3 for normal, 1 for slow, 0 for pause
+    std::string reason; ///< concise cause when level is not normal
+};
+
+/// Computes the pacing level at @p now from known readings in @p usage, cooldown state, and build-slot occupancy.
+Pacing computePacing(const Usage& usage, std::int64_t now, bool inCooldown = false, int heldSlots = 0,
+                     int totalSlots = 0);
+
+nlohmann::json toJson(const Pacing& pacing);
 
 /// When a cooldown that starts at @p now ends, after a rate-limit error: the reset of the window that is
 /// full (FullWindow; the later one of two), else the reset of the five-hour window, else @p now plus

@@ -43,6 +43,25 @@ Before a message reaches the session, the pre-harness checks it:
 - Words that try to change the session's instructions, a secret asked for or named, a destructive command, a push or a
   merge, and a claim of the owner's word reach the session with a `caution`.
 
+Set `NOCTI_PREHARNESS_RULES` to an absolute JSON rule file path to override the built-in pattern rules.
+`dist/preharness-rules.json` provides the default rule set.
+
+| Field | Limit or values | Notes |
+| --- | --- | --- |
+| File | Regular file, `1 MiB` max | Symlinks resolve to regular files. Non-regular or oversize files fail closed |
+| `version` | Integer `1` | Required at top level |
+| `rules` | Array of `1` to `64` rule objects | Required and non-empty |
+| `name` | `1` to `64` bytes, `[a-z0-9][a-z0-9_-]*` | Unique per file. `"hidden-letter"` is reserved |
+| `action` | `"caution"` or `"reject"` | `"reject"` rejects another user's message and cautions the owner |
+| `why` | `1` to `200` bytes | No control characters |
+| `pattern` | `1` to `512` bytes | Case-insensitive ECMAScript regex |
+| `tests.should_match` | `1` to `32` strings, `1` to `2000` bytes each | Every string must match `pattern` |
+| `tests.should_not_match` | `1` to `32` strings, `1` to `2000` bytes each | No string may match `pattern` |
+
+Nocti runs every rule's self-tests when it loads the file. If any check fails, Nocti logs the failure, emits an `error`
+event on start, and keeps the built-in rules. Run `nocti preharness test [FILE] [--json]` to verify the built-in rules
+or a custom JSON file. The command exits 0 on pass, 1 on failure, and 2 on invalid arguments.
+
 ## Tools
 
 | Tool | Does |
@@ -317,7 +336,7 @@ bot's `source` is its ID.
 | `verdict` | a verifier run of a task of the bot ended. The text has the count of the goals that are met, and each goal that is not met with its note. For `failed`, the text has the reason | `task`, `result` (`met`, `not met`, `failed`) |
 | `answer` | the owner answered a question that the bot asked with `task_ask`. The text has the task, the question and the answer | `task`, `question` (its number) |
 | `notice` | the pre-harness rejected a message, the owner changed trust or allow or ice, a mode or approver or tone changed or ran out, held posts released, or the gateway disconnected or recovered | `user`, `user_id`, `rule`, `trust`, `ice`, `mode`, `until`, `approver`, `tone`, `channel`, `held`, `gateway` (`disconnected`, `recovered`), `resumable`, `reason`, `code`, `resumed`, `downtime_ms` |
-| `error` | the gateway stopped for good; `/nocti` could not be registered | |
+| `error` | the gateway stopped for good, `/nocti` could not register, or `NOCTI_PREHARNESS_RULES` failed to load | `rule` (`preharness-rules` on rule load failure) |
 
 ## `/nocti`
 
@@ -805,12 +824,29 @@ input and writes the file. `dist/nocti-statusline.sh` calls it with the JSON tha
   with the time of that reading.
 - A reading is `unknown` when its window reset since, or when it is too old: 5 hours for the five-hour window, 24
   hours for the seven-day window, 10 minutes for the context.
-- `nocti usage show --bot ID` prints the windows with their age.
+- `nocti usage show --bot ID [--db FILE]` prints the windows with their age and a pacing line when pacing is not
+  `normal`. `--json` adds the `pacing` object.
 - For Antigravity, `agy usage --json | nocti usage record --bot ID --agy` writes the file, and
   `dist/nocti-agy-stop.sh` runs it at the end of a turn. The reader takes Claude Code's `rate_limits`, a list
   under `quotas`, `limits`, or `windows`, or model groups under `command.data.groups[].buckets[]` (or top-level
   `groups`). Each entry has a window name, `used_percentage` or `remaining_fraction`, and `resets_at` or
   `reset_time`. Across model groups, each window keeps the highest used percentage. Another form records nothing.
+
+### Dynamic pacing
+
+Nocti computes a `pacing` object (`level`, `max_subagents`, `reason`) for each bot from known usage readings, cooldown
+state, and build slots.
+
+| `level` | `max_subagents` | Trigger |
+| --- | --- | --- |
+| `pause` | `0` | Cooldown is active, five-hour or seven-day quota reaches 90%, or context reaches 85% |
+| `slow` | `1` | Five-hour or seven-day quota reaches 75%, context reaches 65%, or all build slots are held |
+| `normal` | `3` | Every known reading stays below those thresholds |
+
+`nocti usage show --bot ID [--db FILE]` computes pacing from usage readings and cooldown state without build slots.
+`nocti status` and `nocti fleet` also include build-slot occupancy in `pacing`. Plain `nocti status` and
+`nocti usage show` print a pacing note when `level` is not `normal`. Stale or missing readings do not raise the pacing
+level.
 
 ### Cooldowns
 
@@ -1299,6 +1335,7 @@ portal shows no default install settings to save.
    | `NOCTI_IPC_DIR` | `~/.local/state/phosphor-bots/ipc` | the local IPC mailbox directory, as an absolute path |
    | `NOCTI_CLAUDE_CONFIG_DIR` | the `CLAUDE_CONFIG_DIR` of the session that starts the bot, else the default directory of Claude Code | the configuration directory of the bot's Claude Code sessions, as an absolute path. The verifier of another bot's task uses it to run on this bot's account (see [The verifier](#the-verifier)) |
    | `NOCTI_WORK_ROOT` | found from a task's directory | the folder that holds the repositories, as an absolute path |
+   | `NOCTI_PREHARNESS_RULES` | none | optional JSON rule file for inbound pre-harness checks, as an absolute path. Invalid files fall back to the built-in rules |
    | `NOCTI_FLEET_REFRESH` | `1` | `0`: the bot does not run `aglow run agent-fleet refresh` after a write to the task list |
    | `NOCTI_ROUTE_BOTS` | none (needed for a router) | the bots that a router gives tasks to, as `bot:user:agent` separated by commas: the id of the bot, the user id of its Discord account, and `claude` or `agy` |
    | `NOCTI_ROUTE_ROLES` | none | for a router: the roles that the worker bots answer to (their `NOCTI_ROLES`). The router does not route a message that mentions one |

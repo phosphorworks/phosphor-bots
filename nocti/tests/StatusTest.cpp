@@ -747,3 +747,63 @@ TEST(Status, AttributesSlotHolderBotsAndRendersSystemsBlock)
     EXPECT_NE(text.find("● desk"), std::string::npos) << text;
     EXPECT_NE(text.find("RTX 4090"), std::string::npos) << text;
 }
+
+TEST(Status, ComputesPacingPerBotAndRendersPacingNotes)
+{
+    const TestDir dir("status-pacing");
+    TaskList list(dir.file("tasks.db"), [] {
+        return Now - 50;
+    });
+    const std::string slowDir = dir.dir("state/nocti");
+    const std::string pauseDir = dir.dir("state/phee");
+    const std::string normalDir = dir.dir("state/aster");
+    list.registerBot({"aster", "agy-1", "agy", "worker", "", normalDir, 0, {}, 0, {}});
+    list.registerBot({"nocti", "claude-1", "claude", "worker", "", slowDir, 0, {}, 0, {}});
+    list.registerBot({"phee", "claude-2", "claude", "worker", "", pauseDir, 0, {}, 0, {}});
+
+    Usage slowUsage;
+    slowUsage.fiveHour = UsageWindow{80.0, Now + 3600, Now - 60};
+    ASSERT_TRUE(writeUsage(usagePath(slowDir), slowUsage));
+
+    Usage pauseUsage;
+    pauseUsage.context = UsageWindow{90.0, 0, Now - 30};
+    ASSERT_TRUE(writeUsage(usagePath(pauseDir), pauseUsage));
+
+    StatusSources sources;
+    sources.root = "/pw";
+    sources.now = Now;
+    sources.prWaits = false;
+    sources.sessions = false;
+    sources.run = [](const std::vector<std::string>& argv) -> std::optional<std::string> {
+        if (argv[0].ends_with("/run-slot"))
+            return R"({"slots":[{"slot":1,"state":"held","holder":"nocti","since":999900},{"slot":2,"state":"free"}],"waiters":[]})";
+        return std::nullopt;
+    };
+
+    const Json status = gatherStatus(list, sources);
+    ASSERT_EQ(status["bots"].size(), 3U);
+    EXPECT_EQ(status["bots"][0]["bot"], "aster");
+    EXPECT_EQ(status["bots"][0]["pacing"]["level"], "normal");
+    EXPECT_EQ(status["bots"][0]["pacing"]["max_subagents"], 3);
+    EXPECT_EQ(status["bots"][1]["bot"], "nocti");
+    EXPECT_EQ(status["bots"][1]["pacing"]["level"], "slow");
+    EXPECT_EQ(status["bots"][1]["pacing"]["max_subagents"], 1);
+    EXPECT_EQ(status["bots"][2]["bot"], "phee");
+    EXPECT_EQ(status["bots"][2]["pacing"]["level"], "pause");
+    EXPECT_EQ(status["bots"][2]["pacing"]["max_subagents"], 0);
+
+    const std::string text = statusText(status, Now);
+    EXPECT_NE(text.find("pacing slow (1 subagent)"), std::string::npos) << text;
+    EXPECT_NE(text.find("pacing pause"), std::string::npos) << text;
+
+    // When all build slots are held, even an otherwise normal bot enters slow pacing.
+    sources.run = [](const std::vector<std::string>& argv) -> std::optional<std::string> {
+        if (argv[0].ends_with("/run-slot"))
+            return R"({"slots":[{"slot":1,"state":"held","holder":"nocti","since":999900},{"slot":2,"state":"held","holder":"phee","since":999900}],"waiters":[]})";
+        return std::nullopt;
+    };
+    const Json busyStatus = gatherStatus(list, sources);
+    EXPECT_EQ(busyStatus["bots"][0]["pacing"]["level"], "slow");
+    EXPECT_EQ(busyStatus["bots"][0]["pacing"]["max_subagents"], 1);
+    EXPECT_NE(busyStatus["bots"][0]["pacing"]["reason"].get<std::string>().find("slot"), std::string::npos);
+}
