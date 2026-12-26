@@ -4,9 +4,11 @@
 #include "GatewaySession.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <format>
 #include <memory>
 #include <random>
+#include <string_view>
 
 namespace Bots {
 
@@ -47,6 +49,24 @@ std::string fatalClose(int code)
     }
 }
 
+/// Keeps printable ASCII only and caps length for a close reason placed in logs and notices.
+std::string cleanCloseReason(std::string_view raw)
+{
+    std::string out;
+    out.reserve(std::min<std::size_t>(raw.size(), 128));
+    for (const unsigned char c : raw) {
+        if (out.size() >= 128)
+            break;
+        if (c >= 0x20 && c <= 0x7e)
+            out += char(c);
+    }
+    while (!out.empty() && out.front() == ' ')
+        out.erase(out.begin());
+    while (!out.empty() && out.back() == ' ')
+        out.pop_back();
+    return out;
+}
+
 } // namespace
 
 GatewaySession::GatewaySession(std::string token, std::string name, Random random)
@@ -83,7 +103,7 @@ std::string GatewaySession::heartbeat() const
     return Json{{"op", Heartbeat}, {"d", m_sequence ? Json(*m_sequence) : Json()}}.dump();
 }
 
-void GatewaySession::reconnect(std::string reason, bool keepSession)
+void GatewaySession::reconnect(std::string reason, bool keepSession, int closeCode, std::optional<TimePoint> now)
 {
     m_reconnect = true;
     m_reason = std::move(reason);
@@ -91,6 +111,15 @@ void GatewaySession::reconnect(std::string reason, bool keepSession)
         m_sessionId.clear();
         m_resumeUrl.clear();
         m_sequence.reset();
+    }
+    if (m_everReady && !m_disconnected && m_fatal.empty()) {
+        m_disconnected = true;
+        m_disconnectedAt = now;
+        m_disconnectReason = m_reason;
+        Json info = {{"reason", m_reason}, {"resumable", keepSession}};
+        if (closeCode != 0)
+            info["code"] = closeCode;
+        m_events.push_back({"GATEWAY_DISCONNECTED", std::move(info)});
     }
 }
 
@@ -132,11 +161,11 @@ std::vector<std::string> GatewaySession::receive(const std::string& text, TimePo
         m_acknowledged = true;
         break;
     case Reconnect:
-        reconnect("Discord asked for a new connection (RECONNECT)", true);
+        reconnect("Discord asked for a new connection (RECONNECT)", true, 0, now);
         break;
     case InvalidSession: {
         const bool resumable = data.is_boolean() && data.get<bool>();
-        reconnect(resumable ? "the session is invalid, but resumable" : "the session is invalid", resumable);
+        reconnect(resumable ? "the session is invalid, but resumable" : "the session is invalid", resumable, 0, now);
         // Discord asks for a wait of 1 to 5 s before the next IDENTIFY.
         m_delay = std::chrono::milliseconds(1000 + long(4000.0 * m_random()));
         break;
@@ -145,6 +174,7 @@ std::vector<std::string> GatewaySession::receive(const std::string& text, TimePo
         if (payload.contains("s") && payload["s"].is_number_integer())
             m_sequence = payload["s"].get<long long>();
         const std::string type = payload.value("t", "");
+        bool recovered = false;
         if (type == "READY" && data.is_object()) {
             m_sessionId = data.value("session_id", "");
             m_resumeUrl = data.value("resume_gateway_url", "");
@@ -152,11 +182,27 @@ std::vector<std::string> GatewaySession::receive(const std::string& text, TimePo
                 m_userName = data["user"].value("username", "");
                 m_userId = data["user"].value("id", "");
             }
+            recovered = m_disconnected;
             m_ready = true;
+            m_everReady = true;
         } else if (type == "RESUMED") {
+            recovered = m_disconnected;
             m_ready = true;
+            m_everReady = true;
         }
         m_events.push_back({type, data});
+        if (recovered) {
+            m_disconnected = false;
+            Json info = {{"resumed", type == "RESUMED"}};
+            if (!m_disconnectReason.empty())
+                info["reason"] = m_disconnectReason;
+            if (m_disconnectedAt && now >= *m_disconnectedAt)
+                info["downtime_ms"] =
+                    std::chrono::duration_cast<std::chrono::milliseconds>(now - *m_disconnectedAt).count();
+            m_disconnectedAt.reset();
+            m_disconnectReason.clear();
+            m_events.push_back({"GATEWAY_RECOVERED", std::move(info)});
+        }
         break;
     }
     default:
@@ -174,12 +220,12 @@ std::vector<std::string> GatewaySession::tick(TimePoint now)
         // A session that never became ready cannot be trusted to resume.
         reconnect(std::format("the connection brought no READY or RESUMED in {} s (3 heartbeat intervals)",
                               double((3 * m_interval).count()) / 1000.0),
-                  false);
+                  false, 0, now);
         return out;
     }
     if (m_nextHeartbeat && now >= *m_nextHeartbeat) {
         if (!m_acknowledged) {
-            reconnect("Discord acknowledged no heartbeat in an interval (a zombie connection)", true);
+            reconnect("Discord acknowledged no heartbeat in an interval (a zombie connection)", true, 0, now);
             return out;
         }
         out.push_back(heartbeat());
@@ -189,17 +235,27 @@ std::vector<std::string> GatewaySession::tick(TimePoint now)
     return out;
 }
 
-void GatewaySession::closed(int code)
+void GatewaySession::closed(int code, std::string reason, std::optional<TimePoint> now)
 {
-    if (auto reason = fatalClose(code); !reason.empty()) {
-        m_fatal = std::move(reason);
-        reconnect(m_fatal, false);
+    if (auto fatal = fatalClose(code); !fatal.empty()) {
+        m_fatal = std::move(fatal);
+        reconnect(m_fatal, false, code, now);
         return;
     }
     // 4007: a sequence it does not know; 4009: the session timed out. Both
     // need a new session; any other close may resume.
     const bool keep = code != 4007 && code != 4009;
-    reconnect(code ? std::format("Discord closed the connection ({})", code) : "the connection ended", keep);
+    const std::string clean = cleanCloseReason(reason);
+    std::string why;
+    if (code != 0 && !clean.empty())
+        why = std::format("Discord closed the connection ({}: {})", code, clean);
+    else if (code != 0)
+        why = std::format("Discord closed the connection ({})", code);
+    else if (!clean.empty())
+        why = std::format("the connection ended ({})", clean);
+    else
+        why = "the connection ended";
+    reconnect(std::move(why), keep, code, now);
 }
 
 GatewaySession::TimePoint GatewaySession::nextDeadline() const

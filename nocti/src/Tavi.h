@@ -41,8 +41,8 @@ public:
     struct Sources
     {
         Bots::HttpTransport discord; ///< Discord's REST API, for the worker thread
-        /// Discord's REST API for the gateway thread, which answers the slash command. A transport of libcurl
-        /// serves one thread, so the daemon gives a second one. None: `discord`, as in the tests.
+        /// Discord's REST API for the slash-command handler, with a 5 s timeout so answers meet Discord's
+        /// 3-second deadline. None: `discord`, as in the tests.
         Bots::HttpTransport commandDiscord;
         RouteModel model; ///< the local model
         std::shared_ptr<TaskList> tasks;

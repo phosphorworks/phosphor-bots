@@ -55,6 +55,8 @@ struct World
     int emojiAsks = 0;
     Json appEmojis = Json::array(); ///< the application's own, as GET /applications/900/emojis has them
     int appEmojiAsks = 0;
+    long failPostStatus = 0; ///< when non-zero, POST /channels/.../messages returns this status
+    std::vector<std::string> getMessagePaths; ///< GET /channels/.../messages/... paths requested
     Snowflake nextId = 10'000;
     std::istringstream in;
     std::ostringstream out;
@@ -163,6 +165,8 @@ struct World
                             {"type", 0}})
                     : json({{"message", "Unknown Channel"}}, 404);
             if (r.method == "POST") {
+                if (failPostStatus)
+                    return json({{"message", "refused"}}, failPostStatus);
                 Json message = {{"id", std::to_string(++nextId)},
                                 {"channel_id", std::to_string(channel)},
                                 {"author", {{"id", std::to_string(Me)}, {"username", "Nocti"}}},
@@ -177,6 +181,8 @@ struct World
                 return json(body);
             }
             if (parts.size() == 4) {
+                if (r.method == "GET")
+                    getMessagePaths.push_back(path);
                 for (const auto& message : messages[channel])
                     if (message["id"] == parts[3])
                         return json(fromRest(message));
@@ -2181,6 +2187,8 @@ TEST(NoctiNext, AntigravityPullSessionUsesTasksAndClientLabels)
                 return {204, {}, "", {}};
             }
             if (r.url.find("/commands") != std::string::npos) {
+                if (r.method == "GET")
+                    return {200, {}, "[]", {}};
                 registeredCommands.push_back(Json::parse(r.body));
                 return {200, {}, r.body, {}};
             }
@@ -2250,4 +2258,364 @@ TEST(NoctiNext, AntigravityPullSessionUsesTasksAndClientLabels)
     EXPECT_EQ(payload["events"][0]["content"], "<@900> hello aster");
 
     std::filesystem::remove_all(dir);
+}
+
+TEST(NoctiHardening, GatewayDisconnectAndRecoveryEmitStructuredNotices)
+{
+    World w;
+    w.bot->handle(
+        {"GATEWAY_DISCONNECTED",
+         {{"reason", "Discord closed the connection (1001: going away)"}, {"code", 1001}, {"resumable", true}}});
+    w.bot->handle({"GATEWAY_RECOVERED", {{"resumed", true}, {"downtime_ms", 2500}}});
+    const auto events = w.events();
+    ASSERT_EQ(events.size(), 2u);
+    EXPECT_EQ(events[0]["meta"]["kind"], "notice");
+    EXPECT_EQ(events[0]["meta"]["gateway"], "disconnected");
+    EXPECT_EQ(events[0]["meta"]["code"], "1001");
+    EXPECT_EQ(events[0]["meta"]["resumable"], "true");
+    EXPECT_EQ(events[1]["meta"]["kind"], "notice");
+    EXPECT_EQ(events[1]["meta"]["gateway"], "recovered");
+    EXPECT_EQ(events[1]["meta"]["resumed"], "true");
+    EXPECT_EQ(events[1]["meta"]["downtime_ms"], "2500");
+}
+
+TEST(NoctiHardening, RegisterCommandsSkipsPutWhenGuildCommandsAlreadyMatch)
+{
+    const auto dir = std::filesystem::temp_directory_path() / std::format("nocti-cmddiff-{}", nextStamp());
+    Config config;
+    config.token = "t";
+    config.owner = Owner;
+    config.stateDir = (dir / "state").string();
+    config.cacheDir = (dir / "cache").string();
+    config.channel = true;
+    std::istringstream in;
+    std::ostringstream out;
+    McpServer mcp{{"nocti", "1", "", true, {"claude-code"}}, in, out};
+
+    Json stored = Json::array();
+    int getCount = 0;
+    int putCount = 0;
+    auto transport = [&](const HttpRequest& r) -> HttpResponse {
+        if (r.url.find("/commands") != std::string::npos) {
+            if (r.method == "GET") {
+                ++getCount;
+                return {200, {}, stored.dump(), {}};
+            }
+            if (r.method == "PUT") {
+                ++putCount;
+                stored = Json::parse(r.body);
+                // Simulate Discord adding server-generated metadata on GET.
+                for (auto& cmd : stored) {
+                    cmd["id"] = "7777";
+                    cmd["application_id"] = std::to_string(Me);
+                    cmd["guild_id"] = std::to_string(Guild);
+                    cmd["version"] = "8888";
+                    cmd["type"] = 1;
+                    cmd["default_member_permissions"] = nullptr;
+                }
+                return {200, {}, stored.dump(), {}};
+            }
+        }
+        return {200, {}, "{}", {}};
+    };
+
+    // First boot: GET returns [], so PUT runs.
+    {
+        Bot bot(config, transport, mcp);
+        bot.handle({"READY", {{"user", {{"id", std::to_string(Me)}}}, {"application", {{"id", std::to_string(Me)}}}}});
+        bot.handle({"GUILD_CREATE", {{"id", std::to_string(Guild)}, {"emojis", Json::array()}}});
+        EXPECT_EQ(getCount, 1);
+        EXPECT_EQ(putCount, 1);
+    }
+
+    // Second boot: GET returns the previously registered command, so PUT is skipped.
+    {
+        Bot bot(config, transport, mcp);
+        bot.handle({"READY", {{"user", {{"id", std::to_string(Me)}}}, {"application", {{"id", std::to_string(Me)}}}}});
+        bot.handle({"GUILD_CREATE", {{"id", std::to_string(Guild)}, {"emojis", Json::array()}}});
+        EXPECT_EQ(getCount, 2);
+        EXPECT_EQ(putCount, 1) << "identical commands must skip PUT on restart";
+    }
+
+    // Mutate registered description -> third boot issues PUT.
+    stored[0]["description"] = "stale description";
+    {
+        Bot bot(config, transport, mcp);
+        bot.handle({"READY", {{"user", {{"id", std::to_string(Me)}}}, {"application", {{"id", std::to_string(Me)}}}}});
+        bot.handle({"GUILD_CREATE", {{"id", std::to_string(Guild)}, {"emojis", Json::array()}}});
+        EXPECT_EQ(getCount, 3);
+        EXPECT_EQ(putCount, 2) << "changed description must issue PUT";
+    }
+
+    std::filesystem::remove_all(dir);
+}
+
+TEST(NoctiHardening, ReferencedMessageRestFallbackDetectsReplyAndHandles404)
+{
+    World w;
+    // Bot posts a message, then clear m_ownMessages effect by simulating a pre-restart bot message in channel history.
+    Json oldBotMsg = {{"id", "5001"},
+                      {"channel_id", std::to_string(General)},
+                      {"author", {{"id", std::to_string(Me)}, {"username", "Nocti"}}},
+                      {"content", "Earlier bot reply"},
+                      {"timestamp", "2026-11-25T09:00:00+00:00"}};
+    Json strangerMsg = {{"id", "5002"},
+                        {"channel_id", std::to_string(General)},
+                        {"author", {{"id", std::to_string(Stranger)}, {"username", "stranger"}}},
+                        {"content", "Can you explain the build failure?"},
+                        {"timestamp", "2026-11-25T09:05:00+00:00"}};
+    {
+        const std::lock_guard lock(w.mutex);
+        w.messages[General].push_back(oldBotMsg);
+        w.messages[General].push_back(strangerMsg);
+    }
+
+    // 1. Reply to bot's message with message_reference but NO referenced_message payload.
+    Json replyToBot = w.messageOf(Owner, "follow up without mention", General, false);
+    replyToBot["message_reference"] = {{"message_id", "5001"}, {"channel_id", std::to_string(General)}};
+    w.say(replyToBot);
+    auto events = w.events();
+    ASSERT_EQ(events.size(), 1u) << "REST fallback detects reply to bot";
+    EXPECT_EQ(events[0]["content"], "follow up without mention");
+    EXPECT_EQ(events[0]["meta"]["reply_to"], "5001");
+
+    // 2. Owner replies to a stranger's message while mentioning the bot, with referenced_message omitted.
+    w.out.str("");
+    Json letThrough = w.messageOf(Owner, "<@900> answer this", General, true);
+    letThrough["message_reference"] = {{"message_id", "5002"}, {"channel_id", std::to_string(General)}};
+    w.say(letThrough);
+    events = w.events();
+    ASSERT_EQ(events.size(), 1u);
+    EXPECT_NE(events[0]["content"].get<std::string>().find("Can you explain the build failure?"), std::string::npos)
+        << "REST fallback recovers reply context";
+    EXPECT_EQ(events[0]["meta"]["let_through_by"], "the owner");
+
+    // 3. Reply referencing a deleted message (404): handled gracefully without crash.
+    w.out.str("");
+    Json replyToDeleted = w.messageOf(Owner, "reply to deleted", General, false);
+    replyToDeleted["message_reference"] = {{"message_id", "999999"}, {"channel_id", std::to_string(General)}};
+    w.say(replyToDeleted);
+    EXPECT_TRUE(w.events().empty());
+
+    // Mentioned reply referencing a deleted message still delivers cleanly.
+    Json mentionedDeleted = w.messageOf(Owner, "<@900> ping on deleted ref", General, true);
+    mentionedDeleted["message_reference"] = {{"message_id", "999999"}, {"channel_id", std::to_string(General)}};
+    w.say(mentionedDeleted);
+    events = w.events();
+    ASSERT_EQ(events.size(), 1u);
+    EXPECT_EQ(events[0]["content"], "<@900> ping on deleted ref");
+}
+
+TEST(NoctiHardening, MessageUpdateForwardsRealEditsAndIgnoresEmbedUnfurls)
+{
+    World w;
+    Json original = w.say(w.messageOf(Owner, "<@900> check https://example.com", General, true));
+    ASSERT_EQ(w.events().size(), 1u);
+    w.out.str("");
+
+    // 1. Embed-only unfurl with no content field: ignored.
+    w.bot->handle({"MESSAGE_UPDATE",
+                   {{"id", original["id"]},
+                    {"channel_id", std::to_string(General)},
+                    {"guild_id", std::to_string(Guild)},
+                    {"embeds", Json::array({{{"title", "Example"}}})}}});
+    EXPECT_TRUE(w.events().empty());
+
+    // 2. Unfurl carrying original content but null edited_timestamp: ignored.
+    Json unfurl = original;
+    unfurl["edited_timestamp"] = nullptr;
+    unfurl["embeds"] = Json::array({{{"title", "Example"}}});
+    w.bot->handle({"MESSAGE_UPDATE", unfurl});
+    EXPECT_TRUE(w.events().empty());
+
+    // 3. Real edit with edited_timestamp and changed content: forwarded with edited="true".
+    Json edited = original;
+    edited["content"] = "<@900> check https://example.com/v2";
+    edited["edited_timestamp"] = "2026-11-25T10:01:00+00:00";
+    w.bot->handle({"MESSAGE_UPDATE", edited});
+    auto events = w.events();
+    ASSERT_EQ(events.size(), 1u);
+    EXPECT_EQ(events[0]["content"], "<@900> check https://example.com/v2");
+    EXPECT_EQ(events[0]["meta"]["kind"], "message");
+    EXPECT_EQ(events[0]["meta"]["edited"], "true");
+
+    // 4. Subsequent unfurl after the edit with identical content and same edited_timestamp: ignored.
+    w.out.str("");
+    Json postEditUnfurl = edited;
+    postEditUnfurl["embeds"] = Json::array({{{"title", "Example v2"}}});
+    w.bot->handle({"MESSAGE_UPDATE", postEditUnfurl});
+    EXPECT_TRUE(w.events().empty());
+
+    // 5. Unaddressed message edited to add a mention: forwarded.
+    Json quiet = w.say(w.messageOf(Owner, "plain message", General, false));
+    EXPECT_TRUE(w.events().empty());
+    Json nowMentioned = quiet;
+    nowMentioned["content"] = "<@900> plain message";
+    nowMentioned["edited_timestamp"] = "2026-11-25T10:02:00+00:00";
+    w.bot->handle({"MESSAGE_UPDATE", nowMentioned});
+    events = w.events();
+    ASSERT_EQ(events.size(), 1u);
+    EXPECT_EQ(events[0]["meta"]["edited"], "true");
+    EXPECT_EQ(events[0]["content"], "<@900> plain message");
+}
+
+TEST(NoctiHardening, RawMentionScanMatchesExactMentionsAndRejectsIdPrefixes)
+{
+    World w({}, false, [](Config& config) {
+        config.roles = {Role};
+    });
+    // Use bot id 1234 so we can directly verify <@12345> does not match <@1234>.
+    w.bot->handle({"READY", {{"user", {{"id", "1234"}}}, {"application", {{"id", "1234"}}}}});
+    w.bot->handle({"GUILD_CREATE",
+                   {{"id", std::to_string(Guild)},
+                    {"roles", Json::array({{{"id", std::to_string(OwnRole)}, {"tags", {{"bot_id", "1234"}}}}})}}});
+    w.out.str("");
+
+    // Prefix / boundary checks: none of these should match bot id 1234 or role 800 / 810.
+    for (const char* nonMatch : {"<@12345> wrong user", "<@!12345> wrong nick", "<@&8001> wrong role",
+                                 "<@&8109> wrong own role", "<@1234 unclosed"}) {
+        Json m = w.messageOf(Owner, nonMatch, General, false);
+        m["mentions"] = Json::array();
+        m["mention_roles"] = Json::array();
+        w.say(m);
+    }
+    EXPECT_TRUE(w.events().empty()) << "prefixes of longer snowflakes must not match";
+
+    // Exact raw mentions with empty mentions/mention_roles arrays (as in direct bot posts with empty allowed_mentions).
+    for (const char* match : {"<@1234> plain id", "<@!1234> nick id", "<@&800> config role", "<@&810> own role"}) {
+        w.out.str("");
+        Json m = w.messageOf(Owner, match, General, false);
+        m["mentions"] = Json::array();
+        m["mention_roles"] = Json::array();
+        w.say(m);
+        ASSERT_EQ(w.events().size(), 1u) << match;
+        EXPECT_EQ(w.events()[0]["content"], match);
+    }
+}
+
+TEST(NoctiHardening, QueuedIntervalTurnIsRecordedOnlyAfterAcceptedPost)
+{
+    World w;
+    w.bot->handle({"INTERACTION_CREATE", modeCommand("work")});
+    EXPECT_EQ(w.bot->post({{"channel", GeneralId}, {"text", "First."}, {"direct", true}})["status"], "sent");
+    const Json queued = w.bot->post({{"channel", GeneralId}, {"text", "Second."}, {"direct", true}});
+    EXPECT_EQ(queued["status"], "queued");
+
+    // Advance past the 10-minute away interval, but make Discord refuse the queued post (403).
+    w.offset += 600;
+    {
+        const std::lock_guard lock(w.mutex);
+        w.failPostStatus = 403;
+    }
+    w.bot->tick();
+    EXPECT_EQ(w.count(General), 1u);
+    EXPECT_EQ(w.events().back()["meta"]["kind"], "queued");
+    EXPECT_EQ(w.events().back()["meta"]["status"], "failed");
+
+    // Because the failed send did not consume the interval turn, a retry goes through immediately!
+    {
+        const std::lock_guard lock(w.mutex);
+        w.failPostStatus = 0;
+    }
+    const Json retry = w.bot->post({{"channel", GeneralId}, {"text", "Retry immediately."}, {"direct", true}});
+    EXPECT_EQ(retry["status"], "sent") << "failed queued post must not burn the interval turn";
+    EXPECT_EQ(w.count(General), 2u);
+
+    // Now that a post was accepted, the next direct post within the interval is queued.
+    const Json third = w.bot->post({{"channel", GeneralId}, {"text", "Third."}, {"direct", true}});
+    EXPECT_EQ(third["status"], "queued");
+    w.offset += 600;
+    w.bot->tick();
+    EXPECT_EQ(w.count(General), 3u);
+    // And after the accepted queued post, a fourth post in the same interval must queue too.
+    const Json fourth = w.bot->post({{"channel", GeneralId}, {"text", "Fourth."}, {"direct", true}});
+    EXPECT_EQ(fourth["status"], "queued");
+}
+
+TEST(NoctiHardening, CrossChannelReferenceAndExplicitNullNeverFetchViaRest)
+{
+    World w;
+    // Plant a private message in the owner's DM channel.
+    Json privateDm = {{"id", "6001"},
+                      {"channel_id", std::to_string(OwnerDm)},
+                      {"author", {{"id", std::to_string(Owner)}, {"username", "owner"}}},
+                      {"content", "top secret owner DM"},
+                      {"timestamp", "2026-11-25T09:00:00+00:00"}};
+    {
+        const std::lock_guard lock(w.mutex);
+        w.messages[OwnerDm].push_back(privateDm);
+    }
+
+    // 1. Trusted user in General crafts a cross-channel message_reference pointing at OwnerDm.
+    Json crossChannel = w.messageOf(Trusted, "<@900> quote this", General, true);
+    crossChannel["message_reference"] = {{"message_id", "6001"}, {"channel_id", std::to_string(OwnerDm)}};
+    w.say(crossChannel);
+    auto events = w.events();
+    ASSERT_EQ(events.size(), 1u);
+    EXPECT_EQ(events[0]["content"].get<std::string>().find("top secret owner DM"), std::string::npos)
+        << "cross-channel reference must never leak owner DM content";
+    EXPECT_EQ(events[0]["meta"]["reply_to"], "6001");
+    {
+        const std::lock_guard lock(w.mutex);
+        EXPECT_TRUE(w.getMessagePaths.empty()) << "cross-channel reference must not issue REST GET";
+    }
+
+    // 2. Explicit referenced_message: null (deleted message) must skip REST GET while keeping meta.reply_to.
+    w.out.str("");
+    Json explicitNull = w.messageOf(Owner, "<@900> replying to deleted", General, true);
+    explicitNull["message_reference"] = {{"message_id", "6002"}, {"channel_id", std::to_string(General)}};
+    explicitNull["referenced_message"] = nullptr;
+    w.say(explicitNull);
+    events = w.events();
+    ASSERT_EQ(events.size(), 1u);
+    EXPECT_EQ(events[0]["meta"]["reply_to"], "6002");
+    {
+        const std::lock_guard lock(w.mutex);
+        EXPECT_TRUE(w.getMessagePaths.empty()) << "explicit referenced_message: null must not issue REST GET";
+    }
+}
+
+TEST(NoctiHardening, StrangerMessagesDoNotEvictSeenContentCache)
+{
+    World w;
+    Json original = w.say(w.messageOf(Owner, "<@900> keep this cached", General, true));
+    ASSERT_EQ(w.events().size(), 1u);
+    w.out.str("");
+
+    // Flood more than KeptSeenContent (1000) stranger messages.
+    for (int i = 0; i < 1050; ++i)
+        w.say(w.messageOf(Stranger, std::format("noise {}", i), General, false));
+
+    // Unchanged MESSAGE_UPDATE on the owner's message must still be suppressed as a no-op.
+    Json unfurl = original;
+    unfurl["edited_timestamp"] = "2026-11-25T10:05:00+00:00";
+    unfurl["embeds"] = Json::array({{{"title", "Unfurl"}}});
+    w.bot->handle({"MESSAGE_UPDATE", unfurl});
+    EXPECT_TRUE(w.events().empty()) << "strangers must not evict non-stranger seen content";
+}
+
+TEST(NoctiHardening, RawMentionScanIgnoresInlineCodeAndFencedBlocks)
+{
+    World w({}, false, [](Config& config) {
+        config.roles = {Role};
+    });
+    w.bot->handle({"READY", {{"user", {{"id", "1234"}}}, {"application", {{"id", "1234"}}}}});
+    w.out.str("");
+
+    for (const char* codeExample : {"use `<@1234>` to mention", "nick `<@!1234>` in code", "role `<@&800>` in code",
+                                    "```\n<@1234>\n```", "```cpp\n// <@&800>\n```", "`` `<@1234>` ``"}) {
+        Json m = w.messageOf(Owner, codeExample, General, false);
+        m["mentions"] = Json::array();
+        m["mention_roles"] = Json::array();
+        w.say(m);
+    }
+    EXPECT_TRUE(w.events().empty()) << "mentions inside inline code or fenced blocks must not trigger";
+
+    // A real mention outside a code span still triggers.
+    Json mixed = w.messageOf(Owner, "skip `code` and ping <@1234>", General, false);
+    mixed["mentions"] = Json::array();
+    mixed["mention_roles"] = Json::array();
+    w.say(mixed);
+    ASSERT_EQ(w.events().size(), 1u);
+    EXPECT_EQ(w.events()[0]["content"], "skip `code` and ping <@1234>");
 }

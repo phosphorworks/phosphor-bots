@@ -222,3 +222,100 @@ TEST(GatewaySession, GarbageIsIgnored)
     EXPECT_TRUE(s.receive(R"({"op":"x"})", T0).empty());
     EXPECT_FALSE(s.mustReconnect());
 }
+
+TEST(GatewaySession, EmitsStructuredDisconnectAndRecoveryNotices)
+{
+    auto s = session();
+    s.connected(T0);
+    s.receive(hello(), T0);
+    s.receive(ready(10), T0);
+    ASSERT_EQ(s.takeEvents().size(), 1u) << "initial READY emits no recovery notice";
+
+    const auto t1 = T0 + milliseconds(5000);
+    s.closed(1001, "going away", t1);
+    auto events = s.takeEvents();
+    ASSERT_EQ(events.size(), 1u);
+    EXPECT_EQ(events[0].type, "GATEWAY_DISCONNECTED");
+    EXPECT_EQ(events[0].data["code"], 1001);
+    EXPECT_EQ(events[0].data["resumable"], true);
+    EXPECT_NE(events[0].data["reason"].get<std::string>().find("going away"), std::string::npos);
+
+    // A failed reconnect attempt before recovery does not spam a second disconnect notice.
+    s.connected(t1 + milliseconds(1000));
+    s.closed(0, "network down", t1 + milliseconds(1500));
+    EXPECT_TRUE(s.takeEvents().empty());
+
+    // Resuming emits RESUMED followed by GATEWAY_RECOVERED with downtime.
+    const auto t2 = t1 + milliseconds(3500);
+    s.connected(t2);
+    s.receive(hello(), t2);
+    s.receive(R"({"op":0,"s":11,"t":"RESUMED","d":{}})", t2);
+    events = s.takeEvents();
+    ASSERT_EQ(events.size(), 2u);
+    EXPECT_EQ(events[0].type, "RESUMED");
+    EXPECT_EQ(events[1].type, "GATEWAY_RECOVERED");
+    EXPECT_EQ(events[1].data["resumed"], true);
+    EXPECT_EQ(events[1].data["downtime_ms"], 3500);
+
+    // A non-resumable session timeout (4009) followed by fresh READY marks resumed=false.
+    const auto t3 = t2 + milliseconds(1000);
+    s.closed(4009, "Session timed out", t3);
+    events = s.takeEvents();
+    ASSERT_EQ(events.size(), 1u);
+    EXPECT_EQ(events[0].type, "GATEWAY_DISCONNECTED");
+    EXPECT_EQ(events[0].data["resumable"], false);
+    EXPECT_EQ(events[0].data["code"], 4009);
+
+    const auto t4 = t3 + milliseconds(2000);
+    s.connected(t4);
+    s.receive(hello(), t4);
+    s.receive(ready(1), t4);
+    events = s.takeEvents();
+    ASSERT_EQ(events.size(), 2u);
+    EXPECT_EQ(events[0].type, "READY");
+    EXPECT_EQ(events[1].type, "GATEWAY_RECOVERED");
+    EXPECT_EQ(events[1].data["resumed"], false);
+    EXPECT_EQ(events[1].data["downtime_ms"], 2000);
+}
+
+TEST(GatewaySession, FatalCloseDoesNotEmitReconnectDisconnectNotice)
+{
+    auto s = session();
+    s.connected(T0);
+    s.receive(hello(), T0);
+    s.receive(ready(), T0);
+    s.takeEvents();
+    s.closed(4004, "Authentication failed", T0 + milliseconds(100));
+    EXPECT_TRUE(s.fatal());
+    EXPECT_TRUE(s.takeEvents().empty());
+}
+
+TEST(GatewaySession, CloseBeforeInitialReadyEmitsNoDisconnectAndSanitizesReason)
+{
+    auto s = session();
+    s.connected(T0);
+    s.closed(1006, "bad\x01\xff\xfe reason", T0 + milliseconds(50));
+    EXPECT_TRUE(s.takeEvents().empty()) << "no disconnect notice before initial READY";
+
+    // Reach READY, then close with non-ASCII bytes, control chars, padding and >128 bytes.
+    s.connected(T0 + milliseconds(100));
+    s.receive(hello(), T0 + milliseconds(100));
+    s.receive(ready(), T0 + milliseconds(100));
+    s.takeEvents();
+
+    const std::string dirty = "  hi\x07\xC3\xFF " + std::string(150, 'a') + "  ";
+    s.closed(1001, dirty, T0 + milliseconds(200));
+    const auto events = s.takeEvents();
+    ASSERT_EQ(events.size(), 1u);
+    EXPECT_EQ(events[0].type, "GATEWAY_DISCONNECTED");
+    // Must serialize cleanly as valid UTF-8 JSON without throwing.
+    EXPECT_NO_THROW((void)events[0].data.dump());
+    const std::string reason = events[0].data["reason"].get<std::string>();
+    EXPECT_EQ(reason.find('\x07'), std::string::npos);
+    EXPECT_EQ(reason.find('\xC3'), std::string::npos);
+    EXPECT_EQ(reason.find('\xFF'), std::string::npos);
+    EXPECT_NE(reason.find("hi "), std::string::npos);
+    EXPECT_EQ(reason.find("(1001:  "), std::string::npos) << "leading whitespace trimmed";
+    // Prefix "Discord closed the connection (1001: " + capped 128-byte clean reason + ")".
+    EXPECT_LE(reason.size(), std::string("Discord closed the connection (1001: )").size() + 128u);
+}

@@ -36,6 +36,7 @@ constexpr std::size_t MaxFiles = 10; // Discord's own limit for one message
 constexpr std::uintmax_t MaxUpload = 10ULL << 20; // what Discord takes in one post on a server with no boost
 constexpr std::size_t KeptRecent = 500;
 constexpr std::size_t KeptEvents = 500;
+constexpr std::size_t KeptSeenContent = 1000;
 constexpr long long MaxAttachment = 64LL << 20;
 constexpr auto DraftRecheck = std::chrono::seconds(15);
 constexpr auto TickEvery = std::chrono::seconds(5);
@@ -131,6 +132,51 @@ std::string link(Snowflake guild, Snowflake channel, Snowflake message)
 {
     return std::format("https://discord.com/channels/{}/{}/{}", guild ? std::to_string(guild) : "@me", channel,
                        message);
+}
+
+/// Returns @p text with Markdown fenced code blocks and inline backtick spans
+/// replaced by spaces so mentions written as code examples do not trigger pings.
+std::string stripCodeSpans(std::string_view text)
+{
+    std::string out;
+    out.reserve(text.size());
+    std::size_t i = 0;
+    while (i < text.size()) {
+        if (text[i] != '`') {
+            out += text[i++];
+            continue;
+        }
+        std::size_t ticks = 0;
+        while (i + ticks < text.size() && text[i + ticks] == '`')
+            ++ticks;
+        std::size_t j = i + ticks;
+        bool closed = false;
+        while (j < text.size()) {
+            if (text[j] != '`') {
+                ++j;
+                continue;
+            }
+            std::size_t run = 0;
+            while (j + run < text.size() && text[j + run] == '`')
+                ++run;
+            if ((ticks >= 3 && run >= ticks) || (ticks < 3 && run == ticks)) {
+                i = j + run;
+                out += ' ';
+                closed = true;
+                break;
+            }
+            j += run;
+        }
+        if (!closed) {
+            if (ticks >= 3) {
+                out += ' ';
+                break; // unclosed fenced code block covers the rest of the message
+            }
+            out.append(text.substr(i, ticks));
+            i += ticks;
+        }
+    }
+    return out;
 }
 
 } // namespace
@@ -253,11 +299,7 @@ std::string Bot::emojiFor(const std::string& meaning, Snowflake guild, bool asTe
     };
     if (guild)
         ask(guild, std::format("/guilds/{}/emojis", guild));
-    Snowflake application = 0;
-    {
-        const std::lock_guard lock(m_mutex);
-        application = m_application;
-    }
+    const Snowflake application = m_application.load();
     if (application)
         ask(Application, std::format("/applications/{}/emojis", application));
     if (!id)
@@ -512,7 +554,6 @@ void Bot::stop()
 DiscordResult Bot::rest(const std::string& method, const std::string& path, const Json& body,
                         const std::vector<Upload>& files)
 {
-    const std::lock_guard lock(m_restMutex);
     return m_discord.call(method, path, body, files);
 }
 
@@ -683,7 +724,7 @@ std::optional<Json> Bot::visible(const Json& message)
         return std::nullopt;
     const Json& author = message.contains("author") ? message["author"] : Json();
     const Snowflake authorId = idOf(author, "id");
-    const bool own = authorId && authorId == m_me;
+    const bool own = authorId && authorId == m_me.load();
     Level level;
     {
         const std::lock_guard lock(m_mutex);
@@ -729,13 +770,12 @@ std::optional<Json> Bot::visible(const Json& message)
 void Bot::handle(const GatewayEvent& event)
 {
     if (event.type == "READY") {
+        const Snowflake me = idOf(event.data.contains("user") ? event.data["user"] : Json(), "id");
+        const Snowflake app = idOf(event.data.contains("application") ? event.data["application"] : Json(), "id");
+        m_me = me;
+        m_application = app ? app : me;
         const std::lock_guard lock(m_mutex);
-        m_me = idOf(event.data.contains("user") ? event.data["user"] : Json(), "id");
-        m_application = idOf(event.data.contains("application") ? event.data["application"] : Json(), "id");
-        if (!m_application)
-            m_application = m_me;
-        Log::info(m_config.bot, "up as {} for the owner {}; {} trusted", m_me, m_config.owner,
-                  m_people.trusted().size());
+        Log::info(m_config.bot, "up as {} for the owner {}; {} trusted", me, m_config.owner, m_people.trusted().size());
     } else if (event.type == "GUILD_CREATE") {
         if (const Snowflake guild = idOf(event.data, "id"))
             keepEmojis(guild, event.data.contains("emojis") ? event.data["emojis"] : Json());
@@ -748,11 +788,39 @@ void Bot::handle(const GatewayEvent& event)
         if (event.data.contains("role"))
             keepOwnRoles(Json::array({event.data["role"]}));
     } else if (event.type == "MESSAGE_CREATE") {
-        message(event.data);
+        message(event.data, false);
+    } else if (event.type == "MESSAGE_UPDATE") {
+        messageUpdate(event.data);
     } else if (event.type == "MESSAGE_REACTION_ADD") {
         reaction(event.data);
     } else if (event.type == "INTERACTION_CREATE") {
         interaction(event.data);
+    } else if (event.type == "GATEWAY_DISCONNECTED") {
+        const std::string reason = event.data.value("reason", "the connection ended");
+        const bool resumable = event.data.value("resumable", false);
+        const int code = event.data.value("code", 0);
+        std::map<std::string, std::string> meta = {
+            {"kind", "notice"},
+            {"gateway", "disconnected"},
+            {"resumable", resumable ? "true" : "false"},
+            {"reason", reason},
+        };
+        if (code != 0)
+            meta["code"] = std::to_string(code);
+        notice(std::format("{}'s gateway disconnected ({}). Reconnecting.", m_config.name, reason), std::move(meta));
+    } else if (event.type == "GATEWAY_RECOVERED") {
+        const bool resumed = event.data.value("resumed", false);
+        const long long downtimeMs = event.data.value("downtime_ms", 0LL);
+        std::map<std::string, std::string> meta = {
+            {"kind", "notice"},
+            {"gateway", "recovered"},
+            {"resumed", resumed ? "true" : "false"},
+        };
+        if (downtimeMs > 0)
+            meta["downtime_ms"] = std::to_string(downtimeMs);
+        notice(
+            std::format("{}'s gateway reconnected ({}).", m_config.name, resumed ? "session resumed" : "new session"),
+            std::move(meta));
     }
 }
 
@@ -760,10 +828,11 @@ void Bot::keepOwnRoles(const Json& roles)
 {
     if (!roles.is_array())
         return;
+    const Snowflake me = m_me.load();
     const std::lock_guard lock(m_mutex);
     for (const auto& role : roles) {
         // Discord marks a bot's managed role with tags.bot_id.
-        if (role.is_object() && role.contains("tags") && m_me && idOf(role["tags"], "bot_id") == m_me)
+        if (role.is_object() && role.contains("tags") && me && idOf(role["tags"], "bot_id") == me)
             if (const Snowflake id = idOf(role, "id"))
                 m_ownRoles.insert(id);
     }
@@ -771,9 +840,10 @@ void Bot::keepOwnRoles(const Json& roles)
 
 bool Bot::mentions(const Json& data)
 {
-    if (data.contains("mentions") && data["mentions"].is_array()) {
+    const Snowflake me = m_me.load();
+    if (me && data.contains("mentions") && data["mentions"].is_array()) {
         for (const auto& user : data["mentions"])
-            if (idOf(user, "id") == m_me)
+            if (idOf(user, "id") == me)
                 return true;
     }
     if (data.contains("mention_roles") && data["mention_roles"].is_array()) {
@@ -784,10 +854,61 @@ bool Bot::mentions(const Json& data)
                 return true;
         }
     }
+    // Direct bot posts sent with empty allowed_mentions omit mentions/mention_roles
+    // in Discord's payload even when the text names this bot or one of its roles.
+    // Ignore inline code spans and fenced code blocks so code examples never trigger.
+    if (data.contains("content") && data["content"].is_string()) {
+        const std::string content = stripCodeSpans(data["content"].get_ref<const std::string&>());
+        if (me) {
+            if (content.find(std::format("<@{}>", me)) != std::string::npos
+                || content.find(std::format("<@!{}>", me)) != std::string::npos)
+                return true;
+        }
+        const std::lock_guard lock(m_mutex);
+        for (const Snowflake role : m_config.roles)
+            if (role && content.find(std::format("<@&{}>", role)) != std::string::npos)
+                return true;
+        for (const Snowflake role : m_ownRoles)
+            if (role && content.find(std::format("<@&{}>", role)) != std::string::npos)
+                return true;
+    }
     return false;
 }
 
-void Bot::message(const Json& data)
+bool Bot::noteContent(Snowflake id, const std::string& content, bool edited)
+{
+    const std::lock_guard lock(m_mutex);
+    const auto existing = m_seenContent.find(id);
+    if (edited && existing != m_seenContent.end() && existing->second == content)
+        return false;
+    if (existing == m_seenContent.end()) {
+        while (m_seenContentOrder.size() >= KeptSeenContent) {
+            m_seenContent.erase(m_seenContentOrder.front());
+            m_seenContentOrder.pop_front();
+        }
+        m_seenContentOrder.push_back(id);
+    }
+    m_seenContent[id] = content;
+    return true;
+}
+
+void Bot::messageUpdate(const Json& data)
+{
+    if (!data.is_object() || data.contains("webhook_id"))
+        return;
+    // Ignore embed-only unfurls, pins and flag updates: real edits carry a
+    // non-empty edited_timestamp together with author and content.
+    if (!data.contains("edited_timestamp") || !data["edited_timestamp"].is_string()
+        || data["edited_timestamp"].get_ref<const std::string&>().empty())
+        return;
+    if (!data.contains("content") || !data["content"].is_string())
+        return;
+    if (!data.contains("author") || !data["author"].is_object())
+        return;
+    message(data, true);
+}
+
+void Bot::message(const Json& data, bool edited)
 {
     if (!data.is_object() || data.contains("webhook_id"))
         return;
@@ -797,7 +918,8 @@ void Bot::message(const Json& data)
     const Snowflake id = idOf(data, "id");
     if (!authorId || !channel || !id)
         return;
-    if (authorId == m_me) {
+    const Snowflake me = m_me.load();
+    if (authorId == me) {
         const std::lock_guard lock(m_mutex);
         m_ownMessages.insert(id);
         return;
@@ -806,12 +928,13 @@ void Bot::message(const Json& data)
     const bool dm = !data.contains("guild_id");
     if (!dm && !mayUse(channel))
         return;
+    const std::string text =
+        data.contains("content") && data["content"].is_string() ? data["content"].get<std::string>() : std::string();
     noteName(author);
     // The owner's answer to a permission prompt, in his DMs: to Claude Code, never to the session.
     if (m_config.relay && dm && authorId == m_config.owner) {
         static const std::regex answer(R"(^\s*(y|yes|n|no)\s+([a-km-z]{5})\s*$)", std::regex::icase);
-        const std::string said = data.value("content", "");
-        if (std::smatch match; std::regex_match(said, match, answer)) {
+        if (std::smatch match; std::regex_match(text, match, answer)) {
             std::string request = match[2].str();
             for (char& letter : request)
                 letter = char(std::tolower(static_cast<unsigned char>(letter)));
@@ -822,13 +945,6 @@ void Bot::message(const Json& data)
             return;
         }
     }
-
-    const bool mentioned = mentions(data);
-    const Json& referenced = data.contains("referenced_message") && data["referenced_message"].is_object()
-        ? data["referenced_message"]
-        : Json();
-    const Snowflake referencedAuthor = referenced.is_object() ? idOf(referenced["author"], "id") : 0;
-    const bool addressed = dm || mentioned || (referencedAuthor && referencedAuthor == m_me);
 
     Level level;
     {
@@ -845,6 +961,40 @@ void Bot::message(const Json& data)
     // never one, whatever the state file says.
     if (level == Level::Agent && (!bot || dm || !agentChannel(channel)))
         return;
+    // Track seen content only for non-strangers so strangers cannot evict the cache.
+    if (level != Level::Stranger && !noteContent(id, text, edited))
+        return;
+
+    const bool mentioned = mentions(data);
+    Json referenced = data.contains("referenced_message") && data["referenced_message"].is_object()
+        ? data["referenced_message"]
+        : Json();
+    const bool refExplicitNull = data.contains("referenced_message") && data["referenced_message"].is_null();
+    Snowflake refMessage = 0;
+    bool replyToOwn = false;
+    if (data.contains("message_reference") && data["message_reference"].is_object()) {
+        const Json& ref = data["message_reference"];
+        const bool isReply = !ref.contains("type") || (ref["type"].is_number_integer() && ref["type"].get<int>() == 0);
+        refMessage = isReply ? idOf(ref, "message_id") : 0;
+        const Snowflake refChannel = idOf(ref, "channel_id") ? idOf(ref, "channel_id") : channel;
+        if (refMessage && !referenced.is_object()) {
+            {
+                const std::lock_guard lock(m_mutex);
+                replyToOwn = m_ownMessages.contains(refMessage);
+            }
+            const bool needContext =
+                (!dm && !mentioned) || (mentioned && (level == Level::Owner || level == Level::Trusted));
+            if (level != Level::Stranger && !replyToOwn && !refExplicitNull && refChannel == channel && needContext) {
+                const DiscordResult fetched = m_discord.message(refChannel, refMessage);
+                if (fetched.ok() && fetched.body.is_object())
+                    referenced = fetched.body;
+            }
+        }
+    }
+    const Snowflake referencedAuthor =
+        referenced.is_object() && referenced.contains("author") ? idOf(referenced["author"], "id") : 0;
+    const bool addressed = dm || mentioned || replyToOwn || (referencedAuthor && referencedAuthor == me);
+
     if (level == Level::Stranger) {
         if (!dm && addressed)
             greet(data);
@@ -863,7 +1013,6 @@ void Bot::message(const Json& data)
         return;
     }
 
-    const std::string text = data.value("content", "");
     const auto verdict = Preharness::inbound(text, level == Level::Owner);
     if (!verdict.reject.empty()) {
         if ((level == Level::Allowed || level == Level::Agent) && verdict.reject.starts_with("hidden-letter"))
@@ -882,9 +1031,24 @@ void Bot::message(const Json& data)
     {
         const std::lock_guard lock(m_mutex);
         (*shown)["channel"] = std::to_string(channel);
-        m_recent.push_back(*shown);
-        if (m_recent.size() > KeptRecent)
-            m_recent.pop_front();
+        if (edited) {
+            (*shown)["edited"] = true;
+            const std::string idText = std::to_string(id);
+            auto existing = std::find_if(m_recent.begin(), m_recent.end(), [&](const Json& item) {
+                return item.value("id", "") == idText;
+            });
+            if (existing != m_recent.end()) {
+                *existing = *shown;
+            } else {
+                m_recent.push_back(*shown);
+                if (m_recent.size() > KeptRecent)
+                    m_recent.pop_front();
+            }
+        } else {
+            m_recent.push_back(*shown);
+            if (m_recent.size() > KeptRecent)
+                m_recent.pop_front();
+        }
     }
     m_changed.notify_all();
     if (!addressed)
@@ -911,11 +1075,12 @@ void Bot::message(const Json& data)
     // message it answers, whoever wrote it: that is how a stranger is let through.
     std::string content = text;
     std::string letThrough;
-    if (mentioned && referenced.is_object() && referencedAuthor != m_me
+    if (mentioned && referenced.is_object() && referencedAuthor != me
         && (level == Level::Owner || level == Level::Trusted)) {
         const auto quoted = Preharness::inbound(referenced.value("content", ""), false);
         if (quoted.reject.empty()) {
-            content += std::format("\n\n[It replies to {} ({}):]\n{}", displayName(referenced["author"]),
+            content += std::format("\n\n[It replies to {} ({}):]\n{}",
+                                   displayName(referenced.contains("author") ? referenced["author"] : Json()),
                                    referencedAuthor, referenced.value("content", ""));
             letThrough =
                 level == Level::Owner ? "the owner" : std::format("{} ({}), trusted", displayName(author), authorId);
@@ -934,6 +1099,8 @@ void Bot::message(const Json& data)
         {"heard", heard},
         {"let_through_by", letThrough},
     };
+    if (edited)
+        meta["edited"] = "true";
     {
         const Target answering{id, authorId, level, false, !verdict.cautions.empty(), dm, dm && channel == ownerDm()};
         const std::lock_guard lock(m_mutex);
@@ -950,6 +1117,8 @@ void Bot::message(const Json& data)
     meta["tone"] = dm ? std::string("serious") : toneOf(channel, info, text);
     if (referenced.is_object())
         meta["reply_to"] = referenced.value("id", "");
+    else if (refMessage)
+        meta["reply_to"] = std::to_string(refMessage);
     if (shown->contains("attachments"))
         meta["attachments"] = std::to_string((*shown)["attachments"].size());
     if (!verdict.cautions.empty()) {
@@ -968,7 +1137,7 @@ void Bot::reaction(const Json& data)
     const std::string emoji = data.contains("emoji") && data["emoji"].is_object() && data["emoji"]["name"].is_string()
         ? data["emoji"]["name"].get<std::string>()
         : "";
-    if (!user || user == m_me || emoji.empty())
+    if (!user || user == m_me.load() || emoji.empty())
         return;
     if (emoji == Approve || emoji == Refuse) {
         if (answer(user, message, emoji))
@@ -1181,9 +1350,10 @@ void Bot::checkDraft(Snowflake id)
 
 void Bot::registerCommands(Snowflake guild)
 {
+    const Snowflake application = m_application.load();
     {
         const std::lock_guard lock(m_mutex);
-        if (!guild || !m_application || !m_registered.insert(guild).second)
+        if (!guild || !application || !m_registered.insert(guild).second)
             return;
     }
     const Json user = {{"type", 6}, {"name", "user"}, {"description", "The member"}, {"required", true}};
@@ -1291,8 +1461,7 @@ void Bot::registerCommands(Snowflake guild)
                {"description", "Owner: the role the ice lines for a secret or abuse ping here"},
                {"options",
                 {{{"type", 8}, {"name", "role"}, {"description", "The admin role"}, {"required", true}}}}}})}};
-    const DiscordResult result =
-        rest("PUT", std::format("/applications/{}/guilds/{}/commands", m_application, guild), Json::array({command}));
+    const DiscordResult result = m_discord.syncGuildCommands(application, guild, Json::array({command}));
     if (!result.ok())
         notice(std::format("/{} could not be registered in server {} ({}): the invite needs the "
                            "applications.commands scope.",
@@ -1458,7 +1627,7 @@ void Bot::interaction(const Json& data)
         } else {
             answer = "There was no approver.";
         }
-    } else if (!target || target == m_config.owner || target == m_me) {
+    } else if (!target || target == m_config.owner || target == m_me.load()) {
         answer = std::format("Name a member other than the owner and {}.", m_config.name);
     } else if (name == "trust") {
         const std::lock_guard lock(m_mutex);
@@ -2254,7 +2423,7 @@ std::optional<Target> Bot::target(Snowflake channel, Snowflake message)
     Target out;
     out.message = message;
     out.author = author;
-    out.own = author && author == m_me;
+    out.own = author && author == m_me.load();
     {
         const std::lock_guard lock(m_mutex);
         out.level = m_people.level(author);
@@ -2296,9 +2465,10 @@ Json Bot::postDirect(Snowflake channel, Snowflake replyTo, const std::string& te
         const std::string refused = m_direct.refusal(answering);
         // Away, a post that takes the interval waits its turn, behind those queued before it.
         if (m_away.away() && m_direct.takesInterval(answering)
-            && (refused.starts_with("the interval") || (refused.empty() && !m_away.queued().empty()))) {
+            && (refused.starts_with("the interval")
+                || (refused.empty() && (!m_away.queued().empty() || m_postingQueued)))) {
             const std::string mark = m_away.queue(channel, replyTo, text, paths);
-            const std::size_t ahead = m_away.queued().size() - 1;
+            const std::size_t ahead = m_away.queued().size() - 1 + (m_postingQueued ? 1 : 0);
             const std::int64_t at =
                 std::max(m_now(), m_direct.nextTurn()) + std::int64_t(ahead) * Away::AwayMinutes * 60;
             return {{"status", "queued"}, {"mark", mark}, {"goes_at", utcTime(at)}, {"ahead", ahead}};
@@ -2429,7 +2599,7 @@ Json Bot::freeze(const Json& arguments)
     if (!target.ok())
         throw ToolError(std::format("no message {} in channel {} ({})", message, channel, target.status));
     const Snowflake author = idOf(target.body.contains("author") ? target.body["author"] : Json(), "id");
-    if (!author || author == m_me)
+    if (!author || author == m_me.load())
         throw ToolError(std::format("that message has no author {} may ice", m_config.name));
     // The REST API's message has no guild_id: the channel has it.
     const auto info = channelInfo(channel);
@@ -2658,6 +2828,7 @@ void Bot::postQueued(const Waiting& waiting)
     {
         const std::lock_guard lock(m_mutex);
         m_ownMessages.insert(posted);
+        m_direct.record(std::nullopt);
     }
     meta["status"] = "sent";
     meta["message_id"] = std::to_string(posted);
@@ -2719,6 +2890,24 @@ void Bot::tick()
     std::optional<Snowflake> approverGone;
     std::optional<Waiting> due;
     std::vector<Waiting> held;
+    struct PostingGuard
+    {
+        std::recursive_mutex& mutex;
+        bool& active;
+        bool armed = false;
+        void release()
+        {
+            if (armed) {
+                const std::lock_guard lock(mutex);
+                active = false;
+                armed = false;
+            }
+        }
+        ~PostingGuard()
+        {
+            release();
+        }
+    } postingGuard{m_mutex, m_postingQueued};
     {
         const std::lock_guard lock(m_mutex);
         ranOut = m_away.ranOut();
@@ -2726,9 +2915,10 @@ void Bot::tick()
         if (ranOut)
             held = m_away.takeHeld("a draft");
         syncInterval();
-        if (!m_away.queued().empty() && m_direct.refusal(std::nullopt).empty()) {
+        if (!m_postingQueued && !m_away.queued().empty() && m_direct.refusal(std::nullopt).empty()) {
             due = m_away.takeQueued("posted");
-            m_direct.record(std::nullopt);
+            m_postingQueued = true;
+            postingGuard.armed = true;
         }
     }
     if (ranOut)
@@ -2738,8 +2928,10 @@ void Bot::tick()
     if (approverGone)
         notice(std::format("The approver {}'s time ran out: their answers count no more.", *approverGone),
                {{"approver", "none"}});
-    if (due)
+    if (due) {
         postQueued(*due);
+        postingGuard.release();
+    }
     releaseHeld(std::move(held));
     writeLine(ranOut || approverGone);
     if (onTick)

@@ -1030,8 +1030,7 @@ void Tavi::registerCommand(Snowflake guild)
                                          {"description",
                                           "Owner: each bot with its account, task, directory, pull requests and "
                                           "cooldown"}}})}};
-    const DiscordResult result = m_discord.call(
-        "PUT", std::format("/applications/{}/guilds/{}/commands", application, guild), Json::array({command}));
+    const DiscordResult result = m_discord.syncGuildCommands(application, guild, Json::array({command}));
     // A registration that failed is tried again when the server comes again.
     m_registered[guild] = result.ok();
     if (!result.ok())

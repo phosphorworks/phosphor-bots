@@ -172,7 +172,11 @@ private:
     std::vector<Upload> readFiles(const std::vector<std::string>& paths, bool checked) const;
     /// What the session may see of @p message: nothing for a stranger's.
     std::optional<nlohmann::json> visible(const nlohmann::json& message);
-    void message(const nlohmann::json& data);
+    void message(const nlohmann::json& data, bool edited = false);
+    void messageUpdate(const nlohmann::json& data);
+    /// Remembers the last seen content for @p id. For an edit, returns false when
+    /// the content matches what was already seen (e.g. an embed-only unfurl).
+    bool noteContent(Snowflake id, const std::string& content, bool edited);
     void reaction(const nlohmann::json& data);
     /// The owner's or the approver's check mark or cross on a permission card or a draft: whether it was one.
     bool answer(Snowflake user, Snowflake message, const std::string& emoji);
@@ -255,14 +259,13 @@ private:
     int m_lockFd = -1;
     std::thread m_lockWaiter;
 
-    std::mutex m_restMutex; ///< Discord's client is for one thread at a time
     std::recursive_mutex m_mutex; ///< the rest of the state
     std::condition_variable_any m_changed;
     People m_people;
     DirectPolicy m_direct;
     Away m_away;
-    Snowflake m_me = 0;
-    Snowflake m_application = 0;
+    std::atomic<Snowflake> m_me{0};
+    std::atomic<Snowflake> m_application{0};
     Snowflake m_dm = 0;
     std::map<Snowflake, Channel> m_channels;
     std::map<Snowflake, Draft> m_drafts;
@@ -270,8 +273,11 @@ private:
     std::deque<Event> m_events; ///< the last events for discord_next
     std::uint64_t m_nextEventSeq = 0;
     std::set<Snowflake> m_ownMessages;
+    std::map<Snowflake, std::string> m_seenContent; ///< message -> last seen content, to ignore no-op updates
+    std::deque<Snowflake> m_seenContentOrder;
     std::set<Snowflake> m_strangerDms; ///< told the session once each
     std::set<Snowflake> m_registered;
+    bool m_postingQueued = false;
     std::map<Snowflake, std::int64_t> m_greeted; ///< a stranger's last greeting
     std::map<Snowflake, std::int64_t> m_introduced; ///< an asker's last introduce answered, within the hour
     std::deque<std::int64_t> m_greetings; ///< everyone's, of the last hour

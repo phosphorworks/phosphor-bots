@@ -55,8 +55,9 @@ public:
     std::vector<std::string> receive(const std::string& text, TimePoint now);
     /// Time passed. Returns the payloads to send (a heartbeat when due).
     std::vector<std::string> tick(TimePoint now);
-    /// Discord closed the connection with @p code (0: no close frame).
-    void closed(int code);
+    /// Discord closed the connection with @p code (0: no close frame) and optional
+    /// close @p reason.
+    void closed(int code, std::string reason = {}, std::optional<TimePoint> now = std::nullopt);
 
     /// When tick() next has something to do.
     TimePoint nextDeadline() const;
@@ -104,7 +105,8 @@ public:
     std::deque<GatewayEvent> takeEvents();
 
 private:
-    void reconnect(std::string reason, bool keepSession);
+    void reconnect(std::string reason, bool keepSession, int closeCode = 0,
+                   std::optional<TimePoint> now = std::nullopt);
     std::string heartbeat() const;
 
     std::string m_token;
@@ -119,6 +121,10 @@ private:
     std::optional<TimePoint> m_nextHeartbeat;
     bool m_acknowledged = true;
     bool m_ready = false;
+    bool m_everReady = false;
+    bool m_disconnected = false;
+    std::optional<TimePoint> m_disconnectedAt;
+    std::string m_disconnectReason;
     bool m_reconnect = false;
     std::chrono::milliseconds m_delay{0};
     std::string m_reason;

@@ -58,6 +58,23 @@ TEST(Direct, AllowedAndOwnPostsTakeTheInterval)
     EXPECT_EQ(policy.describe(from(Level::Owner)), "direct, 3 left");
 }
 
+TEST(Direct, AgentPostsTakeTheInterval)
+{
+    std::int64_t now = 1'000'000;
+    DirectPolicy policy(std::chrono::minutes(30), "", [&] {
+        return now;
+    });
+    const Target agent = from(Level::Agent, 42);
+    EXPECT_TRUE(policy.takesInterval(agent));
+    EXPECT_EQ(policy.left(agent), -1);
+    EXPECT_EQ(policy.refusal(agent), "");
+    policy.record(agent);
+    EXPECT_NE(policy.refusal(agent).find("the interval"), std::string::npos);
+    EXPECT_NE(policy.refusal(std::nullopt).find("the interval"), std::string::npos) << "shares the interval";
+    now += 1800;
+    EXPECT_EQ(policy.refusal(agent), "");
+}
+
 TEST(Direct, StrangersCautionsAndOtherDmsAreDraftsOnly)
 {
     DirectPolicy policy(std::chrono::minutes(30), "");
