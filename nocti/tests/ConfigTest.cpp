@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "Config.h"
+#include "TestDir.h"
 
 #include <gtest/gtest.h>
 
 #include <filesystem>
+#include <format>
 #include <functional>
 #include <fstream>
 #include <stdexcept>
@@ -301,4 +303,81 @@ TEST(NoctiConfig, TheTaskListKeys)
     EXPECT_NE(refused("NOCTI_CLAUDE_CONFIG_DIR", "~/.claude-phee").find("absolute"), std::string::npos);
     EXPECT_NE(refused("NOCTI_PREHARNESS_RULES", "preharness-rules.json").find("absolute"), std::string::npos);
     EXPECT_NE(refused("NOCTI_FLEET_REFRESH", "yes").find("NOCTI_FLEET_REFRESH"), std::string::npos);
+}
+
+TEST(NoctiConfig, TheFluxerBridgeKeysAndSecretFileChecks)
+{
+    const std::map<std::string, std::string> base = {{"NOCTI_TOKEN", "t"}, {"NOCTI_OWNER", "42"}};
+    auto good = base;
+    good["NOCTI_BRIDGE_URL"] = "https://bridge.example:8766/";
+    good["NOCTI_BRIDGE_SECRET"] = "/tmp/bridge.secret";
+    const Config parsed = parseConfig(good);
+    EXPECT_EQ(parsed.bridgeUrl, "https://bridge.example:8766");
+    EXPECT_EQ(parsed.bridgeSecretPath, "/tmp/bridge.secret");
+
+    auto loopback = base;
+    loopback["NOCTI_BRIDGE_URL"] = "http://127.0.0.1:8766/";
+    loopback["NOCTI_BRIDGE_SECRET"] = "/tmp/bridge.secret";
+    EXPECT_EQ(parseConfig(loopback).bridgeUrl, "http://127.0.0.1:8766");
+
+    // Must set both or neither.
+    auto urlOnly = base;
+    urlOnly["NOCTI_BRIDGE_URL"] = "https://bridge.example:8766";
+    EXPECT_NE(failure([&] {
+                  parseConfig(urlOnly);
+              }).find("NOCTI_BRIDGE_SECRET"),
+              std::string::npos);
+    auto secretOnly = base;
+    secretOnly["NOCTI_BRIDGE_SECRET"] = "/tmp/bridge.secret";
+    EXPECT_NE(failure([&] {
+                  parseConfig(secretOnly);
+              }).find("NOCTI_BRIDGE_URL"),
+              std::string::npos);
+
+    // Remote plain HTTP or paths are rejected.
+    auto plainHttp = good;
+    plainHttp["NOCTI_BRIDGE_URL"] = "http://bridge.example:8766";
+    EXPECT_NE(failure([&] {
+                  parseConfig(plainHttp);
+              }).find("NOCTI_BRIDGE_URL"),
+              std::string::npos);
+    auto withPath = good;
+    withPath["NOCTI_BRIDGE_URL"] = "https://bridge.example:8766/bridged";
+    EXPECT_NE(failure([&] {
+                  parseConfig(withPath);
+              }).find("NOCTI_BRIDGE_URL"),
+              std::string::npos);
+    auto relative = good;
+    relative["NOCTI_BRIDGE_SECRET"] = "bridge.secret";
+    EXPECT_NE(failure([&] {
+                  parseConfig(relative);
+              }).find("absolute"),
+              std::string::npos);
+
+    // loadConfig verifies 0600 permissions and >= 32 bytes.
+    const TestDir dir("bridge-config");
+    const std::string secretFile = dir.file("bridge.secret");
+    const std::string envFile = dir.file("nocti.env");
+    const std::string envText = std::format(
+        "NOCTI_TOKEN=t\nNOCTI_OWNER=42\nNOCTI_BRIDGE_URL=https://bridge.example:8766\nNOCTI_BRIDGE_SECRET={}\n",
+        secretFile);
+    dir.write("nocti.env", envText);
+    ::chmod(envFile.c_str(), 0600);
+    dir.write("bridge.secret", std::string(64, 'k') + "\n");
+    ::chmod(secretFile.c_str(), 0600);
+    const Config loaded = loadConfig(envFile);
+    EXPECT_EQ(loaded.bridgeSecret, std::string(64, 'k'));
+
+    ::chmod(secretFile.c_str(), 0640);
+    EXPECT_NE(failure([&] {
+                  loadConfig(envFile);
+              }).find("mode 640"),
+              std::string::npos);
+
+    dir.write("bridge.secret", "too-short\n");
+    ::chmod(secretFile.c_str(), 0600);
+    EXPECT_NE(failure([&] {
+                  loadConfig(envFile);
+              }).find("32"),
+              std::string::npos);
 }

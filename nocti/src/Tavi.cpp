@@ -101,6 +101,7 @@ Tavi::Tavi(Config config, Sources sources)
                        [](std::chrono::milliseconds) {
                            throw std::runtime_error("no time to wait");
                        })
+    , m_bridge(m_config.bridgeUrl, m_config.bridgeSecret, m_sources.discord, m_sources.now)
 {
     m_since = now();
     if (!m_config.stateDir.empty()) {
@@ -423,8 +424,10 @@ void Tavi::handle(const GatewayEvent& event)
     if (!read.contains(event.type))
         return;
     // The messages and the reactions of other people are nothing to the router: they do not fill the queue.
+    // Bridged webhook messages wait for the worker thread to ask the bridge who wrote them.
     if (event.type == "MESSAGE_CREATE"
-        && idOf(event.data.contains("author") ? event.data["author"] : Json(), "id") != m_config.owner)
+        && idOf(event.data.contains("author") ? event.data["author"] : Json(), "id") != m_config.owner
+        && !(m_bridge.enabled() && event.data.is_object() && event.data.contains("webhook_id")))
         return;
     if (event.type == "MESSAGE_REACTION_ADD" && idOf(event.data, "user_id") != m_config.owner)
         return;
@@ -545,15 +548,23 @@ void Tavi::wrote()
 
 void Tavi::message(const Json& data)
 {
-    if (!data.is_object() || data.contains("webhook_id") || !data.contains("guild_id"))
+    if (!data.is_object() || !data.contains("guild_id"))
         return;
+    Json effective = data;
+    if (data.contains("webhook_id")) {
+        if (!m_bridge.enabled())
+            return;
+        effective = m_bridge.resolve(data);
+        if (effective.contains("webhook_id"))
+            return;
+    }
     // A plain message or a reply. Discord also writes messages in the owner's name, such as "started a thread".
-    if (const int type = data.value("type", 0); type != 0 && type != 19)
+    if (const int type = effective.value("type", 0); type != 0 && type != 19)
         return;
-    const Snowflake author = idOf(data.contains("author") ? data["author"] : Json(), "id");
-    const Snowflake channel = idOf(data, "channel_id");
-    const Snowflake id = idOf(data, "id");
-    const Snowflake guild = idOf(data, "guild_id");
+    const Snowflake author = idOf(effective.contains("author") ? effective["author"] : Json(), "id");
+    const Snowflake channel = idOf(effective, "channel_id");
+    const Snowflake id = idOf(effective, "id");
+    const Snowflake guild = idOf(effective, "guild_id");
     if (!channel || !id || author != m_config.owner)
         return;
     const auto info = channelInfo(channel);
@@ -564,7 +575,7 @@ void Tavi::message(const Json& data)
         m_live[id] = channel;
     m_opened = false;
     try {
-        route(data, channel, id, guild, *info);
+        route(effective, channel, id, guild, *info);
     } catch (const std::exception& problem) {
         Log::info(m_config.bot, "a message was not routed: {}", problem.what());
         // The task list gave no answer, or refused the task. The message is kept, and the next list of the
@@ -940,12 +951,20 @@ void Tavi::reportMissed()
                 const Snowflake id = idOf(message, "id");
                 // Every message moves the place on, also one of another author.
                 newest = std::max(newest, id);
-                if (idOf(message.contains("author") ? message["author"] : Json(), "id") != m_config.owner)
+                Json effective = message;
+                if (effective.contains("webhook_id")) {
+                    if (!m_bridge.enabled())
+                        continue;
+                    effective = m_bridge.resolve(effective);
+                    if (effective.contains("webhook_id"))
+                        continue;
+                }
+                if (idOf(effective.contains("author") ? effective["author"] : Json(), "id") != m_config.owner)
                     continue;
-                const int type = message.value("type", 0);
+                const int type = effective.value("type", 0);
                 // A reply to a bot and a mention of a bot reached that bot.
                 if ((type == 0 || type == 19) && !sinceStart(id) && !m_live.contains(id) && !listed.contains(id)
-                    && replyBot(message).empty() && mentionBot(message).empty())
+                    && replyBot(effective).empty() && mentionBot(effective).empty())
                     found.emplace_back(id, link(entry.second, channel, id));
             }
             const bool more = result.body.size() == 100 && newest != cursor;

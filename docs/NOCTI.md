@@ -74,7 +74,7 @@ or a custom JSON file. The command exits 0 on pass, 1 on failure, and 2 on inval
 | `discord_react(channel, message, emoji)` | `seen`, `working`, `done`, `agreed`, `cannot` or `unclear` (or 👀 ⏳ ✅ 👍 ❌ ❓), at once, on a message the session may read: the persona's server emoji where the bot finds it, else the Unicode one. `working` takes `seen` off. `done`, `cannot` and `unclear` take `seen` and `working` off |
 | `discord_unreact(channel, message, emoji)` | takes one of those off |
 | `discord_quick(channel, reply_to, emoji)` | answers a message the session may read with one of those emojis alone, as a reply that pings no one, at once and with no draft: it carries no text |
-| `discord_attachments(channel, message)` | saves the files of a message the session may read to `~/.cache/nocti/<channel>/<message>/` (folders 700, files 600, 64 MiB each at most) |
+| `discord_attachments(channel, message)` | saves the files of a message the session may read (or a message let through by the owner or a trusted user's reply, including bridged Fluxer attachments and Fluxer CDN media links) to `~/.cache/nocti/<channel>/<message>/` (folders 700, files 600, 64 MiB each at most) |
 | `discord_allowed()` | who the owner trusts and allowed, and until when, and the agents (`trust=agent`) with their weight |
 | `discord_freeze(channel, message, kind)` | ices the author of a message that tried what the session refuses (below) |
 | `discord_cancel(mark)` | takes back a post queued for its turn or held until the owner is home, before it goes; one that left already is an error saying how |
@@ -1336,6 +1336,8 @@ portal shows no default install settings to save.
    | `NOCTI_CLAUDE_CONFIG_DIR` | the `CLAUDE_CONFIG_DIR` of the session that starts the bot, else the default directory of Claude Code | the configuration directory of the bot's Claude Code sessions, as an absolute path. The verifier of another bot's task uses it to run on this bot's account (see [The verifier](#the-verifier)) |
    | `NOCTI_WORK_ROOT` | found from a task's directory | the folder that holds the repositories, as an absolute path |
    | `NOCTI_PREHARNESS_RULES` | none | optional JSON rule file for inbound pre-harness checks, as an absolute path. Invalid files fall back to the built-in rules |
+   | `NOCTI_BRIDGE_URL` | none | base URL of Fluxcord's links service (`https://host[:port]` or loopback `http://127.0.0.1` / `localhost` / `[::1]`, no path). Requires `NOCTI_BRIDGE_SECRET`. Resolves bridged Fluxer webhook messages to their linked Discord accounts with two-way HMAC-SHA256 |
+   | `NOCTI_BRIDGE_SECRET` | none | absolute path to a mode `600` file holding the shared HMAC secret (32 or more bytes) for `NOCTI_BRIDGE_URL`. Requires `NOCTI_BRIDGE_URL` |
    | `NOCTI_FLEET_REFRESH` | `1` | `0`: the bot does not run `aglow run agent-fleet refresh` after a write to the task list |
    | `NOCTI_ROUTE_BOTS` | none (needed for a router) | the bots that a router gives tasks to, as `bot:user:agent` separated by commas: the id of the bot, the user id of its Discord account, and `claude` or `agy` |
    | `NOCTI_ROUTE_ROLES` | none | for a router: the roles that the worker bots answer to (their `NOCTI_ROLES`). The router does not route a message that mentions one |

@@ -385,6 +385,8 @@ std::string Bot::instructions(const Config& config, const std::string& client)
             config.name, config.command, config.owner, scope, subagent, shellBg);
     }
     // The voice itself is in discord_post's description: clients show a tool's description whole.
+    if (!config.bridgeUrl.empty())
+        out += "\n\nBridged Fluxer messages resolved to a linked Discord account carry via and fluxer metadata.";
     if (!config.persona.voice.empty())
         out += std::format(
             "\n\nThe owner gave {0} a voice. Write every post of {0} in it: it is in discord_post's "
@@ -398,6 +400,7 @@ Bot::Bot(Config config, HttpTransport transport, McpServer& mcp, People::Now now
     : m_config(std::move(config))
     , m_discord(m_config.token, discordUserAgent("nocti", Version), transport)
     , m_fetch(transport)
+    , m_bridge(m_config.bridgeUrl, m_config.bridgeSecret, m_fetch, now)
     , m_mcp(mcp)
     , m_now(now ? std::move(now) : People::Now(unixNow))
     , m_people(m_config.owner, m_config.trusted,
@@ -765,6 +768,12 @@ std::vector<Upload> Bot::readFiles(const std::vector<std::string>& paths, bool c
         for (const auto& folder : closed)
             if (inside(path, folder))
                 throw ToolError(std::format("{}: files under {} never go out", given, folder.string()));
+        if (!m_config.bridgeSecretPath.empty()) {
+            const fs::path secretPath = fs::weakly_canonical(m_config.bridgeSecretPath, error);
+            if (!error && !secretPath.empty() && path == secretPath)
+                throw ToolError(std::format("{}: holds the bridge secret; it never goes out", given));
+            error.clear();
+        }
         if (secretName(asked.filename().string()) || secretName(path.filename().string()))
             throw ToolError(std::format("{}: its name says it holds a key or a secret; it never goes out", given));
         const std::uintmax_t size = fs::file_size(path, error);
@@ -893,11 +902,121 @@ void Bot::notice(const std::string& text, std::map<std::string, std::string> met
     emit(text, std::move(meta));
 }
 
+std::string Bot::userName(Snowflake user)
+{
+    if (!user)
+        return {};
+    {
+        const std::lock_guard lock(m_mutex);
+        if (const auto found = m_userNames.find(user); found != m_userNames.end())
+            return found->second;
+    }
+    const DiscordResult result = rest("GET", std::format("/users/{}", user));
+    if (!result.ok() || !result.body.is_object())
+        return std::to_string(user);
+    std::string name = displayName(result.body);
+    if (name.empty())
+        name = std::to_string(user);
+    {
+        const std::lock_guard lock(m_mutex);
+        if (m_userNames.size() >= KeptNames && !m_userNames.contains(user))
+            m_userNames.erase(m_userNames.begin());
+        m_userNames[user] = name;
+    }
+    noteName(result.body);
+    return name;
+}
+
+Json Bot::resolveBridged(const Json& message)
+{
+    if (!m_bridge.enabled() || !message.is_object() || !message.contains("webhook_id"))
+        return message;
+    return m_bridge.resolve(message, [this](Snowflake user) {
+        return userName(user);
+    });
+}
+
+void Bot::rememberLetThrough(Snowflake message)
+{
+    if (!message)
+        return;
+    const std::lock_guard lock(m_mutex);
+    if (!m_letThrough.insert(message).second)
+        return;
+    m_letThroughOrder.push_back(message);
+    while (m_letThroughOrder.size() > KeptSeenContent) {
+        m_letThrough.erase(m_letThroughOrder.front());
+        m_letThroughOrder.pop_front();
+    }
+}
+
+bool Bot::mayOpenAttachments(Snowflake channel, Snowflake messageId, const Json& resolved)
+{
+    if (visible(resolved))
+        return true;
+    {
+        const std::lock_guard lock(m_mutex);
+        if (m_letThrough.contains(messageId))
+            return true;
+    }
+    // Check whether the owner or a trusted user replied to this message mentioning the bot.
+    const DiscordResult later =
+        rest("GET", std::format("/channels/{}/messages?after={}&limit=100", channel, messageId));
+    if (!later.ok() || !later.body.is_array())
+        return false;
+    const std::string targetId = std::to_string(messageId);
+    const Snowflake targetAuthor =
+        resolved.contains("author") && resolved["author"].is_object() ? idOf(resolved["author"], "id") : 0;
+    const bool targetIsWebhook = resolved.contains("webhook_id");
+    for (const auto& rawReply : later.body) {
+        if (!rawReply.is_object())
+            continue;
+        const Json reply = resolveBridged(rawReply);
+        if (reply.contains("webhook_id"))
+            continue;
+        if (!reply.contains("message_reference") || !reply["message_reference"].is_object())
+            continue;
+        if (reply["message_reference"].value("message_id", "") != targetId)
+            continue;
+        if (!mentions(reply))
+            continue;
+        const Snowflake replyAuthor =
+            reply.contains("author") && reply["author"].is_object() ? idOf(reply["author"], "id") : 0;
+        if (!replyAuthor)
+            continue;
+        Level replyLevel;
+        bool replyIced = false;
+        bool targetIced = false;
+        {
+            const std::lock_guard lock(m_mutex);
+            replyLevel = m_people.level(replyAuthor);
+            replyIced = m_people.iced(replyAuthor).has_value();
+            targetIced = !targetIsWebhook && targetAuthor && m_people.iced(targetAuthor).has_value();
+        }
+        if (replyIced)
+            continue;
+        if (replyLevel == Level::Owner)
+            return true;
+        if (replyLevel == Level::Trusted) {
+            if (targetIced)
+                continue;
+            const auto verdict = Preharness::inbound(resolved.value("content", ""), false, preharnessRules());
+            if (!verdict.reject.empty())
+                continue;
+            return true;
+        }
+    }
+    return false;
+}
+
 std::optional<Json> Bot::visible(const Json& message)
 {
     if (!message.is_object())
         return std::nullopt;
-    const Json& author = message.contains("author") ? message["author"] : Json();
+    const Json resolved = resolveBridged(message);
+    if (resolved.contains("webhook_id"))
+        return std::nullopt;
+    const Json& author = resolved.contains("author") ? resolved["author"] : Json();
     const Snowflake authorId = idOf(author, "id");
     const bool own = authorId && authorId == m_me.load();
     Level level;
@@ -912,11 +1031,11 @@ std::optional<Json> Bot::visible(const Json& message)
         if (m_people.iced(authorId))
             return std::nullopt;
     }
-    const std::string text = message.value("content", "");
-    Json out = {{"id", message.value("id", "")},
+    const std::string text = resolved.value("content", "");
+    Json out = {{"id", resolved.value("id", "")},
                 {"author", displayName(author)},
                 {"author_id", std::to_string(authorId)},
-                {"time", message.value("timestamp", "")},
+                {"time", resolved.value("timestamp", "")},
                 {"text", text}};
     if (own) {
         out["trust"] = m_config.name;
@@ -929,11 +1048,19 @@ std::optional<Json> Bot::visible(const Json& message)
         if (!verdict.cautions.empty())
             out["caution"] = verdict.cautions;
     }
-    if (message.contains("message_reference") && message["message_reference"].is_object())
-        out["reply_to"] = message["message_reference"].value("message_id", "");
-    if (message.contains("attachments") && message["attachments"].is_array() && !message["attachments"].empty()) {
+    if (resolved.contains("_bridged") && resolved["_bridged"].is_object()) {
+        const auto& bridged = resolved["_bridged"];
+        if (bridged.contains("via") && bridged["via"].is_string())
+            out["via"] = bridged["via"];
+        if (bridged.contains("fluxer") && bridged["fluxer"].is_string())
+            out["fluxer"] = bridged["fluxer"];
+    }
+    if (resolved.contains("message_reference") && resolved["message_reference"].is_object())
+        out["reply_to"] = resolved["message_reference"].value("message_id", "");
+    const Json allAttachments = Bridge::messageAttachments(resolved);
+    if (!allAttachments.empty()) {
         Json names = Json::array();
-        for (const auto& attachment : message["attachments"])
+        for (const auto& attachment : allAttachments)
             names.push_back(attachment.value("filename", "file"));
         out["attachments"] = names;
     }
@@ -1073,7 +1200,7 @@ bool Bot::noteContent(Snowflake id, const std::string& content, bool edited)
 
 void Bot::messageUpdate(const Json& data)
 {
-    if (!data.is_object() || data.contains("webhook_id"))
+    if (!data.is_object() || (data.contains("webhook_id") && !m_bridge.enabled()))
         return;
     // Ignore embed-only unfurls, pins and flag updates: real edits carry a
     // non-empty edited_timestamp together with author and content.
@@ -1087,9 +1214,14 @@ void Bot::messageUpdate(const Json& data)
     message(data, true);
 }
 
-void Bot::message(const Json& data, bool edited)
+void Bot::message(const Json& rawData, bool edited)
 {
-    if (!data.is_object() || data.contains("webhook_id"))
+    if (!rawData.is_object())
+        return;
+    if (rawData.contains("webhook_id") && !m_bridge.enabled())
+        return;
+    const Json data = rawData.contains("webhook_id") ? resolveBridged(rawData) : rawData;
+    if (data.contains("webhook_id"))
         return;
     const Json& author = data.contains("author") ? data["author"] : Json();
     const Snowflake authorId = idOf(author, "id");
@@ -1170,6 +1302,8 @@ void Bot::message(const Json& data, bool edited)
             }
         }
     }
+    if (referenced.is_object() && referenced.contains("webhook_id"))
+        referenced = resolveBridged(referenced);
     const Snowflake referencedAuthor =
         referenced.is_object() && referenced.contains("author") ? idOf(referenced["author"], "id") : 0;
     const bool addressed = dm || mentioned || replyToOwn || (referencedAuthor && referencedAuthor == me);
@@ -1254,6 +1388,9 @@ void Bot::message(const Json& data, bool edited)
     // message it answers, whoever wrote it: that is how a stranger is let through.
     std::string content = text;
     std::string letThrough;
+    std::size_t quotedAttachments = 0;
+    std::string quotedVia;
+    std::string quotedFluxer;
     if (mentioned && referenced.is_object() && referencedAuthor != me
         && (level == Level::Owner || level == Level::Trusted)) {
         const auto quoted = Preharness::inbound(referenced.value("content", ""), false, preharnessRules());
@@ -1263,6 +1400,13 @@ void Bot::message(const Json& data, bool edited)
                                    referencedAuthor, referenced.value("content", ""));
             letThrough =
                 level == Level::Owner ? "the owner" : std::format("{} ({}), trusted", displayName(author), authorId);
+            if (const Snowflake quotedId = idOf(referenced, "id"))
+                rememberLetThrough(quotedId);
+            quotedAttachments = Bridge::messageAttachments(referenced).size();
+            if (referenced.contains("_bridged") && referenced["_bridged"].is_object()) {
+                quotedVia = referenced["_bridged"].value("via", "");
+                quotedFluxer = referenced["_bridged"].value("fluxer", "");
+            }
         } else {
             content += std::format("\n\n[It replies to a message of {} that the pre-harness rejects: {}]",
                                    referencedAuthor, quoted.reject);
@@ -1278,6 +1422,18 @@ void Bot::message(const Json& data, bool edited)
         {"heard", heard},
         {"let_through_by", letThrough},
     };
+    if (data.contains("_bridged") && data["_bridged"].is_object()) {
+        if (const std::string via = data["_bridged"].value("via", ""); !via.empty())
+            meta["via"] = via;
+        if (const std::string fluxer = data["_bridged"].value("fluxer", ""); !fluxer.empty())
+            meta["fluxer"] = fluxer;
+    }
+    if (!quotedVia.empty())
+        meta["quoted_via"] = quotedVia;
+    if (!quotedFluxer.empty())
+        meta["quoted_fluxer"] = quotedFluxer;
+    if (quotedAttachments > 0)
+        meta["quoted_attachments"] = std::to_string(quotedAttachments);
     if (edited)
         meta["edited"] = "true";
     {
@@ -3071,7 +3227,8 @@ Json Bot::attachments(const Json& arguments)
     const DiscordResult target = rest("GET", std::format("/channels/{}/messages/{}", channel, message));
     if (!target.ok())
         throw ToolError(std::format("no message {} in channel {} ({})", message, channel, target.status));
-    if (!visible(target.body))
+    const Json resolved = resolveBridged(target.body);
+    if (!mayOpenAttachments(channel, message, resolved))
         throw ToolError("that message is a stranger's: the session may not open its files");
     const std::string folder = std::format("{}/{}/{}", m_config.cacheDir, channel, message);
     std::error_code error;
@@ -3083,7 +3240,8 @@ Json Bot::attachments(const Json& arguments)
             break;
     }
     Json saved = Json::array();
-    for (const auto& attachment : target.body.value("attachments", Json::array())) {
+    const Json allAttachments = Bridge::messageAttachments(resolved);
+    for (const auto& attachment : allAttachments) {
         const std::string name = fileName(attachment.value("filename", "file"));
         Json entry = {{"name", attachment.value("filename", "file")},
                       {"type", attachment.value("content_type", "")},
@@ -3101,10 +3259,15 @@ Json Bot::attachments(const Json& arguments)
             HttpRequest request;
             request.url = attachment.value("url", "");
             const HttpResponse response = request.url.starts_with("https://") ? m_fetch(request) : HttpResponse{};
-            if (response.status == 200 && writeFileAtomically(path, response.body, m_config.bot.c_str()))
+            if (response.status == 200 && response.body.size() > MaxAttachment) {
+                entry["not_saved"] = "over 64 MiB";
+            } else if (response.status == 200 && writeFileAtomically(path, response.body, m_config.bot.c_str())) {
                 entry["path"] = path;
-            else
+                if (entry["size"].get<long long>() == 0)
+                    entry["size"] = static_cast<long long>(response.body.size());
+            } else {
                 entry["not_saved"] = std::format("the CDN answered {}", response.status);
+            }
         }
         saved.push_back(std::move(entry));
     }
@@ -3118,7 +3281,8 @@ std::optional<Target> Bot::target(Snowflake channel, Snowflake message)
     const DiscordResult result = rest("GET", std::format("/channels/{}/messages/{}", channel, message));
     if (!result.ok())
         throw ToolError(std::format("no message {} in channel {} ({})", message, channel, result.status));
-    const Snowflake author = idOf(result.body.contains("author") ? result.body["author"] : Json(), "id");
+    const Json resolved = resolveBridged(result.body);
+    const Snowflake author = idOf(resolved.contains("author") ? resolved["author"] : Json(), "id");
     Target out;
     out.message = message;
     out.author = author;
@@ -3128,7 +3292,7 @@ std::optional<Target> Bot::target(Snowflake channel, Snowflake message)
         out.level = m_people.level(author);
     }
     const auto verdict =
-        Preharness::inbound(result.body.value("content", ""), out.level == Level::Owner, preharnessRules());
+        Preharness::inbound(resolved.value("content", ""), out.level == Level::Owner, preharnessRules());
     out.caution = !out.own && (!verdict.cautions.empty() || !verdict.reject.empty());
     out.ownerDm = channel == ownerDm();
     // A message of the REST API carries no guild_id: the channel's type says

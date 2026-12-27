@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Away.h"
+#include "Bridge.h"
 #include "Common.h"
 #include "Config.h"
 #include "Direct.h"
@@ -199,6 +200,15 @@ private:
     std::vector<Upload> readFiles(const std::vector<std::string>& paths, bool checked) const;
     /// What the session may see of @p message: nothing for a stranger's.
     std::optional<nlohmann::json> visible(const nlohmann::json& message);
+    /// Resolves a bridged Fluxer webhook message through m_bridge when configured.
+    nlohmann::json resolveBridged(const nlohmann::json& message);
+    /// Resolves and caches a Discord user's display name for bridged authors.
+    std::string userName(Snowflake user);
+    /// Remembers a message ID let through by an owner or trusted reply so its attachments can be opened.
+    void rememberLetThrough(Snowflake message);
+    /// Whether the session may open attachments of @p message in @p channel (visible, let through live, or let through
+    /// by a later reply from the owner or a trusted user mentioning the bot).
+    bool mayOpenAttachments(Snowflake channel, Snowflake messageId, const nlohmann::json& resolved);
     void message(const nlohmann::json& data, bool edited = false);
     void messageUpdate(const nlohmann::json& data);
     /// Remembers the last seen content for @p id. For an edit, returns false when
@@ -303,6 +313,7 @@ private:
     std::string m_preharnessError;
     Discord m_discord;
     HttpTransport m_fetch;
+    Bridge m_bridge;
     McpServer& m_mcp;
     People::Now m_now;
     std::atomic<bool> m_passive = false;
@@ -351,6 +362,9 @@ private:
     std::map<Snowflake, std::string> m_permissionCards; ///< a card -> its prompt
     std::map<Snowflake, std::string> m_tones; ///< a channel -> playful or serious
     std::map<std::string, Snowflake> m_names; ///< a lowercased user name or display name -> the user, for tagNames
+    std::map<Snowflake, std::string> m_userNames; ///< Discord user id -> cached display name for bridged authors
+    std::set<Snowflake> m_letThrough; ///< message IDs let through by owner/trusted replies (for attachments)
+    std::deque<Snowflake> m_letThroughOrder;
     std::map<Snowflake, std::map<std::string, Snowflake>> m_emojis; ///< a server, or Application -> its emojis, by name
     std::map<Snowflake, std::int64_t> m_emojisAsked; ///< a server, or Application -> when last asked of Discord
     std::string m_line;

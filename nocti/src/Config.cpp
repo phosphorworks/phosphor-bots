@@ -5,6 +5,7 @@
 
 #include <algorithm>
 
+#include "Bridge.h"
 #include "Card.h"
 #include "Files.h"
 #include "Outbound.h"
@@ -53,6 +54,8 @@ const Bots::KnownKeys KnownKeys = {"NOCTI_TOKEN",
                                    "NOCTI_ROUTE_ROLES",
                                    "NOCTI_CLAUDE_CONFIG_DIR",
                                    "NOCTI_PREHARNESS_RULES",
+                                   "NOCTI_BRIDGE_URL",
+                                   "NOCTI_BRIDGE_SECRET",
                                    "NOCTI_ROUTE_SCORE"};
 
 /// The roles a bot can take in a task (NOCTI_TASK_ROLES, and the names of NOCTI_MODELS).
@@ -233,11 +236,28 @@ Config parseConfig(const std::map<std::string, std::string>& values, const std::
     config.workRoot = get("NOCTI_WORK_ROOT");
     config.claudeConfigDir = get("NOCTI_CLAUDE_CONFIG_DIR");
     config.preharnessRules = get("NOCTI_PREHARNESS_RULES");
+    const std::string rawBridgeUrl = get("NOCTI_BRIDGE_URL");
+    config.bridgeSecretPath = get("NOCTI_BRIDGE_SECRET");
+    if (rawBridgeUrl.empty() != config.bridgeSecretPath.empty()) {
+        const char* missing = rawBridgeUrl.empty() ? "NOCTI_BRIDGE_URL" : "NOCTI_BRIDGE_SECRET";
+        const char* given = rawBridgeUrl.empty() ? "NOCTI_BRIDGE_SECRET" : "NOCTI_BRIDGE_URL";
+        settingError(missing,
+                     std::format("{} is set and {} is not: the bridge needs both, or neither", given, missing));
+    }
+    if (!rawBridgeUrl.empty()) {
+        const std::string normalized = Bridge::normalizeUrl(rawBridgeUrl);
+        if (normalized.empty())
+            settingError("NOCTI_BRIDGE_URL",
+                         std::format("\"{}\" is not https://host[:port] or loopback http://host[:port] with no path",
+                                     rawBridgeUrl));
+        config.bridgeUrl = normalized;
+    }
     for (const auto& [key, path] : {std::pair{"NOCTI_TASKS_DB", config.tasksDb},
                                     {"NOCTI_IPC_DIR", config.ipcDir},
                                     {"NOCTI_WORK_ROOT", config.workRoot},
                                     {"NOCTI_CLAUDE_CONFIG_DIR", config.claudeConfigDir},
-                                    {"NOCTI_PREHARNESS_RULES", config.preharnessRules}})
+                                    {"NOCTI_PREHARNESS_RULES", config.preharnessRules},
+                                    {"NOCTI_BRIDGE_SECRET", config.bridgeSecretPath}})
         if (!path.empty() && path.front() != '/')
             settingError(key, std::format("\"{}\" is not an absolute path", path));
     if (const auto refresh = get("NOCTI_FLEET_REFRESH"); !refresh.empty())
@@ -339,6 +359,22 @@ Config loadConfig(const std::string& path, const std::string& bot)
             fail(std::format("NOCTI_CARD: {}: its introduction hits the outbound rule {} (line {}, column {})",
                              card.string(), hits[0].rule, hits[0].line, hits[0].column));
         config.card = *cardText;
+    }
+    if (!config.bridgeSecretPath.empty()) {
+        struct stat secretStatus{};
+        if (::stat(config.bridgeSecretPath.c_str(), &secretStatus) != 0)
+            fail(std::format("NOCTI_BRIDGE_SECRET: {}: no such file", config.bridgeSecretPath));
+        if (secretStatus.st_mode & 077)
+            fail(std::format("NOCTI_BRIDGE_SECRET: {}: mode {:o}, which other users may read; chmod 600 it",
+                             config.bridgeSecretPath, secretStatus.st_mode & 0777));
+        const auto secretText = readFile(config.bridgeSecretPath, &error);
+        if (!secretText)
+            fail(std::format("NOCTI_BRIDGE_SECRET: {}: {}", config.bridgeSecretPath, error));
+        const std::string trimmed = trim(*secretText);
+        if (trimmed.size() < Bridge::MinSecretLength)
+            fail(std::format("NOCTI_BRIDGE_SECRET: {}: holds {} bytes; the secret needs {} or more",
+                             config.bridgeSecretPath, trimmed.size(), Bridge::MinSecretLength));
+        config.bridgeSecret = trimmed;
     }
     const std::string state = environment("XDG_STATE_HOME");
     const std::string cache = environment("XDG_CACHE_HOME");

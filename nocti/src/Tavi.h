@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "Bridge.h"
 #include "Config.h"
 #include "Discord.h"
 #include "Fleet.h"
@@ -152,6 +153,7 @@ private:
     Sources m_sources;
     Bots::Discord m_discord; ///< for the worker thread
     Bots::Discord m_commandDiscord; ///< for the gateway thread: the slash command and its answers
+    Bridge m_bridge;
     Bots::RepoNames m_repos;
     int m_lockFd = -1;
 

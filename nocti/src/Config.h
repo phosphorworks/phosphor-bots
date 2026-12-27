@@ -60,6 +60,12 @@ struct Config
     std::string workRoot; ///< NOCTI_WORK_ROOT: the folder that holds the repositories; empty: found from a directory
     /// NOCTI_PREHARNESS_RULES: optional JSON rule set file for inbound pre-harness checks; absolute path.
     std::string preharnessRules;
+    /// NOCTI_BRIDGE_URL: Fluxcord links service base URL (https://host[:port] or loopback http://...), empty: off.
+    std::string bridgeUrl;
+    /// NOCTI_BRIDGE_SECRET: absolute path to a 0600 file holding the shared HMAC secret (32+ bytes).
+    std::string bridgeSecretPath;
+    /// The trimmed HMAC secret read from NOCTI_BRIDGE_SECRET (filled by loadConfig, or set directly in tests).
+    std::string bridgeSecret;
     bool fleetRefresh = true; ///< NOCTI_FLEET_REFRESH: 0 leaves Agent Fleet alone after a write to the task list
     /// NOCTI_ROUTE_BOTS: the bots that a router bot gives tasks to, as bot:user:agent (the id of the bot, its
     /// Discord user id, and claude or agy), in the order of the list.

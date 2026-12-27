@@ -6,6 +6,7 @@ bots_version_header(Nocti)
 add_library(nocti_core STATIC
     src/AskRules.cpp
     src/Away.cpp
+    src/Bridge.cpp
     src/Card.cpp
     src/Cli.cpp
     src/Config.cpp
@@ -41,6 +42,7 @@ if(BUILD_TESTING)
     add_executable(nocti_tests
         tests/AskRulesTest.cpp
         tests/AwayTest.cpp
+        tests/BridgeTest.cpp
         tests/CardTest.cpp
         tests/CliTest.cpp
         tests/ConfigTest.cpp
