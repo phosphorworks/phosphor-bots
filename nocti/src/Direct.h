@@ -9,10 +9,8 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
-#include <map>
 #include <optional>
 #include <string>
-#include <vector>
 
 namespace Nocti {
 
@@ -32,18 +30,17 @@ struct Target
 ///
 /// | It answers | It goes direct |
 /// | --- | --- |
-/// | the owner | up to 3 replies to that message (in DMs, only in his) |
-/// | someone he trusts | up to 3 replies to that message |
-/// | someone he allowed, an agent, or nothing (a post of its own), or Nocti's own message | once an interval |
-/// | a stranger, or a message with a caution | never: a draft |
+/// | the owner | always (in DMs, only in his) |
+/// | someone he trusts | always |
+/// | someone he allowed, an agent, or nothing (a post of its own), or Nocti's own message | always by default, or once
+/// an interval when NOCTI_DIRECT_MINUTES > 0 | | a stranger, or a message with a caution | never: a draft |
 ///
-/// What it has done is kept in direct.json (the last day), so a restart
-/// keeps the counts.
+/// What it has done is kept in direct.json, so a restart keeps an active
+/// interval turn.
 class DirectPolicy
 {
 public:
     using Now = std::function<std::int64_t()>;
-    static constexpr int RepliesPerMessage = 3;
 
     DirectPolicy(std::chrono::minutes interval, std::string path, Now now = {});
 
@@ -51,37 +48,35 @@ public:
     std::string refusal(const std::optional<Target>& target);
     /// Counts a direct post that went out.
     void record(const std::optional<Target>& target);
-    /// How an answer to @p target goes, for the session: "direct, 3 left",
-    /// "direct from 14:30 UTC (interval 30 min)", "a draft only: a stranger's message".
+    /// How an answer to @p target goes, for the session: "direct",
+    /// "direct from 14:30 UTC (interval 30 min); a draft before", or "a stranger's message: a draft only".
     std::string describe(const std::optional<Target>& target);
-    /// Away from home the interval is shorter.
+    /// Away from home an active interval is shorter.
     void setInterval(std::chrono::minutes interval)
     {
         m_interval = interval;
     }
-    /// Whether a post answering @p target takes the interval (no reply cap).
+    /// Whether a post answering @p target takes an active interval.
     bool takesInterval(const std::optional<Target>& target) const
     {
-        return needsInterval(target);
+        return m_interval.count() > 0 && needsInterval(target);
     }
     /// When the interval lets the next post of its own go.
     std::int64_t nextTurn() const
     {
-        return m_lastInterval + std::chrono::seconds(m_interval).count();
+        return m_interval.count() > 0 ? m_lastInterval + std::chrono::seconds(m_interval).count() : 0;
     }
-    /// The direct posts left for @p message, or -1 when it takes the interval.
+    /// Unused reply cap (-1: unlimited).
     int left(const std::optional<Target>& target);
 
 private:
     bool needsInterval(const std::optional<Target>& target) const;
     void load();
     void save() const;
-    void prune();
 
     std::chrono::minutes m_interval;
     std::string m_path;
     Now m_now;
-    std::map<Snowflake, std::vector<std::int64_t>> m_replies; ///< message -> when each reply to it went
     std::int64_t m_lastInterval = 0;
 };
 

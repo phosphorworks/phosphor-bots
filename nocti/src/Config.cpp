@@ -203,7 +203,7 @@ Config parseConfig(const std::map<std::string, std::string>& values, const std::
         if (const auto text = get(key); !text.empty())
             into = int(settingNumber(key, text, low, high));
     };
-    ranged("NOCTI_DIRECT_MINUTES", 10, 120, config.directMinutes);
+    ranged("NOCTI_DIRECT_MINUTES", 0, 120, config.directMinutes);
     ranged("NOCTI_GREET_HOURS", 1, 720, config.greetHours);
     ranged("NOCTI_GREET_PER_HOUR", 0, 100, config.greetPerHour);
     ranged("NOCTI_AGENT_FLOOR", 0, 100, config.agentFloor);
