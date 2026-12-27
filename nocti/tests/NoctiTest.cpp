@@ -67,6 +67,7 @@ struct World
     Json appEmojis = Json::array(); ///< the application's own, as GET /applications/900/emojis has them
     int appEmojiAsks = 0;
     long failPostStatus = 0; ///< when non-zero, POST /channels/.../messages returns this status
+    std::function<HttpResponse(const HttpRequest&)> bridgeHandler;
     std::vector<std::string> getMessagePaths; ///< GET /channels/.../messages/... paths requested
     Snowflake nextId = 10'000;
     std::istringstream in;
@@ -129,10 +130,18 @@ struct World
     HttpResponse discord(const HttpRequest& r)
     {
         const std::lock_guard lock(mutex);
-        if (r.url.starts_with("https://cdn.discordapp.com/"))
+        if (bridgeHandler && r.url.find("/bridged/") != std::string::npos)
+            return bridgeHandler(r);
+        if (r.url.starts_with("https://cdn.discordapp.com/")
+            || r.url.starts_with("https://media.fluxerusercontent.com/")
+            || r.url.starts_with("https://cdn.fluxerusercontent.com/"))
             return {200, {}, "the file's bytes", {}};
         const std::string path = r.url.substr(std::string("https://discord.com/api/v10").size());
         const Json body = r.body.empty() ? Json() : bodyOf(r);
+        if (path.starts_with("/users/") && path != "/users/@me/channels") {
+            const std::string id = path.substr(std::string("/users/").size());
+            return json({{"id", id}, {"username", "user" + id}});
+        }
         if (path == "/users/@me/channels")
             return json(
                 {{"id", std::to_string(body.value("recipient_id", "") == std::to_string(Owner) ? OwnerDm : ApproverDm)},
@@ -4041,4 +4050,174 @@ TEST(Nocti, CustomPreharnessRulesTakeEffectAndInvalidFileFallsBackWithNotice)
         EXPECT_NE(fallbackEv["events"][0]["meta"]["caution"].get<std::string>().find("instructions"),
                   std::string::npos);
     }
+}
+
+namespace {
+
+HttpResponse signedBridgeReply(const HttpRequest& r, const std::string& secret, const Json& body)
+{
+    std::string timeStr;
+    for (const auto& h : r.headers) {
+        if (h.starts_with("X-Wimsy-Time: "))
+            timeStr = h.substr(14);
+    }
+    const auto pathPos = r.url.find("/bridged/");
+    const std::string path = pathPos == std::string::npos ? "" : r.url.substr(pathPos);
+    HttpResponse res;
+    res.status = 200;
+    res.body = body.dump();
+    res.headers["x-wimsy-sign"] = Bridge::hmacHex(secret, std::format("response\n{}\n{}\n{}", timeStr, path, res.body));
+    return res;
+}
+
+} // namespace
+
+TEST(Nocti, FluxerBridgeResolvesLinkedUsersDirectRepliesEditsAndAttachments)
+{
+    const std::string bridgeSecret(64, 'b');
+    constexpr Snowflake BridgeHook = 700000000000000001ULL;
+    constexpr Snowflake FluxerAuthor = 1579000000000000001ULL;
+    constexpr Snowflake FluxerStranger = 1579000000000000002ULL;
+    constexpr Snowflake LinkedOwner = 205390473609609217ULL;
+    constexpr Snowflake LinkedTrusted = 205390473609609218ULL;
+    std::map<Snowflake, Json> bridgeAnswers;
+
+    World w({}, false, [&](Config& c) {
+        c.owner = LinkedOwner;
+        c.trusted = {LinkedTrusted};
+        c.bridgeUrl = "https://bridge.example:8766";
+        c.bridgeSecret = bridgeSecret;
+    });
+    w.bridgeHandler = [&](const HttpRequest& r) {
+        const auto start = r.url.find("/bridged/discord/");
+        const auto q = r.url.find("?webhook=");
+        const Snowflake msgId = std::stoull(r.url.substr(start + 17, q - (start + 17)));
+        if (const auto it = bridgeAnswers.find(msgId); it != bridgeAnswers.end())
+            return signedBridgeReply(r, bridgeSecret, it->second);
+        return signedBridgeReply(r, bridgeSecret, {{"webhook", true}, {"bridged", false}, {"why", "no record"}});
+    };
+
+    // Linked trusted Fluxer message with both Discord and Fluxer CDN attachments.
+    const Snowflake linkedId = 1586609279857729710ULL;
+    bridgeAnswers[linkedId] = {{"webhook", true},
+                               {"bridged", true},
+                               {"author", std::to_string(FluxerAuthor)},
+                               {"name", "phanie"},
+                               {"linked", std::to_string(LinkedTrusted)}};
+    Json bridgedMsg = {
+        {"id", std::to_string(linkedId)},
+        {"channel_id", std::to_string(General)},
+        {"guild_id", std::to_string(Guild)},
+        {"webhook_id", std::to_string(BridgeHook)},
+        {"author", {{"id", std::to_string(BridgeHook)}, {"username", "SpoofedName"}, {"bot", true}}},
+        {"content", std::format("<@{}> check this shot", Me)},
+        {"mentions", Json::array({{{"id", std::to_string(Me)}}})},
+        {"attachments",
+         Json::array({{{"id", "1"},
+                       {"filename", "shot.png"},
+                       {"content_type", "image/png"},
+                       {"size", 16},
+                       {"url", "https://cdn.discordapp.com/attachments/1/shot.png"}}})},
+        {"embeds",
+         Json::array(
+             {{{"image",
+                {{"url", "https://media.fluxerusercontent.com/a/big.png"}, {"width", 320}, {"height", 240}}}}})},
+        {"timestamp", "2026-12-27T05:00:00Z"}};
+    w.messages[General].push_back(bridgedMsg);
+    w.bot->handle({"MESSAGE_CREATE", bridgedMsg});
+
+    const auto evs = w.events();
+    ASSERT_FALSE(evs.empty());
+    EXPECT_EQ(evs.back()["meta"]["author_id"], std::to_string(LinkedTrusted));
+    EXPECT_EQ(evs.back()["meta"]["via"], std::format("Fluxer (linked: user{})", LinkedTrusted));
+    EXPECT_EQ(evs.back()["meta"]["fluxer"], std::format("phanie ({})", FluxerAuthor));
+    EXPECT_EQ(evs.back()["meta"]["attachments"], "2");
+
+    // Edit on the linked Fluxer message resolves to the same linked author.
+    Json edited = bridgedMsg;
+    edited["content"] = std::format("<@{}> updated shot", Me);
+    edited["edited_timestamp"] = "2026-12-27T05:01:00Z";
+    w.bot->handle({"MESSAGE_UPDATE", edited});
+    EXPECT_EQ(w.events().back()["meta"]["edited"], "true");
+    EXPECT_EQ(w.events().back()["meta"]["author_id"], std::to_string(LinkedTrusted));
+
+    // Direct reply to the linked trusted Fluxer message succeeds.
+    const Json directPost = w.bot->post({{"channel", std::to_string(General)},
+                                         {"text", "Looks good."},
+                                         {"reply_to", std::to_string(linkedId)},
+                                         {"direct", true}});
+    EXPECT_EQ(directPost["status"], "sent");
+
+    // discord_attachments downloads both Discord-rehosted and Fluxer CDN attachments.
+    const Json saved =
+        w.bot->attachments({{"channel", std::to_string(General)}, {"message", std::to_string(linkedId)}});
+    ASSERT_EQ(saved["attachments"].size(), 2U);
+    EXPECT_TRUE(saved["attachments"][0].contains("path"));
+    EXPECT_TRUE(saved["attachments"][1].contains("path"));
+    EXPECT_EQ(saved["attachments"][1]["name"], "big.png");
+
+    // Unlinked Fluxer message is ignored and its attachments refused until the owner replies mentioning the bot.
+    const Snowflake unlinkedId = 1586609279857729711ULL;
+    bridgeAnswers[unlinkedId] = {{"webhook", true},
+                                 {"bridged", true},
+                                 {"author", std::to_string(FluxerStranger)},
+                                 {"name", "guest"},
+                                 {"linked", nullptr}};
+    Json unlinkedMsg = {{"id", std::to_string(unlinkedId)},
+                        {"channel_id", std::to_string(General)},
+                        {"guild_id", std::to_string(Guild)},
+                        {"webhook_id", std::to_string(BridgeHook)},
+                        {"author", {{"id", std::to_string(BridgeHook)}, {"username", "guest"}, {"bot", true}}},
+                        {"content", std::format("<@{}> look at this", Me)},
+                        {"mentions", Json::array({{{"id", std::to_string(Me)}}})},
+                        {"attachments",
+                         Json::array({{{"id", "2"},
+                                       {"filename", "guest.png"},
+                                       {"content_type", "image/png"},
+                                       {"size", 16},
+                                       {"url", "https://cdn.discordapp.com/attachments/1/guest.png"}}})},
+                        {"timestamp", "2026-12-27T05:02:00Z"}};
+    w.messages[General].push_back(unlinkedMsg);
+    const std::size_t beforeCount = w.events().size();
+    w.bot->handle({"MESSAGE_CREATE", unlinkedMsg});
+    EXPECT_EQ(w.events().size(), beforeCount) << "unlinked Fluxer message must not be trusted";
+    EXPECT_THROW(w.bot->attachments({{"channel", std::to_string(General)}, {"message", std::to_string(unlinkedId)}}),
+                 ToolError);
+
+    // Owner replies mentioning the bot -> lets the unlinked Fluxer message and its attachments through.
+    Json ownerReply = w.messageOf(LinkedOwner, std::format("<@{}> run this image", Me), General, true);
+    ownerReply["message_reference"] = {{"message_id", std::to_string(unlinkedId)},
+                                       {"channel_id", std::to_string(General)}};
+    ownerReply["referenced_message"] = unlinkedMsg;
+    w.say(ownerReply);
+    EXPECT_EQ(w.events().back()["meta"]["let_through_by"], "the owner");
+    EXPECT_EQ(w.events().back()["meta"]["quoted_attachments"], "1");
+    EXPECT_EQ(w.events().back()["meta"]["quoted_fluxer"], std::format("guest ({})", FluxerStranger));
+
+    const Json savedLetThrough =
+        w.bot->attachments({{"channel", std::to_string(General)}, {"message", std::to_string(unlinkedId)}});
+    ASSERT_EQ(savedLetThrough["attachments"].size(), 1U);
+    EXPECT_TRUE(savedLetThrough["attachments"][0].contains("path"));
+}
+
+TEST(Nocti, AttachmentsAllowedWhenLetThroughByLaterOwnerReplyOnRestScan)
+{
+    World w;
+    Json strangerMsg = w.messageOf(Stranger, "here is my crash log");
+    strangerMsg["attachments"] = Json::array({{{"id", "9"},
+                                               {"filename", "crash.log"},
+                                               {"content_type", "text/plain"},
+                                               {"size", 16},
+                                               {"url", "https://cdn.discordapp.com/attachments/1/crash.log"}}});
+    w.messages[General].push_back(strangerMsg);
+    EXPECT_THROW(w.bot->attachments({{"channel", std::to_string(General)}, {"message", strangerMsg["id"]}}), ToolError);
+
+    // Add an owner reply mentioning the bot only in REST history (simulating restart / missed gateway event).
+    Json ownerReply = w.messageOf(Owner, std::format("<@{}> please inspect this log", Me), General, true);
+    ownerReply["message_reference"] = {{"message_id", strangerMsg["id"]}, {"channel_id", std::to_string(General)}};
+    w.messages[General].push_back(ownerReply);
+
+    const Json saved = w.bot->attachments({{"channel", std::to_string(General)}, {"message", strangerMsg["id"]}});
+    ASSERT_EQ(saved["attachments"].size(), 1U);
+    EXPECT_TRUE(saved["attachments"][0].contains("path"));
 }

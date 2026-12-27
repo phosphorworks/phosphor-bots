@@ -49,6 +49,7 @@ struct World
     bool modelAnswers = true;
     bool changeWorks = true;
     bool postsWork = true;
+    std::function<HttpResponse(const HttpRequest&)> bridgeHandler;
     int modelCalls = 0;
     std::string modelParent;
     std::int64_t clock = 1'800'000'000; ///< after every message id of the tests, which are of 2015
@@ -150,6 +151,8 @@ struct World
 
     HttpResponse discord(const HttpRequest& request)
     {
+        if (bridgeHandler && request.url.find("/bridged/") != std::string::npos)
+            return bridgeHandler(request);
         const std::string path = request.url.substr(request.url.find("/api/v10") + 8);
         const Json body = request.body.empty() ? Json() : Json::parse(request.body);
         if (request.method == "POST" && path.starts_with("/channels/") && path.ends_with("/messages")) {
@@ -1105,4 +1108,62 @@ TEST(Tavi, TheTickReportsASlotHeldOver15MinutesEachMinute)
     w.clock += 60;
     tavi.tick();
     EXPECT_EQ(slotCalls.size(), 2U);
+}
+
+TEST(Tavi, RoutesOwnerMessageBridgedFromFluxerAndDropsUnlinkedWebhooks)
+{
+    const std::string secret(64, 's');
+    constexpr Snowflake Hook = 700000000000000001ULL;
+    constexpr Snowflake FluxerOwner = 1579000000000000003ULL;
+    constexpr Snowflake LinkedOwner = 205390473609609217ULL;
+    constexpr Snowflake BridgedMsgId = 1586609279857729720ULL;
+    constexpr Snowflake UnlinkedMsgId = 1586609279857729721ULL;
+
+    World world([&](Config& cfg) {
+        cfg.owner = LinkedOwner;
+        cfg.bridgeUrl = "https://bridge.example:8766";
+        cfg.bridgeSecret = secret;
+    });
+    world.bridgeHandler = [&](const HttpRequest& req) {
+        std::string timeStr;
+        for (const auto& h : req.headers) {
+            if (h.starts_with("X-Wimsy-Time: "))
+                timeStr = h.substr(14);
+        }
+        const auto pos = req.url.find("/bridged/");
+        const std::string path = req.url.substr(pos);
+        Json body;
+        if (req.url.find(std::to_string(BridgedMsgId)) != std::string::npos) {
+            body = {{"webhook", true},
+                    {"bridged", true},
+                    {"author", std::to_string(FluxerOwner)},
+                    {"name", "owner"},
+                    {"linked", std::to_string(LinkedOwner)}};
+        } else {
+            body = {{"webhook", true},
+                    {"bridged", true},
+                    {"author", std::to_string(FluxerOwner)},
+                    {"name", "stranger"},
+                    {"linked", nullptr}};
+        }
+        HttpResponse res;
+        res.status = 200;
+        res.body = body.dump();
+        res.headers["x-wimsy-sign"] =
+            Nocti::Bridge::hmacHex(secret, std::format("response\n{}\n{}\n{}", timeStr, path, res.body));
+        return res;
+    };
+
+    Json bridged = world.message("fix the build", Dev, Hook);
+    bridged["id"] = std::to_string(BridgedMsgId);
+    bridged["webhook_id"] = std::to_string(Hook);
+    world.tavi->handle({"MESSAGE_CREATE", bridged});
+    ASSERT_EQ(world.all().size(), 1U);
+    EXPECT_EQ(world.all()[0].request, "fix the build");
+
+    Json unlinked = world.message("do not route this", Dev, Hook);
+    unlinked["id"] = std::to_string(UnlinkedMsgId);
+    unlinked["webhook_id"] = std::to_string(Hook);
+    world.tavi->handle({"MESSAGE_CREATE", unlinked});
+    EXPECT_EQ(world.all().size(), 1U);
 }
