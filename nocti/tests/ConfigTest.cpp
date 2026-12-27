@@ -107,6 +107,19 @@ TEST(NoctiConfig, TheBotsOfARouter)
         EXPECT_THROW(with("NOCTI_ROUTE_URL", wrong), std::runtime_error) << wrong;
 }
 
+TEST(NoctiConfig, DirectMinutesDefaultsToUnlimitedAndAcceptsZeroTo120)
+{
+    const auto with = [](const std::string& value) {
+        return parseConfig({{"NOCTI_TOKEN", "t"}, {"NOCTI_OWNER", "42"}, {"NOCTI_DIRECT_MINUTES", value}});
+    };
+    EXPECT_EQ(parseConfig({{"NOCTI_TOKEN", "t"}, {"NOCTI_OWNER", "42"}}).directMinutes, 0);
+    EXPECT_EQ(with("0").directMinutes, 0);
+    EXPECT_EQ(with("1").directMinutes, 1);
+    EXPECT_EQ(with("30").directMinutes, 30);
+    EXPECT_EQ(with("120").directMinutes, 120);
+    EXPECT_THROW(with("121"), std::runtime_error);
+}
+
 TEST(NoctiConfig, AFileOthersMayReadIsRefused)
 {
     const auto path = std::filesystem::temp_directory_path() / ("nocti-env-" + std::to_string(::getpid()));

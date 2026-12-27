@@ -44,7 +44,7 @@ struct Config
     int agentFloor = 0; ///< NOCTI_AGENT_FLOOR: an agent's weight set below it asks the agent once; 0: never
     Snowflake adminRole = 0; ///< NOCTI_ADMIN_ROLE: the role the low-weight question mentions too
     bool direct = true; ///< NOCTI_DIRECT: 0 makes every post a draft
-    int directMinutes = 30; ///< NOCTI_DIRECT_MINUTES: the interval of the posts that take one, 10 to 120
+    int directMinutes = 0; ///< NOCTI_DIRECT_MINUTES: 0 for no interval limit, or 1 to 120
     int greetHours = 24; ///< NOCTI_GREET_HOURS: before a stranger is greeted again, 1 to 720
     int greetPerHour = 10; ///< NOCTI_GREET_PER_HOUR: greetings an hour, everyone together, 0 to 100
     bool relay = false; ///< NOCTI_RELAY: Claude Code's permission prompts go to the owner's DMs too

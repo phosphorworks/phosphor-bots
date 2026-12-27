@@ -24,7 +24,31 @@ Target from(Level level, Snowflake message = 1)
 
 } // namespace
 
-TEST(Direct, ThreeRepliesToTheOwnersOrATrustedMessage)
+TEST(Direct, DefaultZeroIntervalHasNoReplyOrChannelLimit)
+{
+    std::int64_t now = 1'000'000;
+    DirectPolicy policy(std::chrono::minutes(0), "", [&] {
+        return now;
+    });
+    for (const Level level : {Level::Owner, Level::Trusted, Level::Allowed, Level::Agent}) {
+        const Target target = from(level, 10 + Snowflake(level));
+        EXPECT_FALSE(policy.takesInterval(target));
+        EXPECT_EQ(policy.left(target), -1);
+        for (int i = 0; i < 5; ++i) {
+            EXPECT_EQ(policy.refusal(target), "");
+            EXPECT_EQ(policy.describe(target), "direct");
+            policy.record(target);
+        }
+    }
+    EXPECT_FALSE(policy.takesInterval(std::nullopt));
+    for (int i = 0; i < 5; ++i) {
+        EXPECT_EQ(policy.refusal(std::nullopt), "");
+        EXPECT_EQ(policy.describe(std::nullopt), "direct");
+        policy.record(std::nullopt);
+    }
+}
+
+TEST(Direct, OwnerAndTrustedRepliesHaveNoCapEvenWithInterval)
 {
     std::int64_t now = 1'000'000;
     DirectPolicy policy(std::chrono::minutes(30), "", [&] {
@@ -32,18 +56,15 @@ TEST(Direct, ThreeRepliesToTheOwnersOrATrustedMessage)
     });
     for (const Level level : {Level::Owner, Level::Trusted}) {
         const Target target = from(level, level == Level::Owner ? 1 : 2);
-        for (int i = 0; i < 3; ++i) {
+        for (int i = 0; i < 5; ++i) {
             EXPECT_EQ(policy.refusal(target), "");
-            EXPECT_EQ(policy.left(target), 3 - i);
+            EXPECT_EQ(policy.describe(target), "direct");
             policy.record(target);
         }
-        EXPECT_NE(policy.refusal(target).find("3 replies"), std::string::npos);
     }
-    now += 86400;
-    EXPECT_EQ(policy.refusal(from(Level::Owner, 1)), "") << "a day later the count is gone";
 }
 
-TEST(Direct, AllowedAndOwnPostsTakeTheInterval)
+TEST(Direct, AllowedAndOwnPostsTakeAConfiguredInterval)
 {
     std::int64_t now = 1'000'000;
     DirectPolicy policy(std::chrono::minutes(30), "", [&] {
@@ -55,10 +76,10 @@ TEST(Direct, AllowedAndOwnPostsTakeTheInterval)
     EXPECT_NE(policy.describe(std::nullopt).find("direct from"), std::string::npos);
     now += 1800;
     EXPECT_EQ(policy.refusal(from(Level::Allowed)), "");
-    EXPECT_EQ(policy.describe(from(Level::Owner)), "direct, 3 left");
+    EXPECT_EQ(policy.describe(from(Level::Owner)), "direct");
 }
 
-TEST(Direct, AgentPostsTakeTheInterval)
+TEST(Direct, AgentPostsTakeAConfiguredInterval)
 {
     std::int64_t now = 1'000'000;
     DirectPolicy policy(std::chrono::minutes(30), "", [&] {
@@ -77,7 +98,7 @@ TEST(Direct, AgentPostsTakeTheInterval)
 
 TEST(Direct, StrangersCautionsAndOtherDmsAreDraftsOnly)
 {
-    DirectPolicy policy(std::chrono::minutes(30), "");
+    DirectPolicy policy(std::chrono::minutes(0), "");
     EXPECT_NE(policy.refusal(from(Level::Stranger)).find("stranger"), std::string::npos);
     Target cautioned = from(Level::Trusted);
     cautioned.caution = true;
@@ -101,12 +122,10 @@ TEST(Direct, KeptBetweenRuns)
             return now;
         });
         policy.record(std::nullopt);
-        policy.record(from(Level::Owner, 5));
     }
     DirectPolicy again(std::chrono::minutes(30), path.string(), [&] {
         return now;
     });
     EXPECT_NE(again.refusal(std::nullopt).find("the interval"), std::string::npos);
-    EXPECT_EQ(again.left(from(Level::Owner, 5)), 2);
     std::filesystem::remove(path);
 }

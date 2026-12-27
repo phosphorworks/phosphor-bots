@@ -3358,9 +3358,7 @@ Json Bot::postDirect(Snowflake channel, Snowflake replyTo, const std::string& te
     const std::lock_guard lock(m_mutex);
     m_ownMessages.insert(posted);
     m_direct.record(answering);
-    if (const int left = m_direct.left(answering); left >= 0)
-        out["replies_left"] = left;
-    else
+    if (m_direct.takesInterval(std::nullopt))
         out["next_post_of_its_own"] = m_direct.describe(std::nullopt);
     Log::info(m_config.bot, "posted directly in channel {}{}", channel,
               replyTo ? std::format(", replying to {}", replyTo) : std::string());
@@ -3542,7 +3540,10 @@ Snowflake Bot::dmWith(Snowflake user)
 void Bot::syncInterval()
 {
     const std::lock_guard lock(m_mutex);
-    m_direct.setInterval(std::chrono::minutes(m_away.away() ? Away::AwayMinutes : m_config.directMinutes));
+    const int minutes = m_config.directMinutes > 0 && m_away.away()
+        ? std::min(m_config.directMinutes, Away::AwayMinutes)
+        : m_config.directMinutes;
+    m_direct.setInterval(std::chrono::minutes(minutes));
 }
 
 Bot::Made Bot::makeDraft(Snowflake channel, Snowflake replyTo, const std::string& text, bool silent,

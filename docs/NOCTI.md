@@ -163,13 +163,14 @@ A post with `direct` goes out at once, with no draft, only where these rules let
 
 | It answers | It goes direct |
 | --- | --- |
-| a message of the owner | up to 3 replies to that message; in DMs, only in his |
-| a message of someone he trusts | up to 3 replies to that message |
-| a message of someone he allowed, an agent, Nocti's own message, or nothing (a post of its own) | once an interval (`NOCTI_DIRECT_MINUTES`, 30), one interval for all of them |
+| a message of the owner | always; in DMs, only in his |
+| a message of someone he trusts | always |
+| a message of someone he allowed, an agent, Nocti's own message, or nothing (a post of its own) | always by default (`NOCTI_DIRECT_MINUTES=0`), or once an interval when `NOCTI_DIRECT_MINUTES` is 1 to 120 |
 | a stranger's message, a message the pre-harness gave a caution, another person's DM | never: a draft |
 
-Each `message` event's `reply` attribute says how an answer to it goes: `direct, 3 left`, `direct from 14:30 UTC
-(interval 30 min)`, or why a draft only. The counts are kept a day in `direct.json`, so a restart keeps them.
+Each `message` event's `reply` attribute says how an answer to it goes: `direct`, `direct from 14:30 UTC
+(interval 30 min)` when an interval is set, or why a draft only. Active interval turns are kept in `direct.json`, so a
+restart keeps them.
 
 A direct post goes out with no one's check mark, so its text is checked first. A Discord, GitHub or other API token, an
 AWS key, a private key, a long value after `key=`, `token=` or `password=`, a line of an env file, a private or loopback
@@ -1320,7 +1321,7 @@ portal shows no default install settings to save.
    | `NOCTI_ADMIN_ROLE` | none | the role id that this question mentions too, so that the admins can check if they must act |
    | `NOCTI_ROLES` | none | role ids whose mention counts as a mention of the bot; its own managed role always counts |
    | `NOCTI_DIRECT` | `1` | `0`: every post is a draft |
-   | `NOCTI_DIRECT_MINUTES` | `30` | 10 to 120: the interval of the direct posts that take one |
+   | `NOCTI_DIRECT_MINUTES` | `0` | 0 to 120: `0` for no interval limit, or 1 to 120 minutes between posts of its own and replies to allowed users or agents |
    | `NOCTI_GREET_HOURS` | `24` | 1 to 720: hours before a stranger is greeted again |
    | `NOCTI_GREET_PER_HOUR` | `10` | 0 to 100: greetings in an hour, everyone together; `0` greets no one |
    | `NOCTI_RELAY` | `0` | `1`: Claude Code's permission prompts come to the owner's DMs too (above) |

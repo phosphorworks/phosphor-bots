@@ -1119,13 +1119,15 @@ TEST(NoctiDirect, ADirectReplyToTheOwnerGoesAtOnce)
 {
     World w;
     const Json question = w.say(w.messageOf(Owner, "<@900> is CI green?", General, true));
-    EXPECT_NE(std::string(w.events().back()["meta"]["reply"]).find("direct, 3 left"), std::string::npos);
-    const Json answer = w.bot->post({{"channel", std::to_string(General)},
-                                     {"text", "Yes, all three runs passed."},
-                                     {"reply_to", question["id"]},
-                                     {"direct", true}});
-    EXPECT_EQ(answer["status"], "sent");
-    EXPECT_EQ(answer["replies_left"], 2);
+    EXPECT_NE(std::string(w.events().back()["meta"]["reply"]).find("direct; a draft always may go"), std::string::npos);
+    for (int i = 0; i < 4; ++i) {
+        const Json answer = w.bot->post({{"channel", std::to_string(General)},
+                                         {"text", "Yes, all three runs passed."},
+                                         {"reply_to", question["id"]},
+                                         {"direct", true}});
+        EXPECT_EQ(answer["status"], "sent");
+        EXPECT_FALSE(answer.contains("replies_left"));
+    }
     EXPECT_EQ(w.count(OwnerDm), 0u) << "no draft";
     EXPECT_EQ(w.posted.back().second["allowed_mentions"]["parse"], Json::array());
 }
@@ -1158,9 +1160,22 @@ TEST(NoctiDirect, AStrangersMessageTakesADraft)
         ToolError);
 }
 
-TEST(NoctiDirect, APostOfItsOwnOnceAnInterval)
+TEST(NoctiDirect, PostsOfItsOwnHaveNoLimitByDefault)
 {
     World w;
+    EXPECT_EQ(
+        w.bot->post(
+            {{"channel", std::to_string(General)}, {"text", "Release notes are up."}, {"direct", true}})["status"],
+        "sent");
+    EXPECT_EQ(w.bot->post({{"channel", std::to_string(General)}, {"text", "And another."}, {"direct", true}})["status"],
+              "sent");
+}
+
+TEST(NoctiDirect, APostOfItsOwnOnceAConfiguredInterval)
+{
+    World w({}, false, [](Config& cfg) {
+        cfg.directMinutes = 30;
+    });
     EXPECT_EQ(
         w.bot->post(
             {{"channel", std::to_string(General)}, {"text", "Release notes are up."}, {"direct", true}})["status"],
@@ -1361,9 +1376,20 @@ TEST(NoctiModes, AsleepTheHeldPostsComeAsSilentDraftsAndOneSummary)
     EXPECT_TRUE(ranOut);
 }
 
-TEST(NoctiModes, AwayADirectPostPastTheIntervalWaitsItsTurn)
+TEST(NoctiModes, AwayADirectPostHasNoIntervalLimitByDefault)
 {
     World w;
+    w.bot->handle({"INTERACTION_CREATE", modeCommand("work")});
+    EXPECT_EQ(w.bot->post({{"channel", GeneralId}, {"text", "First."}, {"direct", true}})["status"], "sent");
+    EXPECT_EQ(w.bot->post({{"channel", GeneralId}, {"text", "Second."}, {"direct", true}})["status"], "sent");
+    EXPECT_EQ(w.count(General), 2u);
+}
+
+TEST(NoctiModes, AwayADirectPostPastTheIntervalWaitsItsTurn)
+{
+    World w({}, false, [](Config& cfg) {
+        cfg.directMinutes = 30;
+    });
     w.bot->handle({"INTERACTION_CREATE", modeCommand("work")});
     EXPECT_EQ(w.bot->post({{"channel", GeneralId}, {"text", "First."}, {"direct", true}})["status"], "sent");
     const Json queued = w.bot->post({{"channel", GeneralId}, {"text", "Second."}, {"direct", true}});
@@ -2539,7 +2565,9 @@ TEST(NoctiHardening, RawMentionScanMatchesExactMentionsAndRejectsIdPrefixes)
 
 TEST(NoctiHardening, QueuedIntervalTurnIsRecordedOnlyAfterAcceptedPost)
 {
-    World w;
+    World w({}, false, [](Config& cfg) {
+        cfg.directMinutes = 30;
+    });
     w.bot->handle({"INTERACTION_CREATE", modeCommand("work")});
     EXPECT_EQ(w.bot->post({{"channel", GeneralId}, {"text", "First."}, {"direct", true}})["status"], "sent");
     const Json queued = w.bot->post({{"channel", GeneralId}, {"text", "Second."}, {"direct", true}});
